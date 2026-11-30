@@ -15,7 +15,7 @@ Example:
     >>> config = CfDNAConfig()
     >>> model = CfDNACausalLM(config)
     >>> # Or load pretrained
-    >>> model = CfDNACausalLM.from_pretrained("eabhaseq/cfdna-gen")
+    >>> model = CfDNACausalLM.from_pretrained("EabhaSeq/cfdna-gen")
 """
 
 import json
@@ -370,7 +370,7 @@ class CfDNACausalLM(nn.Module):
             >>> # From local path
             >>> model = CfDNACausalLM.from_pretrained("./models/v15")
             >>> # From HuggingFace Hub
-            >>> model = CfDNACausalLM.from_pretrained("eabhaseq/cfdna-gen")
+            >>> model = CfDNACausalLM.from_pretrained("EabhaSeq/cfdna-gen")
         """
         path = Path(path_or_repo)
 

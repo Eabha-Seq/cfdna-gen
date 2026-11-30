@@ -13,7 +13,7 @@ from cfdna_gen import CfDNAGenerator
 
 def main():
     print("Loading model...")
-    generator = CfDNAGenerator.from_pretrained("eabhaseq/cfdna-gen")
+    generator = CfDNAGenerator.from_pretrained("EabhaSeq/cfdna-gen")
 
     # Generate different batch sizes
     for n_sequences in [100, 1000, 10000]:

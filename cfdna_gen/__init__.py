@@ -6,7 +6,7 @@ benchmark development, and research.
 
 Example:
     >>> from cfdna_gen import CfDNAGenerator
-    >>> generator = CfDNAGenerator.from_pretrained("eabhaseq/cfdna-gen")
+    >>> generator = CfDNAGenerator.from_pretrained("EabhaSeq/cfdna-gen")
     >>> sequences = generator.generate(
     ...     n_sequences=100,
     ...     fragment_lengths=165,

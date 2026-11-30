@@ -1,6 +1,5 @@
 # cfDNA-Gen
 
-[![PyPI version](https://badge.fury.io/py/cfdna-gen.svg)](https://badge.fury.io/py/cfdna-gen)
 [![License: PolyForm Noncommercial](https://img.shields.io/badge/License-PolyForm%20Noncommercial-red.svg)](https://polyformproject.org/licenses/noncommercial/1.0.0)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 
@@ -24,11 +23,14 @@ The model captures realistic patterns found in cfDNA including:
 
 ## Installation
 
-```bash
-pip install cfdna-gen
+cfDNA-Gen is not published on PyPI yet. Install it from GitHub:
 
-# With HuggingFace Hub support (recommended)
-pip install cfdna-gen[hub]
+```bash
+# With HuggingFace Hub support (recommended, needed to download the weights)
+pip install "cfdna-gen[hub] @ git+https://github.com/Eabha-Seq/cfdna-gen.git"
+
+# Core library only (load weights from a local directory)
+pip install "git+https://github.com/Eabha-Seq/cfdna-gen.git"
 ```
 
 ## Quick Start
@@ -37,7 +39,7 @@ pip install cfdna-gen[hub]
 from cfdna_gen import CfDNAGenerator
 
 # Load pretrained model (downloads automatically from HuggingFace)
-generator = CfDNAGenerator.from_pretrained("eabhaseq/cfdna-gen")
+generator = CfDNAGenerator.from_pretrained("EabhaSeq/cfdna-gen")
 
 # Generate 100 cfDNA sequences
 sequences = generator.generate(
@@ -168,7 +170,7 @@ Output Projection (768 -> 64)
 
 | Model | Size | Description |
 |-------|------|-------------|
-| `eabhaseq/cfdna-gen` | ~500MB | Latest, optimized for GC/FF conditioning |
+| [`EabhaSeq/cfdna-gen`](https://huggingface.co/EabhaSeq/cfdna-gen) | ~500MB | Latest, optimized for GC/FF conditioning |
 
 ## Local Model Loading
 
@@ -219,7 +221,7 @@ If you use cfDNA-Gen in your research, please cite:
   title={cfDNA-Gen: Conditional Causal Transformer for cfDNA Sequence Generation},
   author={Redelinghuys, Kyle},
   year={2025},
-  url={https://github.com/eabhaseq/cfdna-gen}
+  url={https://github.com/Eabha-Seq/cfdna-gen}
 }
 ```
 

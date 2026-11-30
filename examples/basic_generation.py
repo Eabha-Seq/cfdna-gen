@@ -13,7 +13,7 @@ def main():
     # Load the pretrained model
     # First run will download from HuggingFace Hub (~500MB)
     print("Loading model...")
-    generator = CfDNAGenerator.from_pretrained("eabhaseq/cfdna-gen")
+    generator = CfDNAGenerator.from_pretrained("EabhaSeq/cfdna-gen")
     print("Model loaded!")
 
     # Generate 10 sequences with typical cfDNA parameters

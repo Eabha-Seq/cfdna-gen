@@ -61,10 +61,10 @@ all = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/eabhaseq/cfdna-gen"
-Repository = "https://github.com/eabhaseq/cfdna-gen"
-Documentation = "https://github.com/eabhaseq/cfdna-gen#readme"
-Issues = "https://github.com/eabhaseq/cfdna-gen/issues"
+Homepage = "https://github.com/Eabha-Seq/cfdna-gen"
+Repository = "https://github.com/Eabha-Seq/cfdna-gen"
+Documentation = "https://github.com/Eabha-Seq/cfdna-gen#readme"
+Issues = "https://github.com/Eabha-Seq/cfdna-gen/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["cfdna_gen"]

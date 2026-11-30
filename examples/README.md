@@ -32,7 +32,7 @@ python batch_generation.py
 
 1. First, install cfDNA-Gen with hub support:
    ```bash
-   pip install cfdna-gen[hub]
+   pip install "cfdna-gen[hub] @ git+https://github.com/Eabha-Seq/cfdna-gen.git"
    ```
 
 2. Run any example:

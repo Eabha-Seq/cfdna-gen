@@ -6,7 +6,7 @@ sequences using the pretrained CfDNACausalLM model.
 
 Example:
     >>> from cfdna_gen import CfDNAGenerator
-    >>> generator = CfDNAGenerator.from_pretrained("eabhaseq/cfdna-gen")
+    >>> generator = CfDNAGenerator.from_pretrained("EabhaSeq/cfdna-gen")
     >>> sequences = generator.generate(
     ...     n_sequences=100,
     ...     fragment_lengths=165,
@@ -50,7 +50,7 @@ class CfDNAGenerator:
         >>> from cfdna_gen import CfDNAGenerator
         >>>
         >>> # Load pretrained model
-        >>> generator = CfDNAGenerator.from_pretrained("eabhaseq/cfdna-gen")
+        >>> generator = CfDNAGenerator.from_pretrained("EabhaSeq/cfdna-gen")
         >>>
         >>> # Generate sequences
         >>> sequences = generator.generate(
@@ -105,7 +105,7 @@ class CfDNAGenerator:
             >>> # From local path
             >>> generator = CfDNAGenerator.from_pretrained("./models/v15")
             >>> # From HuggingFace Hub
-            >>> generator = CfDNAGenerator.from_pretrained("eabhaseq/cfdna-gen")
+            >>> generator = CfDNAGenerator.from_pretrained("EabhaSeq/cfdna-gen")
         """
         model = CfDNACausalLM.from_pretrained(path_or_repo, device=device)
         return cls(model, device=device)

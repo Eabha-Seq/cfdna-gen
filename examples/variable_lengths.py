@@ -12,7 +12,7 @@ from cfdna_gen import CfDNAGenerator
 
 def main():
     print("Loading model...")
-    generator = CfDNAGenerator.from_pretrained("eabhaseq/cfdna-gen")
+    generator = CfDNAGenerator.from_pretrained("EabhaSeq/cfdna-gen")
 
     # Real cfDNA has a bimodal distribution:
     # - Fetal fragments: ~144bp (shorter)

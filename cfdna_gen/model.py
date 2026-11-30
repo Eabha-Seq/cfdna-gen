@@ -19,16 +19,14 @@ Example:
 """
 
 import json
-import math
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Optional, Tuple, Union
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .tokens import VOCAB_SIZE, TOKEN_BOS, TOKEN_EOS, TOKEN_PAD
+from .tokens import TOKEN_BOS, TOKEN_EOS, TOKEN_PAD, VOCAB_SIZE
 
 __all__ = ["CfDNAConfig", "CfDNACausalLM"]
 
@@ -74,14 +72,14 @@ class CfDNAConfig:
         """Create config from dictionary."""
         return cls(**{k: v for k, v in d.items() if k != "head_dim"})
 
-    def save(self, path: Union[str, Path]) -> None:
+    def save(self, path: str | Path) -> None:
         """Save config to JSON file."""
         path = Path(path)
         with open(path, "w") as f:
             json.dump(self.to_dict(), f, indent=2)
 
     @classmethod
-    def load(cls, path: Union[str, Path]) -> "CfDNAConfig":
+    def load(cls, path: str | Path) -> "CfDNAConfig":
         """Load config from JSON file."""
         path = Path(path)
         with open(path) as f:
@@ -104,6 +102,10 @@ class RMSNorm(nn.Module):
 class RotaryPositionEmbedding(nn.Module):
     """Rotary Position Embeddings (RoPE)."""
 
+    inv_freq: torch.Tensor
+    cos_cached: torch.Tensor
+    sin_cached: torch.Tensor
+
     def __init__(self, dim: int, max_seq_len: int = 512, base: int = 10000):
         super().__init__()
         inv_freq = 1.0 / (base ** (torch.arange(0, dim, 2).float() / dim))
@@ -116,7 +118,7 @@ class RotaryPositionEmbedding(nn.Module):
         self.register_buffer("cos_cached", emb.cos(), persistent=False)
         self.register_buffer("sin_cached", emb.sin(), persistent=False)
 
-    def forward(self, x: torch.Tensor, seq_len: int) -> Tuple[torch.Tensor, torch.Tensor]:
+    def forward(self, x: torch.Tensor, seq_len: int) -> tuple[torch.Tensor, torch.Tensor]:
         return (
             self.cos_cached[:seq_len].to(x.dtype),
             self.sin_cached[:seq_len].to(x.dtype),
@@ -131,7 +133,7 @@ def rotate_half(x: torch.Tensor) -> torch.Tensor:
 
 def apply_rotary_pos_emb(
     q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor
-) -> Tuple[torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor]:
     """Apply rotary position embeddings to Q and K."""
     q_embed = q * cos + rotate_half(q) * sin
     k_embed = k * cos + rotate_half(k) * sin
@@ -149,7 +151,8 @@ class SwiGLU(nn.Module):
         self.dropout = nn.Dropout(dropout)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.dropout(self.w2(F.silu(self.w1(x)) * self.w3(x)))
+        out: torch.Tensor = self.dropout(self.w2(F.silu(self.w1(x)) * self.w3(x)))
+        return out
 
 
 class CausalSelfAttention(nn.Module):
@@ -174,9 +177,9 @@ class CausalSelfAttention(nn.Module):
     def forward(
         self,
         x: torch.Tensor,
-        past_kv: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
+        past_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
         use_cache: bool = False,
-    ) -> Tuple[torch.Tensor, Optional[Tuple[torch.Tensor, torch.Tensor]]]:
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
         B, L, D = x.shape
 
         q = self.q_proj(x).view(B, L, self.num_heads, self.head_dim).transpose(1, 2)
@@ -233,9 +236,9 @@ class TransformerBlock(nn.Module):
     def forward(
         self,
         x: torch.Tensor,
-        past_kv: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
+        past_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
         use_cache: bool = False,
-    ) -> Tuple[torch.Tensor, Optional[Tuple[torch.Tensor, torch.Tensor]]]:
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
         attn_out, new_kv = self.attn(self.attn_norm(x), past_kv, use_cache)
         x = x + attn_out
         x = x + self.ffn(self.ffn_norm(x))
@@ -252,7 +255,8 @@ class LengthEmbedding(nn.Module):
 
     def forward(self, length: torch.Tensor) -> torch.Tensor:
         normalized = length.float() / self.max_length
-        return self.proj(normalized.unsqueeze(-1)).unsqueeze(1)
+        out: torch.Tensor = self.proj(normalized.unsqueeze(-1)).unsqueeze(1)
+        return out
 
 
 class GCEmbedding(nn.Module):
@@ -268,7 +272,8 @@ class GCEmbedding(nn.Module):
 
     def forward(self, gc: torch.Tensor) -> torch.Tensor:
         normalized = (gc.float() - 0.42) * 5.0
-        return self.proj(normalized.unsqueeze(-1)).unsqueeze(1)
+        out: torch.Tensor = self.proj(normalized.unsqueeze(-1)).unsqueeze(1)
+        return out
 
 
 class FFEmbedding(nn.Module):
@@ -284,7 +289,8 @@ class FFEmbedding(nn.Module):
 
     def forward(self, ff: torch.Tensor) -> torch.Tensor:
         normalized = (ff.float() - 0.10) * 10.0
-        return self.proj(normalized.unsqueeze(-1)).unsqueeze(1)
+        out: torch.Tensor = self.proj(normalized.unsqueeze(-1)).unsqueeze(1)
+        return out
 
 
 class CfDNACausalLM(nn.Module):
@@ -351,8 +357,8 @@ class CfDNACausalLM(nn.Module):
     @classmethod
     def from_pretrained(
         cls,
-        path_or_repo: Union[str, Path],
-        device: Optional[str] = None,
+        path_or_repo: str | Path,
+        device: str | None = None,
         **kwargs,
     ) -> "CfDNACausalLM":
         """
@@ -380,20 +386,17 @@ class CfDNACausalLM(nn.Module):
                 from huggingface_hub import snapshot_download
 
                 path = Path(snapshot_download(str(path_or_repo)))
-            except ImportError:
+            except ImportError as e:
                 raise ImportError(
                     "huggingface_hub is required to download models. "
                     "Install with: pip install huggingface-hub"
-                )
+                ) from e
             except Exception as e:
-                raise ValueError(f"Could not find model at {path_or_repo}: {e}")
+                raise ValueError(f"Could not find model at {path_or_repo}: {e}") from e
 
         # Load config
         config_path = path / "config.json"
-        if config_path.exists():
-            config = CfDNAConfig.load(config_path)
-        else:
-            config = CfDNAConfig(**kwargs)
+        config = CfDNAConfig.load(config_path) if config_path.exists() else CfDNAConfig(**kwargs)
 
         # Create model
         model = cls(config)
@@ -415,11 +418,11 @@ class CfDNACausalLM(nn.Module):
                 model = model.to(device)
                 model.eval()
                 return model
-            except ImportError:
+            except ImportError as e:
                 raise ImportError(
                     "safetensors is required to load model weights. "
                     "Install with: pip install safetensors"
-                )
+                ) from e
         else:
             # Try PyTorch format
             pt_path = path / "model.pt"
@@ -465,7 +468,7 @@ class CfDNACausalLM(nn.Module):
 
         return model
 
-    def save_pretrained(self, path: Union[str, Path]) -> None:
+    def save_pretrained(self, path: str | Path) -> None:
         """
         Save model and config to a directory.
 
@@ -486,7 +489,7 @@ class CfDNACausalLM(nn.Module):
             from safetensors.torch import save_model
 
             # Use save_model to handle tied weights properly
-            save_model(self, path / "model.safetensors")
+            save_model(self, str(path / "model.safetensors"))
         except ImportError:
             # Fallback to PyTorch format
             torch.save({"model_state_dict": self.state_dict()}, path / "model.pt")
@@ -494,12 +497,12 @@ class CfDNACausalLM(nn.Module):
     def forward(
         self,
         input_ids: torch.Tensor,
-        fragment_length: Optional[torch.Tensor] = None,
-        target_gc: Optional[torch.Tensor] = None,
-        target_ff: Optional[torch.Tensor] = None,
-        past_kv: Optional[list] = None,
+        fragment_length: torch.Tensor | None = None,
+        target_gc: torch.Tensor | None = None,
+        target_ff: torch.Tensor | None = None,
+        past_kv: list | None = None,
         use_cache: bool = False,
-    ) -> Tuple[torch.Tensor, Optional[list]]:
+    ) -> tuple[torch.Tensor, list | None]:
         """
         Forward pass.
 
@@ -531,11 +534,11 @@ class CfDNACausalLM(nn.Module):
         h = self.drop(h)
 
         # Transformer blocks
-        new_past_kv = [] if use_cache else None
+        new_past_kv: list | None = [] if use_cache else None
         for i, block in enumerate(self.blocks):
             layer_past = past_kv[i] if past_kv is not None else None
             h, new_kv = block(h, layer_past, use_cache)
-            if use_cache:
+            if new_past_kv is not None:
                 new_past_kv.append(new_kv)
 
         # Final norm and projection
@@ -549,8 +552,8 @@ class CfDNACausalLM(nn.Module):
         self,
         condition_tokens: torch.Tensor,
         fragment_length: torch.Tensor,
-        target_gc: Optional[torch.Tensor] = None,
-        target_ff: Optional[torch.Tensor] = None,
+        target_gc: torch.Tensor | None = None,
+        target_ff: torch.Tensor | None = None,
         max_length: int = 200,
         temperature: float = 0.95,
         top_p: float = 0.96,
@@ -587,7 +590,7 @@ class CfDNACausalLM(nn.Module):
         finished = torch.zeros(B, dtype=torch.bool, device=device)
         tokens_generated = torch.zeros(B, dtype=torch.long, device=device)
 
-        for step in range(max_length + 1):
+        for _step in range(max_length + 1):
             logits, past_kv = self.forward(
                 input_ids,
                 fragment_length=fragment_length,

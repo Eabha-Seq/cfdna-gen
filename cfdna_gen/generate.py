@@ -127,7 +127,10 @@ class CfDNAGenerator:
         Args:
             n_sequences: Number of sequences to generate
             fragment_lengths: Target fragment length(s) in base pairs.
-                Can be a single int (same for all), list, or numpy array.
+                Can be a single int or NumPy integer (same for all), list, or
+                numpy array. Each must be between 1 and
+                ``max_fragment_length()`` (252 bp for the default config with
+                GC and FF set).
             target_gc: Target GC content (0.0-1.0). Default is 0.42 (typical cfDNA).
             target_ff: Target fetal fraction (0.0-0.5). Default is 0.10 (10%).
             temperature: Sampling temperature. Higher = more random. Default 0.95.
@@ -137,6 +140,10 @@ class CfDNAGenerator:
 
         Returns:
             List of DNA sequence strings (A, C, G, T)
+
+        Raises:
+            ValueError: If fragment_lengths does not match n_sequences, or a
+                length is below 1 bp or longer than the model's context allows.
 
         Example:
             >>> # Generate 100 sequences of ~165bp
@@ -155,20 +162,23 @@ class CfDNAGenerator:
             ...     fragment_lengths=lengths,
             ... )
         """
-        # Handle fragment lengths
-        if isinstance(fragment_lengths, int):
-            lengths = np.full(n_sequences, fragment_lengths)
-        elif isinstance(fragment_lengths, list):
+        # Handle fragment lengths. A scalar (Python int or NumPy integer such as
+        # ``lengths[0]``) applies to every sequence.
+        if isinstance(fragment_lengths, list):
             lengths = np.array(fragment_lengths)
             if len(lengths) == 1:
                 lengths = np.full(n_sequences, lengths[0])
         else:
             lengths = np.asarray(fragment_lengths)
+            if lengths.ndim == 0:
+                lengths = np.full(n_sequences, lengths.item())
 
         if len(lengths) != n_sequences:
             raise ValueError(
                 f"fragment_lengths has {len(lengths)} elements but n_sequences={n_sequences}"
             )
+
+        self._validate_lengths(lengths, target_gc=target_gc, target_ff=target_ff)
 
         # Generate in batches
         all_sequences = []
@@ -197,6 +207,43 @@ class CfDNAGenerator:
             all_sequences.extend(batch_sequences)
 
         return all_sequences
+
+    def max_fragment_length(
+        self,
+        target_gc: Optional[float] = 0.42,
+        target_ff: Optional[float] = 0.10,
+    ) -> int:
+        """
+        Longest fragment the model's context window can generate.
+
+        The context holds the condition tokens (length, plus GC and FF when
+        given), BOS, and the generated bases. RoPE is precomputed for
+        ``config.max_seq_len`` positions, so longer fragments cannot be decoded.
+        """
+        n_conditions = 1 + (target_gc is not None) + (target_ff is not None)
+        return int(self.model.config.max_seq_len) - n_conditions - 1
+
+    def _validate_lengths(
+        self,
+        lengths: np.ndarray,
+        target_gc: Optional[float],
+        target_ff: Optional[float],
+    ) -> None:
+        """Reject fragment lengths the model cannot decode, before any work starts."""
+        if lengths.size == 0:
+            return
+        if not np.issubdtype(lengths.dtype, np.integer):
+            if not np.all(np.equal(np.mod(lengths, 1), 0)):
+                raise ValueError("fragment_lengths must be whole numbers of base pairs")
+        if int(lengths.min()) < 1:
+            raise ValueError(f"fragment_lengths must be >= 1 bp, got {int(lengths.min())}")
+        limit = self.max_fragment_length(target_gc=target_gc, target_ff=target_ff)
+        if int(lengths.max()) > limit:
+            raise ValueError(
+                f"fragment_lengths max is {int(lengths.max())} bp but this model can generate "
+                f"at most {limit} bp (max_seq_len={self.model.config.max_seq_len} minus "
+                "condition and BOS tokens)"
+            )
 
     def _generate_batch(
         self,

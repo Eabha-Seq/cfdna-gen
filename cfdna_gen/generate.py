@@ -15,23 +15,31 @@ Example:
     ... )
 """
 
+import gzip
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import IO
 
-import torch
 import numpy as np
+import torch
 
-from .model import CfDNACausalLM, CfDNAConfig
+from .model import CfDNACausalLM
 from .tokens import (
-    get_len_bin_token,
-    get_gc_bin_token,
-    get_ff_bin_token,
-    tokens_to_sequence,
     TOKEN_EOS,
     TOKEN_PAD,
+    get_ff_bin_token,
+    get_gc_bin_token,
+    get_len_bin_token,
+    tokens_to_sequence,
 )
 
 __all__ = ["CfDNAGenerator"]
+
+
+def _open_text_for_write(path: Path) -> IO[str]:
+    """Open ``path`` for text writing, gzip-compressed when it ends in ``.gz``."""
+    if str(path).endswith(".gz"):
+        return gzip.open(path, "wt")
+    return open(path, "w")
 
 
 class CfDNAGenerator:
@@ -67,7 +75,7 @@ class CfDNAGenerator:
     def __init__(
         self,
         model: CfDNACausalLM,
-        device: Optional[str] = None,
+        device: str | None = None,
     ):
         """
         Initialize the generator with a model.
@@ -88,8 +96,8 @@ class CfDNAGenerator:
     @classmethod
     def from_pretrained(
         cls,
-        path_or_repo: Union[str, Path],
-        device: Optional[str] = None,
+        path_or_repo: str | Path,
+        device: str | None = None,
     ) -> "CfDNAGenerator":
         """
         Load a generator from a pretrained model.
@@ -113,14 +121,14 @@ class CfDNAGenerator:
     def generate(
         self,
         n_sequences: int,
-        fragment_lengths: Union[int, List[int], np.ndarray],
-        target_gc: Optional[float] = 0.42,
-        target_ff: Optional[float] = 0.10,
+        fragment_lengths: int | list[int] | np.ndarray,
+        target_gc: float | None = 0.42,
+        target_ff: float | None = 0.10,
         temperature: float = 0.95,
         top_p: float = 0.96,
         batch_size: int = 128,
         show_progress: bool = False,
-    ) -> List[str]:
+    ) -> list[str]:
         """
         Generate synthetic cfDNA sequences.
 
@@ -156,6 +164,7 @@ class CfDNAGenerator:
             ... )
         """
         # Handle fragment lengths
+        lengths: np.ndarray
         if isinstance(fragment_lengths, int):
             lengths = np.full(n_sequences, fragment_lengths)
         elif isinstance(fragment_lengths, list):
@@ -201,11 +210,11 @@ class CfDNAGenerator:
     def _generate_batch(
         self,
         batch_lengths: np.ndarray,
-        target_gc: Optional[float],
-        target_ff: Optional[float],
+        target_gc: float | None,
+        target_ff: float | None,
         temperature: float,
         top_p: float,
-    ) -> List[str]:
+    ) -> list[str]:
         """Generate a batch of sequences."""
         batch_size = len(batch_lengths)
         device = self.device
@@ -229,7 +238,7 @@ class CfDNAGenerator:
         ]
 
         # Convert to tensors
-        condition_tokens = torch.tensor(condition_tokens, dtype=torch.long, device=device)
+        condition_tensor = torch.tensor(condition_tokens, dtype=torch.long, device=device)
         fragment_lengths = torch.tensor(batch_lengths, dtype=torch.long, device=device)
 
         target_gc_tensor = None
@@ -243,7 +252,7 @@ class CfDNAGenerator:
         max_length = int(batch_lengths.max()) + 10
         with torch.no_grad():
             generated_tokens = self.model.generate(
-                condition_tokens=condition_tokens,
+                condition_tokens=condition_tensor,
                 fragment_length=fragment_lengths,
                 target_gc=target_gc_tensor,
                 target_ff=target_ff_tensor,
@@ -255,11 +264,11 @@ class CfDNAGenerator:
 
         # Convert to sequences
         sequences = []
-        for i, tokens in enumerate(generated_tokens):
+        for tokens in generated_tokens:
             # Remove EOS and PAD tokens
             seq_tokens = []
             for t in tokens.cpu().numpy():
-                if t == TOKEN_EOS or t == TOKEN_PAD:
+                if t in (TOKEN_EOS, TOKEN_PAD):
                     break
                 seq_tokens.append(t)
             seq = tokens_to_sequence(seq_tokens)
@@ -270,11 +279,11 @@ class CfDNAGenerator:
     def generate_with_metadata(
         self,
         n_sequences: int,
-        fragment_lengths: Union[int, List[int], np.ndarray],
-        target_gc: Optional[float] = 0.42,
-        target_ff: Optional[float] = 0.10,
+        fragment_lengths: int | list[int] | np.ndarray,
+        target_gc: float | None = 0.42,
+        target_ff: float | None = 0.10,
         **kwargs,
-    ) -> List[dict]:
+    ) -> list[dict]:
         """
         Generate sequences with metadata.
 
@@ -324,10 +333,10 @@ class CfDNAGenerator:
     def generate_fastq(
         self,
         n_sequences: int,
-        fragment_lengths: Union[int, List[int], np.ndarray],
-        output_path: Union[str, Path],
-        target_gc: Optional[float] = 0.42,
-        target_ff: Optional[float] = 0.10,
+        fragment_lengths: int | list[int] | np.ndarray,
+        output_path: str | Path,
+        target_gc: float | None = 0.42,
+        target_ff: float | None = 0.10,
         quality_score: int = 30,
         **kwargs,
     ) -> int:
@@ -353,8 +362,6 @@ class CfDNAGenerator:
             ...     output_path="synthetic.fastq.gz",
             ... )
         """
-        import gzip
-
         output_path = Path(output_path)
         sequences = self.generate(
             n_sequences=n_sequences,
@@ -366,10 +373,7 @@ class CfDNAGenerator:
 
         quality_char = chr(quality_score + 33)
 
-        open_fn = gzip.open if str(output_path).endswith('.gz') else open
-        mode = 'wt' if str(output_path).endswith('.gz') else 'w'
-
-        with open_fn(output_path, mode) as f:
+        with _open_text_for_write(output_path) as f:
             for i, seq in enumerate(sequences):
                 f.write(f"@synthetic_cfdna_{i:08d}\n")
                 f.write(f"{seq}\n")

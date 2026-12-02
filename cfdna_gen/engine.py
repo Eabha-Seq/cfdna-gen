@@ -352,7 +352,8 @@ def _cpu_worker_plan_render_and_gz(task):
 
     # Reuse lightweight CPU engine bound to mmap genome
     eng = FastCfDNAEngine(genome=genome, profile=profile, backend="cpu")
-    female_floor = profile.female_chry_floor if hooks.fetal_sex == "female" else 0.0
+    # Maternal cfDNA (~1-FF) is always XX regardless of fetal sex, so maternal chrY cross-mapping applies to both sexes
+    female_floor = profile.female_chry_floor
     bin_scales = cfg.get("bin_scales")
     dosages = [
         _ExactDosageSampler(genome, c, profile, female_chry_floor=female_floor, bin_scale_by_contig=bin_scales)
@@ -1298,7 +1299,8 @@ class FastCfDNAEngine:
         else:
             q_delta_r1 = 0.0
             q_delta_r2 = 0.0
-        female_floor = self.profile.female_chry_floor if hooks.fetal_sex == "female" else 0.0
+        # Maternal cfDNA is always XX regardless of fetal sex, so maternal chrY cross-mapping applies to both sexes
+        female_floor = self.profile.female_chry_floor
 
         dosages = [
             _ExactDosageSampler(
@@ -1997,7 +1999,8 @@ class FastCfDNAEngine:
         rng = np.random.default_rng(seed)
         theta_sample, dup_rate = self.profile.sample_cohort_theta(rng, enable_latents=enable_latents)
         bin_scales = self.profile.sample_bin_scales(rng, enable_latents=enable_latents)
-        female_floor = self.profile.female_chry_floor if hooks.fetal_sex == "female" else 0.0
+        # Maternal cfDNA is always XX regardless of fetal sex, so maternal chrY cross-mapping applies to both sexes
+        female_floor = self.profile.female_chry_floor
         dosages = [
             _ExactDosageSampler(
                 self.genome, c, self.profile, female_chry_floor=female_floor, bin_scale_by_contig=bin_scales

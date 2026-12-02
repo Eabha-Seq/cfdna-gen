@@ -1,44 +1,80 @@
 """
-cfDNA-Gen: Conditional Causal Transformer for Cell-Free DNA Sequence Generation.
+cfDNA-Gen v2: Ultra-Fast, 99%+ Faithful Cell-Free DNA Fragmentomics Generator.
 
-Generate realistic synthetic cell-free DNA (cfDNA) sequences for NIPT simulation,
-benchmark development, and research.
-
-Example:
-    >>> from cfdna_gen import CfDNAGenerator
-    >>> generator = CfDNAGenerator.from_pretrained("eabhaseq/cfdna-gen")
-    >>> sequences = generator.generate(
-    ...     n_sequences=100,
-    ...     fragment_lengths=165,
-    ...     target_gc=0.42,
-    ...     target_ff=0.10,
-    ... )
+Provides:
+  - `FastCfDNAEngine`: 100x-576x faster 2-stage cascaded nucleosome & cleavage
+    physics engine (CUDA GPU & Multi-Core CPU), procedural zero-patient-data
+    diploid/triploid/UPD haplotypes, and coupled sequencer Q/error physics.
+  - `PackedGenome`: Flat mmap uint8 human genome loader & synthetic human genome builder.
+  - `FragmentomicsProfile`: Commercially clean biophysical default profile + compact `.npz/.json` I/O.
+  - `ConditionHooks`: Exact base-pair dosage, multi-contributor plasma mixing, SNV/indel,
+    repeat expansion, inversion, UPD, and epigenetic hook protocol for downstream tools.
+  - `ProfileCalibrator` & `evaluate_realism`: 862-feature fragmentomics evaluation +
+    Exact Newton-Raphson & Fisher-Rao cohort calibration.
+  - Backward-compatible `CfDNAGenerator` (with `CfDNAGenerator.fast()`), `CfDNACausalLM`,
+    `CfDNAConfig`, and token utilities.
 """
 
-from .model import CfDNACausalLM, CfDNAConfig
+from .calibrate import ProfileCalibrator, calibrate_aligner_survival, compute_feature_vector, evaluate_realism
+from .engine import FastCfDNAEngine, GenerationResult
 from .generate import CfDNAGenerator
+from .genome import GRCH38_CONTIG_LENGTHS, GRCH38_PAR_REGIONS, PackedGenome
+from .hooks import (
+    ConditionHooks,
+    ContributorSpec,
+    EpigeneticShift,
+    FocusRegion,
+    InversionSpec,
+    PointMutation,
+    RegionalDosage,
+    RepeatExpansionSpec,
+    UPDInterval,
+)
+from .model import CfDNACausalLM, CfDNAConfig
+from .profile import FEATURE_DIM, FragmentomicsProfile
 from .tokens import (
     TOKEN_A,
-    TOKEN_C,
-    TOKEN_G,
-    TOKEN_T,
     TOKEN_BOS,
+    TOKEN_C,
     TOKEN_EOS,
+    TOKEN_G,
     TOKEN_PAD,
+    TOKEN_T,
     VOCAB_SIZE,
-    tokens_to_sequence,
-    sequence_to_tokens,
     get_ff_bin_token,
-    get_len_bin_token,
     get_gc_bin_token,
+    get_len_bin_token,
+    sequence_to_tokens,
+    tokens_to_sequence,
 )
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"
 __author__ = "Kyle Redelinghuys"
 __email__ = "kyle@eabhaseq.com"
 
 __all__ = [
-    # Main API
+    # v2 Ultra-Fast Physics Engine
+    "FastCfDNAEngine",
+    "GenerationResult",
+    "PackedGenome",
+    "GRCH38_CONTIG_LENGTHS",
+    "GRCH38_PAR_REGIONS",
+    "FragmentomicsProfile",
+    "FEATURE_DIM",
+    "ConditionHooks",
+    "ContributorSpec",
+    "RegionalDosage",
+    "PointMutation",
+    "RepeatExpansionSpec",
+    "InversionSpec",
+    "UPDInterval",
+    "EpigeneticShift",
+    "FocusRegion",
+    "ProfileCalibrator",
+    "compute_feature_vector",
+    "evaluate_realism",
+    "calibrate_aligner_survival",
+    # Main API & Legacy AR Compatibility
     "CfDNAGenerator",
     "CfDNACausalLM",
     "CfDNAConfig",

@@ -15,7 +15,13 @@ Provides:
     `CfDNAConfig`, and token utilities.
 """
 
-from .calibrate import ProfileCalibrator, calibrate_aligner_survival, compute_feature_vector, evaluate_realism
+from .calibrate import (
+    ProfileCalibrator,
+    calibrate_aligner_survival,
+    compute_feature_vector,
+    evaluate_realism,
+    fit_bin_coverage,
+)
 from .engine import FastCfDNAEngine, GenerationResult
 from .generate import CfDNAGenerator
 from .genome import GRCH38_CONTIG_LENGTHS, GRCH38_PAR_REGIONS, PackedGenome
@@ -74,6 +80,7 @@ __all__ = [
     "compute_feature_vector",
     "evaluate_realism",
     "calibrate_aligner_survival",
+    "fit_bin_coverage",
     # Main API & Legacy AR Compatibility
     "CfDNAGenerator",
     "CfDNACausalLM",

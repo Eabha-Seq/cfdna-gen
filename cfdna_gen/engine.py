@@ -84,7 +84,7 @@ class _ExactDosageSampler:
     """
     Exact base-pair piecewise-constant dosage sampler for one contributor across a PackedGenome.
     Supports whole-chromosome factors, PAR1/PAR2, sub-Mb deletions/duplications,
-    aligner-survival weights, and female chrY cross-mapping floor.
+    aligner-survival weights, regional 100kb bin coverage weights, and female chrY cross-mapping floor.
     """
 
     def __init__(
@@ -93,6 +93,7 @@ class _ExactDosageSampler:
         contributor: ContributorSpec,
         profile: FragmentomicsProfile,
         female_chry_floor: float = 0.0,
+        bin_scale_by_contig: Optional[Dict[str, np.ndarray]] = None,
     ):
         self.genome = genome
         self.contributor = contributor
@@ -105,66 +106,121 @@ class _ExactDosageSampler:
                 ci = genome.contig_index(rd.chrom)
                 reg_by_c.setdefault(ci, []).append(rd)
 
-        # Normalize chrom_factors keys
+        # Normalize chrom_factors, survival weights, and optional regional bin weights
         cf_norm = {normalize_contig_name(k): float(v) for k, v in contributor.chrom_factors.items()}
         surv_norm = {normalize_contig_name(k): float(v) for k, v in profile.chrom_survival_weights.items()}
+        bin_norm: Dict[str, np.ndarray] = {}
+        if bin_scale_by_contig:
+            bin_norm = {normalize_contig_name(k): np.asarray(v, dtype=np.float64) for k, v in bin_scale_by_contig.items()}
+        bin_size = max(1000, int(getattr(profile, "bin_size", 100_000)))
 
         # Default chromosome factor = ploidy / 2.0 (1.0 for diploid, 1.5 for triploid)
         default_auto = contributor.ploidy / 2.0
 
-        starts: List[int] = []
-        ends: List[int] = []
-        weights: List[float] = []
-        cidxs: List[int] = []
+        start_parts: List[np.ndarray] = []
+        end_parts: List[np.ndarray] = []
+        weight_parts: List[np.ndarray] = []
 
         for ci, cname in enumerate(genome.names):
             clen = int(genome.lengths[ci])
             coff = int(genome.offsets[ci])
             if clen < 600:
                 continue
+            max_pos = clen - 550
             base_f = cf_norm.get(cname, default_auto)
             # Apply realistic female chrY cross-mapping floor on maternal contributor when Y=0
             if cname == "Y" and base_f == 0.0 and female_chry_floor > 0.0 and contributor.role == "maternal":
                 base_f = female_chry_floor * (genome.total_length / max(clen, 1))
             surv = surv_norm.get(cname, 1.0)
+            bw = bin_norm.get(cname)
 
             # Collect split breakpoints on this contig (PAR1/PAR2 on Y + regional_dosage overlays)
-            bps = {0, clen - 550}
             overlays: List[Tuple[int, int, float]] = []
-            # On chrY, zero out PAR1/PAR2 so they aren't double-counted against chrX PAR1/PAR2
             if cname == "Y" and clen > 50_000_000:
                 for ps, pe in GRCH38_PAR_REGIONS["Y"]:
-                    if ps < clen - 550:
-                        overlays.append((ps, min(pe, clen - 550), 0.0))
+                    if ps < max_pos:
+                        overlays.append((ps, min(pe, max_pos), 0.0))
             for rd in reg_by_c.get(ci, []):
-                s0 = max(0, min(rd.start, clen - 550))
-                e0 = max(s0, min(rd.end, clen - 550))
+                s0 = max(0, min(rd.start, max_pos))
+                e0 = max(s0, min(rd.end, max_pos))
                 if e0 > s0:
                     overlays.append((s0, e0, float(rd.copy_factor)))
 
-            for s0, e0, _ in overlays:
-                bps.add(s0)
-                bps.add(e0)
-            sorted_bps = sorted(bps)
-            for a, b in zip(sorted_bps[:-1], sorted_bps[1:]):
-                if b <= a:
+            if bw is not None and len(bw) > 0:
+                n_bins = (max_pos + bin_size - 1) // bin_size
+                if len(bw) >= n_bins:
+                    bw_use = bw[:n_bins]
+                else:
+                    bw_use = np.ones(n_bins, dtype=np.float64)
+                    bw_use[: len(bw)] = bw
+                if not overlays:
+                    if base_f > 0.0 and surv > 0.0:
+                        b_s = np.arange(n_bins, dtype=np.int64) * bin_size
+                        b_e = np.minimum(b_s + bin_size, max_pos)
+                        w_v = (b_e - b_s).astype(np.float64) * (base_f * surv) * bw_use
+                        keep = w_v > 0.0
+                        if keep.any():
+                            start_parts.append(coff + b_s[keep])
+                            end_parts.append(coff + b_e[keep])
+                            weight_parts.append(w_v[keep])
                     continue
-                mid = (a + b) // 2
-                f = base_f
-                for s0, e0, ofac in overlays:
-                    if s0 <= mid < e0:
-                        f = ofac
-                w = (b - a) * f * surv
-                if w > 0.0:
-                    starts.append(coff + a)
-                    ends.append(coff + b)
-                    weights.append(w)
-                    cidxs.append(ci)
+                # Intersect exact overlay breakpoints with bin grid
+                bps = {0, max_pos}
+                bps.update(int(k * bin_size) for k in range(1, n_bins))
+                for s0, e0, _ in overlays:
+                    bps.add(s0)
+                    bps.add(e0)
+                sorted_bps = sorted(bps)
+                loc_s, loc_e, loc_w = [], [], []
+                for a, b in zip(sorted_bps[:-1], sorted_bps[1:]):
+                    if b <= a:
+                        continue
+                    mid = (a + b) // 2
+                    f = base_f
+                    for s0, e0, ofac in overlays:
+                        if s0 <= mid < e0:
+                            f = ofac
+                    bi = min(a // bin_size, n_bins - 1)
+                    w = (b - a) * f * surv * float(bw_use[bi])
+                    if w > 0.0:
+                        loc_s.append(coff + a)
+                        loc_e.append(coff + b)
+                        loc_w.append(w)
+                if loc_s:
+                    start_parts.append(np.asarray(loc_s, dtype=np.int64))
+                    end_parts.append(np.asarray(loc_e, dtype=np.int64))
+                    weight_parts.append(np.asarray(loc_w, dtype=np.float64))
+            else:
+                bps = {0, max_pos}
+                for s0, e0, _ in overlays:
+                    bps.add(s0)
+                    bps.add(e0)
+                sorted_bps = sorted(bps)
+                loc_s, loc_e, loc_w = [], [], []
+                for a, b in zip(sorted_bps[:-1], sorted_bps[1:]):
+                    if b <= a:
+                        continue
+                    mid = (a + b) // 2
+                    f = base_f
+                    for s0, e0, ofac in overlays:
+                        if s0 <= mid < e0:
+                            f = ofac
+                    w = (b - a) * f * surv
+                    if w > 0.0:
+                        loc_s.append(coff + a)
+                        loc_e.append(coff + b)
+                        loc_w.append(w)
+                if loc_s:
+                    start_parts.append(np.asarray(loc_s, dtype=np.int64))
+                    end_parts.append(np.asarray(loc_e, dtype=np.int64))
+                    weight_parts.append(np.asarray(loc_w, dtype=np.float64))
 
-        self.starts = np.asarray(starts, dtype=np.int64)
-        self.ends = np.asarray(ends, dtype=np.int64)
+        if not start_parts:
+            raise ValueError(f"Zero total sampling weight for contributor {contributor.name!r}")
+        self.starts = np.concatenate(start_parts)
+        self.ends = np.concatenate(end_parts)
         self.lens = self.ends - self.starts
-        w_arr = np.asarray(weights, dtype=np.float64)
+        w_arr = np.concatenate(weight_parts)
         self.total_weight = float(w_arr.sum())
         if self.total_weight <= 0.0:
             raise ValueError(f"Zero total sampling weight for contributor {contributor.name!r}")
@@ -181,14 +237,14 @@ class _ExactDosageSampler:
         return self.starts[idx] + off
 
     def propose_torch(self, n: int, device, gen):
-        """GPU twin of `propose_np`."""
+        """GPU twin of `propose_np` (float64 CDF for exact precision across 30k+ 100kb bins)."""
         if not hasattr(self, "_t_cdf") or self._t_cdf.device != device:
-            self._t_cdf = torch.from_numpy(self.cdf.astype(np.float32)).to(device)
+            self._t_cdf = torch.from_numpy(self.cdf.astype(np.float64)).to(device)
             self._t_starts = torch.from_numpy(self.starts).to(device)
-            self._t_lens = torch.from_numpy(self.lens.astype(np.float32)).to(device)
-        u = torch.rand(n, device=device, generator=gen)
+            self._t_lens = torch.from_numpy(self.lens.astype(np.float64)).to(device)
+        u = torch.rand(n, device=device, generator=gen, dtype=torch.float64)
         idx = torch.searchsorted(self._t_cdf, u).clamp(max=len(self.starts) - 1)
-        off = (torch.rand(n, device=device, generator=gen) * self._t_lens[idx]).to(torch.int64)
+        off = (torch.rand(n, device=device, generator=gen, dtype=torch.float64) * self._t_lens[idx]).to(torch.int64)
         return self._t_starts[idx] + off
 
 
@@ -236,7 +292,11 @@ def _cpu_worker_plan_render_and_gz(task):
     # Reuse lightweight CPU engine bound to mmap genome
     eng = FastCfDNAEngine(genome=genome, profile=profile, backend="cpu")
     female_floor = profile.female_chry_floor if hooks.fetal_sex == "female" else 0.0
-    dosages = [_ExactDosageSampler(genome, c, profile, female_chry_floor=female_floor) for c in contribs]
+    bin_scales = cfg.get("bin_scales")
+    dosages = [
+        _ExactDosageSampler(genome, c, profile, female_chry_floor=female_floor, bin_scale_by_contig=bin_scales)
+        for c in contribs
+    ]
     counts = eng._allocate_counts(n_chunk, contribs)
 
     gp_list, fl_list, st_list, cid_list, sb_list = [], [], [], [], []
@@ -328,14 +388,107 @@ def _cpu_worker_render_and_gz(task):
     r1 = np.where(st[:, None], left, right)
     r2 = np.where(st[:, None], right, left) if paired else None
 
-    # 2-color poly-G artifact injection
-    polyg_rate = cfg["polyg_rate"]
+    # Vectorized 1-2bp indels (germline + sequencing), interior to preserve 5' end4 cleavage motif
+    indel_rate = float(cfg.get("indel_rate", 0.0))
+
+    def apply_indels_np(seq: np.ndarray) -> None:
+        if indel_rate <= 0.0 or rl < 15:
+            return
+        p_read = 1.0 - (1.0 - indel_rate) ** max(1, rl - 10)
+        m = rng.random(n) < p_read
+        if not m.any():
+            return
+        idx_i = np.nonzero(m)[0]
+        k = len(idx_i)
+        is_del = rng.random(k) < 0.5
+        elen = np.where(rng.random(k) < 0.82, 1, 2)
+        pos = rng.integers(6, rl - 4, size=k)
+        rb1 = rng.integers(0, 4, size=k, dtype=np.uint8)
+        rb2 = rng.integers(0, 4, size=k, dtype=np.uint8)
+        for j in range(k):
+            ri = int(idx_i[j])
+            p0 = int(pos[j])
+            el = int(elen[j])
+            if is_del[j]:
+                seq[ri, p0 : rl - el] = seq[ri, p0 + el : rl]
+                seq[ri, rl - el] = rb1[j]
+                if el == 2:
+                    seq[ri, rl - 1] = rb2[j]
+            else:
+                seq[ri, p0 + el : rl] = seq[ri, p0 : rl - el]
+                seq[ri, p0] = rb1[j]
+                if el == 2:
+                    seq[ri, p0 + 1] = rb2[j]
+
+    apply_indels_np(r1)
+    if r2 is not None:
+        apply_indels_np(r2)
+
+    # Realistic 3' soft-clip tail (physiological ~41% GC 3' divergence without synthetic adapter k-mer spike)
+    softclip_rate = float(cfg.get("softclip_3p_rate", 0.0))
+
+    def _rand_gc41_np(shape) -> np.ndarray:
+        u = rng.random(shape, dtype=np.float32)
+        return np.where(u < 0.295, 0, np.where(u < 0.500, 1, np.where(u < 0.705, 2, 3))).astype(np.uint8)
+
+    def apply_softclip_np(seq: np.ndarray) -> Optional[np.ndarray]:
+        if softclip_rate <= 0.0 or rl < 20:
+            return None
+        m = rng.random(n) < softclip_rate
+        if not m.any():
+            return None
+        sc_mask = np.zeros((n, rl), dtype=bool)
+        idx_i = np.nonzero(m)[0]
+        max_sc = max(6, min(rl - 15, int(rl * 0.28)))
+        min_start = 52 if rl >= 75 else max(34, rl - max_sc)
+        sc_lens = rng.integers(5, max(6, min(max_sc, rl - min_start) + 1), size=len(idx_i))
+        starts = rl - sc_lens
+        for j, ri in enumerate(idx_i):
+            s0 = int(starts[j])
+            l_sc = int(sc_lens[j])
+            sc_mask[ri, s0:] = True
+            seq[ri, s0:] = _rand_gc41_np((l_sc,))
+        return sc_mask
+
+    sc1 = apply_softclip_np(r1)
+    sc2 = apply_softclip_np(r2) if r2 is not None else None
+
+    # 2-color poly-G artifact injection ("tail" = low-Q 3' tail, "full" = legacy full-read G)
+    polyg_rate = float(cfg["polyg_rate"])
+    polyg_mode = str(cfg.get("polyg_mode", "tail"))
+    pg1_mask = None
+    pg2_mask = None
     if polyg_rate > 0.0:
         pg_m = rng.random(n) < polyg_rate
         if pg_m.any():
-            r1[pg_m, :] = 2  # 'G'
+            if polyg_mode == "full":
+                r1[pg_m, :] = 2  # 'G'
+                if r2 is not None:
+                    r2[pg_m, :] = 2
+            else:
+                pg1_mask = np.zeros((n, rl), dtype=bool)
+                idx_p = np.nonzero(pg_m)[0]
+                p_starts = rng.integers(max(1, rl // 2), max(2, rl - 4), size=len(idx_p))
+                for ri, s0 in zip(idx_p, p_starts):
+                    r1[ri, int(s0) :] = 2
+                    pg1_mask[ri, int(s0) :] = True
+                if r2 is not None:
+                    pg2_mask = np.zeros((n, rl), dtype=bool)
+                    for ri, s0 in zip(idx_p, p_starts):
+                        r2[ri, int(s0) :] = 2
+                        pg2_mask[ri, int(s0) :] = True
+
+    # Realistic unmapped reads (physiological 41%-GC non-human / low-Q background; avoids adapter 4-mer spikes)
+    unmapped_rate = float(cfg.get("unmapped_rate", 0.0))
+    unmap_m = None
+    if unmapped_rate > 0.0:
+        unmap_m = rng.random(n) < unmapped_rate
+        if unmap_m.any():
+            idx_u = np.nonzero(unmap_m)[0]
+            k_u = len(idx_u)
+            r1[idx_u] = _rand_gc41_np((k_u, rl))
             if r2 is not None:
-                r2[pg_m, :] = 2
+                r2[idx_u] = _rand_gc41_np((k_u, rl))
 
     # Coupled AR(1) Phred quality + Q-coupled sequence-context sequencing errors
     q_lut_base = (10.0 ** (-np.arange(41, dtype=np.float32) / 10.0)).astype(np.float32)
@@ -345,7 +498,7 @@ def _cpu_worker_render_and_gz(task):
     q_std = cfg["q_noise_std"]
     glitch_p = cfg["q_glitch_prob"]
 
-    def synth_q_err(seq: np.ndarray, q_mean: np.ndarray, err_mult: float):
+    def synth_q_err(seq: np.ndarray, q_mean: np.ndarray, err_mult: float, sc_mask=None, pg_mask=None):
         low_cls = rng.random((n, 1)) < 0.12
         shift = np.where(low_cls, -rng.random((n, 1)) * 7.5, rng.normal(0.0, 1.2, (n, 1))).astype(np.float32)
         eps = rng.normal(0.0, q_std, size=(n, rl)).astype(np.float32)
@@ -355,12 +508,20 @@ def _cpu_worker_render_and_gz(task):
             dip = rng.random((n, rl), dtype=np.float32) < glitch_p
             if dip.any():
                 q_c[dip] -= 18.0
+        if sc_mask is not None:
+            q_c[sc_mask] -= 10.0
+        if unmap_m is not None and unmap_m.any():
+            q_c[unmap_m] -= 12.0
         q_ph = np.clip(np.rint(q_c), 2, 40).astype(np.uint8)
+        if pg_mask is not None:
+            q_ph[pg_mask] = 2
         p_err = (err_mult * q_lut_base[q_ph]).astype(np.float32)
         if ggc_boost > 1.0 and rl >= 3:
             is_ggc = (seq[:, :-2] == 2) & (seq[:, 1:-1] == 2) & (seq[:, 2:] == 1)
             p_err[:, 2:] = np.where(is_ggc, p_err[:, 2:] * ggc_boost, p_err[:, 2:])
         err = (rng.random((n, rl), dtype=np.float32) < p_err) & (seq < 4)
+        if pg_mask is not None:
+            err &= ~pg_mask
         if err.any():
             ei, ej = np.nonzero(err)
             u = rng.random(len(ei), dtype=np.float32)
@@ -369,8 +530,8 @@ def _cpu_worker_render_and_gz(task):
             seq[ei, ej] = np.where(u < ti_prob, _TI_LUT_NP[rb], np.where(u < tv_split, _TV1_LUT_NP[rb], _TV2_LUT_NP[rb]))
         return seq, q_ph + np.uint8(33)
 
-    r1, q1 = synth_q_err(r1, cfg["q_mean_r1"], cfg["err_scale_r1"])
-    r2_q = synth_q_err(r2, cfg["q_mean_r2"], cfg["err_scale_r2"]) if r2 is not None else None
+    r1, q1 = synth_q_err(r1, cfg["q_mean_r1"], cfg["err_scale_r1"], sc1, pg1_mask)
+    r2_q = synth_q_err(r2, cfg["q_mean_r2"], cfg["err_scale_r2"], sc2, pg2_mask) if r2 is not None else None
 
     # Fused ASCII FASTQ packing (zero-leakage neutral instrument headers)
     hdr = np.frombuffer(cfg["header_prefix"].encode("ascii"), dtype=np.uint8)
@@ -556,66 +717,112 @@ class FastCfDNAEngine:
         d_idx6 = np.arange(6, dtype=np.int64)[None, :]
         p_idx50 = np.arange(50, dtype=np.int64)[None, :]
 
-        # Draw fragment lengths & strands UP FRONT so BOTH + and - strand R1 5' ends are scored cleanly!
+        # Draw fragment lengths & strands UP FRONT so BOTH + and - strand 5' ends are scored cleanly!
         lv, lcdf = self._length_cdf(contributor.length_profile)
+        use_sym = bool(getattr(self.profile, "symmetric_ends", True) and self.profile.paired)
 
         def _extract_r1_50_np(pos_arr: np.ndarray, fl_arr: np.ndarray, st_arr: np.ndarray) -> np.ndarray:
             fwd_idx = pos_arr[:, None] + pos_idx50
             rev_idx = np.clip((pos_arr + fl_arr - 1)[:, None] - pos_idx50, 0, self.genome.total_length - 1)
             return np.where(st_arr[:, None], genome[fwd_idx], COMPLEMENT_LUT[genome[rev_idx]])
 
-        # Calibrate stage-2 cap dynamically for this sample's latent theta
+        def _extract_both_50_np(pos_arr: np.ndarray, fl_arr: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+            fwd_idx = pos_arr[:, None] + pos_idx50
+            rev_idx = np.clip((pos_arr + fl_arr - 1)[:, None] - pos_idx50, 0, self.genome.total_length - 1)
+            return genome[fwd_idx], COMPLEMENT_LUT[genome[rev_idx]]
+
+        # Calibrate stage-1 (symmetric) and stage-2 caps dynamically for this sample's latent theta
         probe_n = min(20_000, max(4096, n_unique))
         probe_pos = dosage.propose_np(probe_n, rng)
         probe_fl = lv[np.minimum(np.searchsorted(lcdf, rng.random(probe_n)), len(lv) - 1)].astype(np.int64)
         probe_st = rng.integers(0, 2, size=probe_n, dtype=np.uint8).astype(bool)
-        probe_x = _extract_r1_50_np(probe_pos, probe_fl, probe_st)
-        valid_p = (probe_x < 4).all(axis=1)
-        if valid_p.any():
-            px = probe_x[valid_p]
-            e2_p = self._score_stage2_np(px, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
-            eff_cap = float(np.quantile(e2_p, 0.9995))
+        s1_cap_sym = float(2.0 * t_end4.max())
+        if use_sym:
+            pl, pr = _extract_both_50_np(probe_pos, probe_fl)
+            valid_p = (pl < 4).all(axis=1) & (pr < 4).all(axis=1)
+            if valid_p.any():
+                pl_v, pr_v = pl[valid_p], pr[valid_p]
+                k4_l = (pl_v[:, 0].astype(np.int32) << 6) | (pl_v[:, 1].astype(np.int32) << 4) | (pl_v[:, 2].astype(np.int32) << 2) | pl_v[:, 3].astype(np.int32)
+                k4_r = (pr_v[:, 0].astype(np.int32) << 6) | (pr_v[:, 1].astype(np.int32) << 4) | (pr_v[:, 2].astype(np.int32) << 2) | pr_v[:, 3].astype(np.int32)
+                s1_p = t_end4[k4_l] + t_end4[k4_r]
+                s1_cap_sym = float(np.quantile(s1_p, 0.9995))
+                e2_p = self._score_stage2_sym_np(pl_v, pr_v, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
+                eff_cap = float(np.quantile(e2_p, 0.999))
+            else:
+                eff_cap = e2_cap
         else:
-            eff_cap = e2_cap
+            probe_x = _extract_r1_50_np(probe_pos, probe_fl, probe_st)
+            valid_p = (probe_x < 4).all(axis=1)
+            if valid_p.any():
+                px = probe_x[valid_p]
+                e2_p = self._score_stage2_np(px, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
+                eff_cap = float(np.quantile(e2_p, 0.9995))
+            else:
+                eff_cap = e2_cap
 
         acc_pos: List[np.ndarray] = []
         acc_fl: List[np.ndarray] = []
         acc_st: List[np.ndarray] = []
         have = 0
-        cand_batch = min(1_000_000, max(65_536, n_unique * 4))
-        max_loops = 200
+        cand_batch = min(1_000_000, max(65_536, n_unique * (8 if use_sym else 4)))
+        max_loops = 300 if use_sym else 200
         loops = 0
         while have < n_unique and loops < max_loops:
             loops += 1
             pos = dosage.propose_np(cand_batch, rng)
             fl_c = lv[np.minimum(np.searchsorted(lcdf, rng.random(cand_batch)), len(lv) - 1)].astype(np.int64)
             st_c = rng.integers(0, 2, size=cand_batch, dtype=np.uint8).astype(bool)
-            # Stage 1: 4-byte end4 LUT on R1's true 5' end (handles BOTH + and - strands!)
             p_end = np.clip(pos + fl_c - 1, 3, self.genome.total_length - 1)
-            b0 = np.where(st_c, genome[pos], COMPLEMENT_LUT[genome[p_end]])
-            b1 = np.where(st_c, genome[pos + 1], COMPLEMENT_LUT[genome[p_end - 1]])
-            b2 = np.where(st_c, genome[pos + 2], COMPLEMENT_LUT[genome[p_end - 2]])
-            b3 = np.where(st_c, genome[pos + 3], COMPLEMENT_LUT[genome[p_end - 3]])
-            no_n4 = (b0 < 4) & (b1 < 4) & (b2 < 4) & (b3 < 4)
-            pos, fl_c, st_c = pos[no_n4], fl_c[no_n4], st_c[no_n4]
-            if len(pos) == 0:
-                continue
-            k4 = (
-                (b0[no_n4].astype(np.int32) << 6)
-                | (b1[no_n4].astype(np.int32) << 4)
-                | (b2[no_n4].astype(np.int32) << 2)
-                | b3[no_n4].astype(np.int32)
-            )
-            m1 = rng.random(len(pos), dtype=np.float32) < w1_lut[k4]
-            s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
-            if len(s1_pos) == 0:
-                continue
-            x = _extract_r1_50_np(s1_pos, s1_fl, s1_st)
-            ok_acgt = (x < 4).all(axis=1)
-            s1_pos, s1_fl, s1_st, x = s1_pos[ok_acgt], s1_fl[ok_acgt], s1_st[ok_acgt], x[ok_acgt]
-            if len(s1_pos) == 0:
-                continue
-            e2 = self._score_stage2_np(x, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
+            if use_sym:
+                # Stage 1 (Symmetric): 4-byte end4 filter on BOTH 5' fragment ends (R1 and R2)
+                bl0, bl1, bl2, bl3 = genome[pos], genome[pos + 1], genome[pos + 2], genome[pos + 3]
+                br0 = COMPLEMENT_LUT[genome[p_end]]
+                br1 = COMPLEMENT_LUT[genome[p_end - 1]]
+                br2 = COMPLEMENT_LUT[genome[p_end - 2]]
+                br3 = COMPLEMENT_LUT[genome[p_end - 3]]
+                no_n = (bl0 < 4) & (bl1 < 4) & (bl2 < 4) & (bl3 < 4) & (br0 < 4) & (br1 < 4) & (br2 < 4) & (br3 < 4)
+                pos, fl_c, st_c = pos[no_n], fl_c[no_n], st_c[no_n]
+                if len(pos) == 0:
+                    continue
+                k4_l = (bl0[no_n].astype(np.int32) << 6) | (bl1[no_n].astype(np.int32) << 4) | (bl2[no_n].astype(np.int32) << 2) | bl3[no_n].astype(np.int32)
+                k4_r = (br0[no_n].astype(np.int32) << 6) | (br1[no_n].astype(np.int32) << 4) | (br2[no_n].astype(np.int32) << 2) | br3[no_n].astype(np.int32)
+                p1 = np.exp(np.minimum((t_end4[k4_l] + t_end4[k4_r]) - s1_cap_sym, 0.0))
+                m1 = rng.random(len(pos), dtype=np.float32) < p1
+                s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
+                if len(s1_pos) == 0:
+                    continue
+                xl, xr = _extract_both_50_np(s1_pos, s1_fl)
+                ok_acgt = (xl < 4).all(axis=1) & (xr < 4).all(axis=1)
+                s1_pos, s1_fl, s1_st, xl, xr = s1_pos[ok_acgt], s1_fl[ok_acgt], s1_st[ok_acgt], xl[ok_acgt], xr[ok_acgt]
+                if len(s1_pos) == 0:
+                    continue
+                e2 = self._score_stage2_sym_np(xl, xr, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
+            else:
+                # Stage 1 (Single-end): 4-byte end4 LUT on R1's true 5' end
+                b0 = np.where(st_c, genome[pos], COMPLEMENT_LUT[genome[p_end]])
+                b1 = np.where(st_c, genome[pos + 1], COMPLEMENT_LUT[genome[p_end - 1]])
+                b2 = np.where(st_c, genome[pos + 2], COMPLEMENT_LUT[genome[p_end - 2]])
+                b3 = np.where(st_c, genome[pos + 3], COMPLEMENT_LUT[genome[p_end - 3]])
+                no_n4 = (b0 < 4) & (b1 < 4) & (b2 < 4) & (b3 < 4)
+                pos, fl_c, st_c = pos[no_n4], fl_c[no_n4], st_c[no_n4]
+                if len(pos) == 0:
+                    continue
+                k4 = (
+                    (b0[no_n4].astype(np.int32) << 6)
+                    | (b1[no_n4].astype(np.int32) << 4)
+                    | (b2[no_n4].astype(np.int32) << 2)
+                    | b3[no_n4].astype(np.int32)
+                )
+                m1 = rng.random(len(pos), dtype=np.float32) < w1_lut[k4]
+                s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
+                if len(s1_pos) == 0:
+                    continue
+                x = _extract_r1_50_np(s1_pos, s1_fl, s1_st)
+                ok_acgt = (x < 4).all(axis=1)
+                s1_pos, s1_fl, s1_st, x = s1_pos[ok_acgt], s1_fl[ok_acgt], s1_st[ok_acgt], x[ok_acgt]
+                if len(s1_pos) == 0:
+                    continue
+                e2 = self._score_stage2_np(x, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
             p2 = np.exp(np.minimum(e2 - eff_cap, 0.0))
             m2 = rng.random(len(s1_pos), dtype=np.float32) < p2
             if m2.any():
@@ -660,12 +867,11 @@ class FastCfDNAEngine:
         return gpos, fl, st, sbits
 
     @staticmethod
-    def _score_stage2_np(x, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50) -> np.ndarray:
+    def _score_stage2_parts_np(x, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50) -> Tuple[np.ndarray, np.ndarray]:
         din = (x[:, :6].astype(np.int32) << 2) | x[:, 1:7].astype(np.int32)
-        e2 = t_ed[d_idx6, din].sum(axis=1)
-        e2 += t_pb[p_idx50, x].sum(axis=1)
+        e_bnd = t_ed[d_idx6, din].sum(axis=1) + t_pb[p_idx50, x].sum(axis=1)
         gc = ((x == 1) | (x == 2)).sum(axis=1)
-        e2 += t_gc[gc]
+        e_bulk = t_gc[gc].copy()
         if np.any(t_k4):
             k4_all = (
                 (x[:, :-3].astype(np.int32) << 6)
@@ -673,18 +879,27 @@ class FastCfDNAEngine:
                 | (x[:, 2:-1].astype(np.int32) << 2)
                 | x[:, 3:].astype(np.int32)
             )
-            e2 += t_k4[k4_all].mean(axis=1)
+            e_bulk += t_k4[k4_all].mean(axis=1)
         if t_hp[0] != 0.0 or t_hp[1] != 0.0:
             same = x[:, 1:] == x[:, :-1]
-            # Fast vectorized sliding run-length via cumulative sum trick
             if t_hp[0] != 0.0:
-                # 7 consecutive Trues = homopolymer >= 8
                 win7 = np.lib.stride_tricks.sliding_window_view(same, 7, axis=1).all(axis=2).any(axis=1)
-                e2 += t_hp[0] * win7.astype(np.float32)
+                e_bulk += t_hp[0] * win7.astype(np.float32)
             if t_hp[1] != 0.0:
                 win11 = np.lib.stride_tricks.sliding_window_view(same, 11, axis=1).all(axis=2).any(axis=1)
-                e2 += t_hp[1] * win11.astype(np.float32)
-        return e2
+                e_bulk += t_hp[1] * win11.astype(np.float32)
+        return e_bnd, e_bulk
+
+    @classmethod
+    def _score_stage2_np(cls, x, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50) -> np.ndarray:
+        e_bnd, e_bulk = cls._score_stage2_parts_np(x, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
+        return e_bnd + e_bulk
+
+    @classmethod
+    def _score_stage2_sym_np(cls, xl, xr, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50) -> np.ndarray:
+        eb_l, ek_l = cls._score_stage2_parts_np(xl, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
+        eb_r, ek_r = cls._score_stage2_parts_np(xr, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
+        return (eb_l + eb_r) + 0.5 * (ek_l + ek_r)
 
     def _plan_contributor_torch(
         self,
@@ -697,7 +912,7 @@ class FastCfDNAEngine:
         seed: int,
         focus_regions: Sequence[FocusRegion] = (),
     ):
-        """Exact 2-Stage Cascaded Planning on CUDA GPU (~3-4M frag/s!)."""
+        """Exact 2-Stage Cascaded Planning on CUDA GPU (supports symmetric 2-end PE & SE)."""
         device = self.device
         gen = torch.Generator(device=device).manual_seed(seed)
         if n_target <= 0:
@@ -718,23 +933,32 @@ class FastCfDNAEngine:
         t_hp = th[859:861]
         use_k4 = bool(t_k4.abs().sum() > 0)
         use_hp = bool(t_hp.abs().sum() > 0)
+        use_sym = bool(getattr(self.profile, "symmetric_ends", True) and self.profile.paired)
 
-        def score_s2(x_t):
+        def score_s2_parts(x_t):
             xi = x_t.to(torch.int64)
             d_idx = (xi[:, :6] << 2) | xi[:, 1:7]
-            e = t_ed[self._d_arange, d_idx].sum(dim=1)
-            e = e + t_pb[self._pos_idx50.unsqueeze(0), xi].sum(dim=1)
+            e_bnd = t_ed[self._d_arange, d_idx].sum(dim=1) + t_pb[self._pos_idx50.unsqueeze(0), xi].sum(dim=1)
             gc = ((xi == 1) | (xi == 2)).sum(dim=1)
-            e = e + t_gc[gc]
+            e_bulk = t_gc[gc]
             if use_k4:
                 k4_all = (xi[:, :-3] << 6) | (xi[:, 1:-2] << 4) | (xi[:, 2:-1] << 2) | xi[:, 3:]
-                e = e + t_k4[k4_all].mean(dim=1)
+                e_bulk = e_bulk + t_k4[k4_all].mean(dim=1)
             if use_hp:
                 same = xi[:, 1:] == xi[:, :-1]
                 hp8 = same.unfold(1, 7, 1).all(dim=2).any(dim=1).to(torch.float32)
                 hp12 = same.unfold(1, 11, 1).all(dim=2).any(dim=1).to(torch.float32)
-                e = e + t_hp[0] * hp8 + t_hp[1] * hp12
-            return e
+                e_bulk = e_bulk + t_hp[0] * hp8 + t_hp[1] * hp12
+            return e_bnd, e_bulk
+
+        def score_s2(x_t):
+            eb, ek = score_s2_parts(x_t)
+            return eb + ek
+
+        def score_s2_sym(xl_t, xr_t):
+            ebl, ekl = score_s2_parts(xl_t)
+            ebr, ekr = score_s2_parts(xr_t)
+            return (ebl + ebr) + 0.5 * (ekl + ekr)
 
         focus_parts = []
         n_focus_tot = 0
@@ -764,47 +988,94 @@ class FastCfDNAEngine:
             rev_i = ((pos_t + fl_t - 1).unsqueeze(1) - self._pos_idx50.unsqueeze(0)).clamp(0, g_lim)
             return torch.where(st_t.unsqueeze(1), self._genome_gpu[fwd_i], comp_lut[self._genome_gpu[rev_i].long()])
 
-        # Calibrate stage-2 cap dynamically for this latent draw
+        def _extract_both_50_t(pos_t, fl_t):
+            fwd_i = (pos_t.unsqueeze(1) + self._pos_idx50.unsqueeze(0)).clamp(0, g_lim)
+            rev_i = ((pos_t + fl_t - 1).unsqueeze(1) - self._pos_idx50.unsqueeze(0)).clamp(0, g_lim)
+            return self._genome_gpu[fwd_i], comp_lut[self._genome_gpu[rev_i].long()]
+
+        # Calibrate stage-1 (symmetric) and stage-2 caps dynamically for this latent draw
         probe_n = min(40_000, max(8192, n_unique))
         p_pos = dosage.propose_torch(probe_n, device, gen)
         p_fl = lv_t[torch.searchsorted(lcdf_t, torch.rand(probe_n, device=device, generator=gen)).clamp(max=len(lv_np) - 1)]
         p_st = torch.randint(0, 2, (probe_n,), device=device, generator=gen, dtype=torch.bool)
-        p_x = _extract_r1_50_t(p_pos, p_fl, p_st)
-        valid_p = (p_x < 4).all(dim=1)
-        if valid_p.any():
-            eff_cap = float(torch.quantile(score_s2(p_x[valid_p]), 0.9998))
+        s1_cap_sym = float(2.0 * t_end4.max())
+        if use_sym:
+            pl, pr = _extract_both_50_t(p_pos, p_fl)
+            valid_p = (pl < 4).all(dim=1) & (pr < 4).all(dim=1)
+            if valid_p.any():
+                pl_v, pr_v = pl[valid_p].to(torch.int64), pr[valid_p].to(torch.int64)
+                k4_l = (pl_v[:, 0] << 6) | (pl_v[:, 1] << 4) | (pl_v[:, 2] << 2) | pl_v[:, 3]
+                k4_r = (pr_v[:, 0] << 6) | (pr_v[:, 1] << 4) | (pr_v[:, 2] << 2) | pr_v[:, 3]
+                s1_p = t_end4[k4_l] + t_end4[k4_r]
+                s1_cap_sym = float(torch.quantile(s1_p, 0.9995))
+                eff_cap = float(torch.quantile(score_s2_sym(pl[valid_p], pr[valid_p]), 0.999))
+            else:
+                eff_cap = e2_cap
         else:
-            eff_cap = e2_cap
+            p_x = _extract_r1_50_t(p_pos, p_fl, p_st)
+            valid_p = (p_x < 4).all(dim=1)
+            if valid_p.any():
+                eff_cap = float(torch.quantile(score_s2(p_x[valid_p]), 0.9998))
+            else:
+                eff_cap = e2_cap
 
         acc_pos, acc_fl, acc_st = [], [], []
         have = 0
-        cand_batch = min(2_500_000, max(131_072, n_unique * 4))
+        cand_batch = min(2_500_000, max(131_072, n_unique * (8 if use_sym else 4)))
+        max_loops = 300 if use_sym else 200
         loops = 0
-        while have < n_unique and loops < 200:
+        while have < n_unique and loops < max_loops:
             loops += 1
             pos = dosage.propose_torch(cand_batch, device, gen)
             fl_c = lv_t[torch.searchsorted(lcdf_t, torch.rand(cand_batch, device=device, generator=gen)).clamp(max=len(lv_np) - 1)]
             st_c = torch.randint(0, 2, (cand_batch,), device=device, generator=gen, dtype=torch.bool)
             p_end = (pos + fl_c - 1).clamp(3, g_lim)
-            b0 = torch.where(st_c, self._genome_gpu[pos], comp_lut[self._genome_gpu[p_end].long()]).to(torch.int64)
-            b1 = torch.where(st_c, self._genome_gpu[pos + 1], comp_lut[self._genome_gpu[p_end - 1].long()]).to(torch.int64)
-            b2 = torch.where(st_c, self._genome_gpu[pos + 2], comp_lut[self._genome_gpu[p_end - 2].long()]).to(torch.int64)
-            b3 = torch.where(st_c, self._genome_gpu[pos + 3], comp_lut[self._genome_gpu[p_end - 3].long()]).to(torch.int64)
-            no_n4 = (b0 < 4) & (b1 < 4) & (b2 < 4) & (b3 < 4)
-            pos, fl_c, st_c = pos[no_n4], fl_c[no_n4], st_c[no_n4]
-            if pos.numel() == 0:
-                continue
-            k4 = (b0[no_n4] << 6) | (b1[no_n4] << 4) | (b2[no_n4] << 2) | b3[no_n4]
-            m1 = torch.rand(pos.numel(), device=device, generator=gen) < w1_lut[k4]
-            s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
-            if s1_pos.numel() == 0:
-                continue
-            x50 = _extract_r1_50_t(s1_pos, s1_fl, s1_st)
-            ok_acgt = (x50 < 4).all(dim=1)
-            s1_pos, s1_fl, s1_st, x50 = s1_pos[ok_acgt], s1_fl[ok_acgt], s1_st[ok_acgt], x50[ok_acgt]
-            if s1_pos.numel() == 0:
-                continue
-            e2 = score_s2(x50)
+            if use_sym:
+                bl0 = self._genome_gpu[pos].to(torch.int64)
+                bl1 = self._genome_gpu[pos + 1].to(torch.int64)
+                bl2 = self._genome_gpu[pos + 2].to(torch.int64)
+                bl3 = self._genome_gpu[pos + 3].to(torch.int64)
+                br0 = comp_lut[self._genome_gpu[p_end].long()].to(torch.int64)
+                br1 = comp_lut[self._genome_gpu[p_end - 1].long()].to(torch.int64)
+                br2 = comp_lut[self._genome_gpu[p_end - 2].long()].to(torch.int64)
+                br3 = comp_lut[self._genome_gpu[p_end - 3].long()].to(torch.int64)
+                no_n = (bl0 < 4) & (bl1 < 4) & (bl2 < 4) & (bl3 < 4) & (br0 < 4) & (br1 < 4) & (br2 < 4) & (br3 < 4)
+                pos, fl_c, st_c = pos[no_n], fl_c[no_n], st_c[no_n]
+                if pos.numel() == 0:
+                    continue
+                k4_l = (bl0[no_n] << 6) | (bl1[no_n] << 4) | (bl2[no_n] << 2) | bl3[no_n]
+                k4_r = (br0[no_n] << 6) | (br1[no_n] << 4) | (br2[no_n] << 2) | br3[no_n]
+                p1 = torch.exp(torch.clamp((t_end4[k4_l] + t_end4[k4_r]) - s1_cap_sym, max=0.0))
+                m1 = torch.rand(pos.numel(), device=device, generator=gen) < p1
+                s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
+                if s1_pos.numel() == 0:
+                    continue
+                xl, xr = _extract_both_50_t(s1_pos, s1_fl)
+                ok_acgt = (xl < 4).all(dim=1) & (xr < 4).all(dim=1)
+                s1_pos, s1_fl, s1_st, xl, xr = s1_pos[ok_acgt], s1_fl[ok_acgt], s1_st[ok_acgt], xl[ok_acgt], xr[ok_acgt]
+                if s1_pos.numel() == 0:
+                    continue
+                e2 = score_s2_sym(xl, xr)
+            else:
+                b0 = torch.where(st_c, self._genome_gpu[pos], comp_lut[self._genome_gpu[p_end].long()]).to(torch.int64)
+                b1 = torch.where(st_c, self._genome_gpu[pos + 1], comp_lut[self._genome_gpu[p_end - 1].long()]).to(torch.int64)
+                b2 = torch.where(st_c, self._genome_gpu[pos + 2], comp_lut[self._genome_gpu[p_end - 2].long()]).to(torch.int64)
+                b3 = torch.where(st_c, self._genome_gpu[pos + 3], comp_lut[self._genome_gpu[p_end - 3].long()]).to(torch.int64)
+                no_n4 = (b0 < 4) & (b1 < 4) & (b2 < 4) & (b3 < 4)
+                pos, fl_c, st_c = pos[no_n4], fl_c[no_n4], st_c[no_n4]
+                if pos.numel() == 0:
+                    continue
+                k4 = (b0[no_n4] << 6) | (b1[no_n4] << 4) | (b2[no_n4] << 2) | b3[no_n4]
+                m1 = torch.rand(pos.numel(), device=device, generator=gen) < w1_lut[k4]
+                s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
+                if s1_pos.numel() == 0:
+                    continue
+                x50 = _extract_r1_50_t(s1_pos, s1_fl, s1_st)
+                ok_acgt = (x50 < 4).all(dim=1)
+                s1_pos, s1_fl, s1_st, x50 = s1_pos[ok_acgt], s1_fl[ok_acgt], s1_st[ok_acgt], x50[ok_acgt]
+                if s1_pos.numel() == 0:
+                    continue
+                e2 = score_s2(x50)
             p2 = torch.exp(torch.clamp(e2 - eff_cap, max=0.0))
             m2 = torch.rand(s1_pos.numel(), device=device, generator=gen) < p2
             if m2.any():
@@ -888,19 +1159,32 @@ class FastCfDNAEngine:
 
         rng = np.random.default_rng(seed)
         theta_sample, dup_rate = self.profile.sample_cohort_theta(rng, enable_latents=enable_latents)
+        bin_scales = self.profile.sample_bin_scales(rng, enable_latents=enable_latents)
+        q_sstd = float(getattr(self.profile, "q_sample_std", 0.0))
+        if enable_latents and q_sstd > 0.0:
+            q_delta_r1 = float(rng.normal(0.0, q_sstd))
+            q_delta_r2 = float(q_delta_r1 + rng.normal(0.0, q_sstd * 0.5))
+        else:
+            q_delta_r1 = 0.0
+            q_delta_r2 = 0.0
         female_floor = self.profile.female_chry_floor if hooks.fetal_sex == "female" else 0.0
 
-        dosages = [_ExactDosageSampler(self.genome, c, self.profile, female_chry_floor=female_floor) for c in contribs]
+        dosages = [
+            _ExactDosageSampler(
+                self.genome, c, self.profile, female_chry_floor=female_floor, bin_scale_by_contig=bin_scales
+            )
+            for c in contribs
+        ]
 
         if self.backend == "cuda":
             stats = self._run_cuda_fastq(
                 n_fragments, contribs, counts, dosages, theta_sample, dup_rate, hooks,
-                seed, r1_path, r2_path, truth_path, chunk_size,
+                seed, r1_path, r2_path, truth_path, chunk_size, q_delta_r1, q_delta_r2,
             )
         else:
             stats = self._run_cpu_fastq(
                 n_fragments, contribs, counts, dosages, theta_sample, dup_rate, hooks,
-                seed, r1_path, r2_path, truth_path, workers, chunk_size,
+                seed, r1_path, r2_path, truth_path, workers, chunk_size, bin_scales, q_delta_r1, q_delta_r2,
             )
 
         dt = time.perf_counter() - t0
@@ -976,6 +1260,8 @@ class FastCfDNAEngine:
         r2_path: Optional[Path],
         truth_path: Optional[Path],
         chunk_size: int,
+        q_delta_r1: float = 0.0,
+        q_delta_r2: float = 0.0,
     ) -> Dict[str, Any]:
         device = self.device
         p = self.profile
@@ -1019,9 +1305,13 @@ class FastCfDNAEngine:
         tv2_lut = torch.tensor([3, 2, 1, 0, 4], device=device, dtype=torch.uint8)
         adapter1 = torch.from_numpy(p.adapter1[:rl]).to(device=device, dtype=torch.uint8)
         adapter2 = torch.from_numpy(p.adapter2[:rl]).to(device=device, dtype=torch.uint8)
-        q_m1 = torch.from_numpy(p.q_mean_r1[:rl]).to(device=device, dtype=torch.float32)
-        q_m2 = torch.from_numpy(p.q_mean_r2[:rl]).to(device=device, dtype=torch.float32)
+        q_m1 = torch.from_numpy((p.q_mean_r1[:rl] + q_delta_r1).astype(np.float32)).to(device=device, dtype=torch.float32)
+        q_m2 = torch.from_numpy((p.q_mean_r2[:rl] + q_delta_r2).astype(np.float32)).to(device=device, dtype=torch.float32)
         r_idx = torch.arange(rl, device=device, dtype=torch.long)
+        indel_rate = float(getattr(p, "germline_indel_rate", 0.0)) + float(getattr(p, "seq_indel_rate", 0.0))
+        softclip_rate = float(getattr(p, "softclip_3p_rate", 0.0))
+        unmapped_rate = float(getattr(p, "unmapped_rate", 0.0))
+        polyg_mode = str(getattr(p, "polyg_mode", "tail"))
 
         hdr_bytes = p.header_prefix.encode("ascii")
         hlen = len(hdr_bytes)
@@ -1109,14 +1399,105 @@ class FastCfDNAEngine:
                 r1 = torch.where(st.unsqueeze(1), left, right)
                 r2 = torch.where(st.unsqueeze(1), right, left) if paired else None
 
+                # Vectorized GPU 1-2bp indels (interior [6, rl-4) to preserve 5' end4 cleavage motif)
+                def apply_indels_gpu(seq):
+                    if indel_rate <= 0.0 or rl < 15:
+                        return seq
+                    p_read = 1.0 - (1.0 - indel_rate) ** max(1, rl - 10)
+                    m = torch.rand(n, device=device, generator=gen) < p_read
+                    if not m.any():
+                        return seq
+                    idx_i = torch.nonzero(m, as_tuple=False).squeeze(1)
+                    k = idx_i.numel()
+                    sub = seq[idx_i]
+                    is_del = torch.rand(k, device=device, generator=gen) < 0.5
+                    el = torch.where(torch.rand(k, device=device, generator=gen) < 0.82, 1, 2)
+                    pos = torch.randint(6, rl - 4, (k,), device=device, generator=gen)
+                    # Build shifted source index map for deletions & insertions in one vectorized gather!
+                    cols = r_idx.unsqueeze(0)  # [1, rl]
+                    p_u = pos.unsqueeze(1)
+                    e_u = el.unsqueeze(1)
+                    del_src = torch.where(cols >= p_u, (cols + e_u).clamp(max=rl - 1), cols)
+                    ins_src = torch.where(cols >= (p_u + e_u), (cols - e_u).clamp(min=0), cols)
+                    src_idx = torch.where(is_del.unsqueeze(1), del_src, ins_src)
+                    out_sub = torch.gather(sub, 1, src_idx)
+                    # Fill newly introduced deletion tail or insertion interior bases randomly
+                    need_rand = torch.where(
+                        is_del.unsqueeze(1),
+                        cols >= (rl - e_u),
+                        (cols >= p_u) & (cols < (p_u + e_u)),
+                    )
+                    rand_b = torch.randint(0, 4, (k, rl), device=device, generator=gen, dtype=torch.uint8)
+                    seq[idx_i] = torch.where(need_rand, rand_b, out_sub)
+                    return seq
+
+                r1 = apply_indels_gpu(r1)
+                if r2 is not None:
+                    r2 = apply_indels_gpu(r2)
+
+                def _rand_gc41_gpu(shape):
+                    u = torch.rand(shape, device=device, generator=gen)
+                    return torch.where(
+                        u < 0.295,
+                        torch.tensor(0, device=device, dtype=torch.uint8),
+                        torch.where(
+                            u < 0.500,
+                            torch.tensor(1, device=device, dtype=torch.uint8),
+                            torch.where(
+                                u < 0.705,
+                                torch.tensor(2, device=device, dtype=torch.uint8),
+                                torch.tensor(3, device=device, dtype=torch.uint8),
+                            ),
+                        ),
+                    )
+
+                # Realistic 3' soft-clip tail on GPU (physiological 41%-GC divergence)
+                def apply_softclip_gpu(seq):
+                    if softclip_rate <= 0.0 or rl < 20:
+                        return seq, None
+                    m = torch.rand(n, device=device, generator=gen) < softclip_rate
+                    if not m.any():
+                        return seq, None
+                    max_sc = max(6, min(rl - 15, int(rl * 0.28)))
+                    min_start = 52 if rl >= 75 else max(34, rl - max_sc)
+                    max_len = max(6, min(max_sc, rl - min_start) + 1)
+                    sc_lens = torch.randint(5, max_len, (n,), device=device, generator=gen)
+                    starts = torch.where(m, rl - sc_lens, rl)
+                    sc_mask = r_idx.unsqueeze(0) >= starts.unsqueeze(1)
+                    rep_b = _rand_gc41_gpu((n, rl))
+                    return torch.where(sc_mask, rep_b, seq), sc_mask
+
+                r1, sc1_mask = apply_softclip_gpu(r1)
+                r2, sc2_mask = apply_softclip_gpu(r2) if r2 is not None else (None, None)
+
+                pg1_mask = None
+                pg2_mask = None
                 if p.polyg_rate > 0.0:
                     pg_m = torch.rand(n, device=device, generator=gen) < p.polyg_rate
                     if pg_m.any():
-                        r1[pg_m, :] = 2
-                        if r2 is not None:
-                            r2[pg_m, :] = 2
+                        if polyg_mode == "full":
+                            r1[pg_m, :] = 2
+                            if r2 is not None:
+                                r2[pg_m, :] = 2
+                        else:
+                            p_starts = torch.randint(max(1, rl // 2), max(2, rl - 4), (n,), device=device, generator=gen)
+                            pg1_mask = pg_m.unsqueeze(1) & (r_idx.unsqueeze(0) >= p_starts.unsqueeze(1))
+                            r1 = torch.where(pg1_mask, torch.tensor(2, device=device, dtype=torch.uint8), r1)
+                            if r2 is not None:
+                                pg2_mask = pg1_mask
+                                r2 = torch.where(pg2_mask, torch.tensor(2, device=device, dtype=torch.uint8), r2)
 
-                def synth_q_err_gpu(seq, q_mean, err_mult):
+                unmap_m = None
+                if unmapped_rate > 0.0:
+                    unmap_m = torch.rand(n, device=device, generator=gen) < unmapped_rate
+                    if unmap_m.any():
+                        idx_u = torch.nonzero(unmap_m, as_tuple=False).squeeze(1)
+                        k_u = idx_u.numel()
+                        r1[idx_u] = _rand_gc41_gpu((k_u, rl))
+                        if r2 is not None:
+                            r2[idx_u] = _rand_gc41_gpu((k_u, rl))
+
+                def synth_q_err_gpu(seq, q_mean, err_mult, sc_mask=None, pg_mask=None):
                     low_c = torch.rand(n, 1, device=device, generator=gen) < 0.12
                     shift = torch.where(
                         low_c,
@@ -1128,13 +1509,21 @@ class FastCfDNAEngine:
                     if p.q_glitch_prob > 0.0:
                         dip = torch.rand(n, rl, device=device, generator=gen) < p.q_glitch_prob
                         q_c = torch.where(dip, q_c - 18.0, q_c)
+                    if sc_mask is not None:
+                        q_c = torch.where(sc_mask, q_c - 10.0, q_c)
+                    if unmap_m is not None and unmap_m.any():
+                        q_c = torch.where(unmap_m.unsqueeze(1), q_c - 12.0, q_c)
                     q_ph = q_c.round().clamp(2, 40).to(torch.uint8)
+                    if pg_mask is not None:
+                        q_ph = torch.where(pg_mask, torch.tensor(2, device=device, dtype=torch.uint8), q_ph)
                     p_err = err_mult * torch.pow(10.0, -q_ph.to(torch.float32) / 10.0)
                     if p.ggc_error_boost > 1.0 and rl >= 3:
                         is_ggc = torch.zeros_like(seq, dtype=torch.bool)
                         is_ggc[:, 2:] = (seq[:, :-2] == 2) & (seq[:, 1:-1] == 2) & (seq[:, 2:] == 1)
                         p_err = torch.where(is_ggc, p_err * p.ggc_error_boost, p_err)
                     err = (torch.rand(n, rl, device=device, generator=gen) < p_err) & (seq < 4)
+                    if pg_mask is not None:
+                        err = err & (~pg_mask)
                     u_sub = torch.rand(n, rl, device=device, generator=gen)
                     tv_split = p.transition_prob + 0.5 * (1.0 - p.transition_prob)
                     alt = torch.where(
@@ -1144,8 +1533,8 @@ class FastCfDNAEngine:
                     )
                     return torch.where(err, alt, seq), q_ph, err
 
-                r1_s, r1_q, r1_e = synth_q_err_gpu(r1, q_m1, p.err_scale_r1)
-                r2_s, r2_q, r2_e = synth_q_err_gpu(r2, q_m2, p.err_scale_r2) if r2 is not None else (None, None, None)
+                r1_s, r1_q, r1_e = synth_q_err_gpu(r1, q_m1, p.err_scale_r1, sc1_mask, pg1_mask)
+                r2_s, r2_q, r2_e = synth_q_err_gpu(r2, q_m2, p.err_scale_r2, sc2_mask, pg2_mask) if r2 is not None else (None, None, None)
 
                 if start == 0:
                     stats["r1_mean_q"] = round(float(r1_q.float().mean().cpu()), 3)
@@ -1226,6 +1615,9 @@ class FastCfDNAEngine:
         truth_path: Optional[Path],
         workers: Optional[int],
         chunk_size: int,
+        bin_scales: Optional[Dict[str, np.ndarray]] = None,
+        q_delta_r1: float = 0.0,
+        q_delta_r2: float = 0.0,
     ) -> Dict[str, Any]:
         p = self.profile
         rng = np.random.default_rng(seed + 17)
@@ -1242,17 +1634,22 @@ class FastCfDNAEngine:
             "hooks": hooks,
             "theta_sample": theta_sample,
             "dup_rate": dup_rate,
+            "bin_scales": bin_scales,
             "snp_rate": p.germline_haploid_snp_rate,
+            "indel_rate": float(getattr(p, "germline_indel_rate", 0.0)) + float(getattr(p, "seq_indel_rate", 0.0)),
+            "softclip_3p_rate": float(getattr(p, "softclip_3p_rate", 0.0)),
+            "unmapped_rate": float(getattr(p, "unmapped_rate", 0.0)),
             "adapter1": p.adapter1[: p.read_length],
             "adapter2": p.adapter2[: p.read_length],
             "polyg_rate": p.polyg_rate,
+            "polyg_mode": str(getattr(p, "polyg_mode", "tail")),
             "transition_prob": p.transition_prob,
             "ggc_error_boost": p.ggc_error_boost,
             "q_ar1_rho": p.q_ar1_rho,
             "q_noise_std": p.q_noise_std,
             "q_glitch_prob": p.q_glitch_prob,
-            "q_mean_r1": p.q_mean_r1[: p.read_length],
-            "q_mean_r2": p.q_mean_r2[: p.read_length],
+            "q_mean_r1": (p.q_mean_r1[: p.read_length] + q_delta_r1).astype(np.float32),
+            "q_mean_r2": (p.q_mean_r2[: p.read_length] + q_delta_r2).astype(np.float32),
             "err_scale_r1": p.err_scale_r1,
             "err_scale_r2": p.err_scale_r2,
             "header_prefix": p.header_prefix,
@@ -1373,8 +1770,14 @@ class FastCfDNAEngine:
         counts = self._allocate_counts(n_fragments, contribs)
         rng = np.random.default_rng(seed)
         theta_sample, dup_rate = self.profile.sample_cohort_theta(rng, enable_latents=enable_latents)
+        bin_scales = self.profile.sample_bin_scales(rng, enable_latents=enable_latents)
         female_floor = self.profile.female_chry_floor if hooks.fetal_sex == "female" else 0.0
-        dosages = [_ExactDosageSampler(self.genome, c, self.profile, female_chry_floor=female_floor) for c in contribs]
+        dosages = [
+            _ExactDosageSampler(
+                self.genome, c, self.profile, female_chry_floor=female_floor, bin_scale_by_contig=bin_scales
+            )
+            for c in contribs
+        ]
 
         gp_list, fl_list, st_list, cid_list, sb_list = [], [], [], [], []
         for idx, (c, cnt, d) in enumerate(zip(contribs, counts, dosages)):

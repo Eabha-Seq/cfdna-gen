@@ -151,7 +151,7 @@ class PackedGenome:
     def save(self, prefix: Union[str, Path]) -> Tuple[Path, Path]:
         """Save flat uint8 genome as `<prefix>.npy` + `<prefix>.json`."""
         prefix_p = Path(prefix)
-        npy_path = prefix_p.with_suffix(".npy") if prefix_p.suffix != ".npy" else prefix_p
+        npy_path = prefix_p if prefix_p.suffix == ".npy" else Path(f"{prefix_p}.npy")
         json_path = npy_path.with_suffix(".json")
         npy_path.parent.mkdir(parents=True, exist_ok=True)
         np.save(npy_path, self.codes)
@@ -168,7 +168,12 @@ class PackedGenome:
         return npy_path, json_path
 
     @classmethod
-    def open(cls, path: Union[str, Path], mmap: bool = True) -> "PackedGenome":
+    def open(
+        cls,
+        path: Union[str, Path],
+        mmap: bool = True,
+        canonical_only: bool = False,
+    ) -> "PackedGenome":
         """
         Open a packed genome from:
           - `<prefix>.npy` + `<prefix>.json` (including `.fragsim.npy` or `.cfdna.npy`)
@@ -197,15 +202,17 @@ class PackedGenome:
             if stem.endswith(ext):
                 stem = stem[: -len(ext)]
                 break
-        for cache_suffix in (".cfdna", ".fragsim"):
+        suffixes = (".canonical.cfdna", ".cfdna", ".fragsim") if canonical_only else (".cfdna", ".fragsim")
+        for cache_suffix in suffixes:
             cand_npy = p.parent / f"{stem}{cache_suffix}.npy"
             cand_json = p.parent / f"{stem}{cache_suffix}.json"
             if cand_npy.exists() and cand_json.exists():
                 return cls.open(cand_npy, mmap=mmap)
 
         # Index FASTA once
-        genome = cls.from_fasta(p)
-        cache_prefix = p.parent / f"{stem}.cfdna"
+        contigs = list(GRCH38_CONTIG_LENGTHS.keys()) if canonical_only else None
+        genome = cls.from_fasta(p, contigs=contigs)
+        cache_prefix = p.parent / (f"{stem}.canonical.cfdna" if canonical_only else f"{stem}.cfdna")
         try:
             genome.save(cache_prefix)
         except OSError:
@@ -213,9 +220,16 @@ class PackedGenome:
         return genome
 
     @classmethod
-    def from_fasta(cls, fasta_path: Union[str, Path], contigs: Optional[Iterable[str]] = None) -> "PackedGenome":
+    def from_fasta(
+        cls,
+        fasta_path: Union[str, Path],
+        contigs: Optional[Iterable[str]] = None,
+        canonical_only: bool = False,
+    ) -> "PackedGenome":
         """Parse a plain or gzipped FASTA into a PackedGenome."""
         p = Path(fasta_path)
+        if contigs is None and canonical_only:
+            contigs = list(GRCH38_CONTIG_LENGTHS.keys())
         allow = {normalize_contig_name(c) for c in contigs} if contigs is not None else None
         opener = gzip.open if p.suffix == ".gz" else open
 

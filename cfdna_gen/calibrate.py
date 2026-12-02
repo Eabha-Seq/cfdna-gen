@@ -16,13 +16,18 @@ Implements:
 
 from __future__ import annotations
 
+import gzip
+import json
 import math
-from typing import Any, Dict, Optional, Tuple
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-from .genome import PackedGenome
-from .profile import FEATURE_DIM, FragmentomicsProfile
+from .genome import _ASCII_TO_CODE, PackedGenome, normalize_contig_name
+from .profile import FEATURE_DIM, FragmentomicsProfile, _gaussian_smooth_unit_var
 
 try:
     import torch
@@ -174,6 +179,7 @@ def fit_bin_coverage(
     max_weight: float = 5.0,
     prev_bin_weights: Optional[Dict[str, np.ndarray]] = None,
     pc_scale: float = 1.0,
+    eps: float = 0.05,
 ) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray], np.ndarray]:
     """
     Fit 100kb regional bin coverage weights and smoothed low-rank cohort log-coverage eigenmodes
@@ -219,7 +225,7 @@ def fit_bin_coverage(
 
     # Compute regularized ratio w_new = prev_w * (r / s) with denominator shrinkage & exact chrom conservation
     w_all = np.ones(off, dtype=np.float64)
-    eps = 0.05
+    eps = float(eps)
     for cname, (a, b) in c_slices.items():
         rm_c = r_mean[a:b]
         sm_c = s_mean[a:b]
@@ -617,3 +623,744 @@ class ProfileCalibrator:
         profile.basis_theta = basis
         profile.basis_dup = basis_dup.astype(np.float64)
         return profile
+
+
+def _gaussian_smooth_sum1(arr: np.ndarray, sigma: float) -> Tuple[np.ndarray, float]:
+    """Pure-NumPy low-pass Gaussian smoothing (sum(ker)=1, reflect-padded). Returns `(smoothed, sum(ker^2))`."""
+    x = np.asarray(arr, dtype=np.float64)
+    n = x.shape[0]
+    if n <= 1 or sigma <= 0.0:
+        return x.copy(), 1.0
+    hw = int(math.ceil(4.0 * float(sigma)))
+    if hw <= 0:
+        return x.copy(), 1.0
+    kx = np.arange(-hw, hw + 1, dtype=np.float64)
+    ker = np.exp(-0.5 * (kx / float(sigma)) ** 2)
+    ker /= float(ker.sum())
+    k2 = float(np.sum(ker * ker))
+    mode = "reflect" if n > hw else "symmetric"
+    padded = np.pad(x, hw, mode=mode)
+    return np.convolve(padded, ker, mode="valid"), k2
+
+
+def build_biophysical_cov_basis(genome: PackedGenome, bin_size: int = 100_000) -> Dict[str, Any]:
+    """
+    Compute per-bin autosomal (`1..22`) biophysical arrays directly from `genome.codes`:
+    `gc`, `cpg_oe`, `non_n`, `offsets`, `n_auto`, `contig_names`, `contig_lengths`.
+    """
+    contig_names: List[str] = []
+    contig_lengths: List[int] = []
+    offsets: Dict[str, Tuple[int, int]] = {}
+    gc_parts: List[np.ndarray] = []
+    cpg_parts: List[np.ndarray] = []
+    non_n_parts: List[np.ndarray] = []
+    off = 0
+    chunk_bins = 512
+
+    for ci in range(1, 23):
+        cname = str(ci)
+        if not genome.has_contig(cname):
+            continue
+        cidx = genome.contig_index(cname)
+        g_off = int(genome.offsets[cidx])
+        clen = int(genome.lengths[cidx])
+        nb = (clen + bin_size - 1) // bin_size
+        if nb <= 0:
+            continue
+        contig_names.append(cname)
+        contig_lengths.append(clen)
+        offsets[cname] = (off, off + nb)
+        off += nb
+
+        gc_c = np.zeros(nb, dtype=np.float64)
+        cpg_c = np.zeros(nb, dtype=np.float64)
+        non_n_c = np.zeros(nb, dtype=np.float64)
+
+        full_bins = clen // bin_size
+        seq = genome.codes[g_off : g_off + clen]
+        for b_start in range(0, full_bins, chunk_bins):
+            b_end = min(full_bins, b_start + chunk_bins)
+            m = b_end - b_start
+            mat = seq[b_start * bin_size : b_end * bin_size].reshape(m, bin_size)
+            n_val = (mat < 4).sum(axis=1).astype(np.float64)
+            n_c = (mat == 1).sum(axis=1).astype(np.float64)
+            n_g = (mat == 2).sum(axis=1).astype(np.float64)
+            n_cg = ((mat[:, :-1] == 1) & (mat[:, 1:] == 2)).sum(axis=1).astype(np.float64)
+            non_n_c[b_start:b_end] = n_val / float(bin_size)
+            gc_c[b_start:b_end] = np.where(n_val > 0.0, (n_c + n_g) / np.maximum(n_val, 1.0), 0.0)
+            cpg_c[b_start:b_end] = np.where(
+                (n_c > 0.0) & (n_g > 0.0) & (n_val > 10.0),
+                (n_cg * n_val) / np.maximum(n_c * n_g, 1e-9),
+                0.0,
+            )
+
+        rem = clen % bin_size
+        if rem > 0:
+            tail = seq[full_bins * bin_size :]
+            n_val = float((tail < 4).sum())
+            n_c = float((tail == 1).sum())
+            n_g = float((tail == 2).sum())
+            n_cg = float(((tail[:-1] == 1) & (tail[1:] == 2)).sum()) if rem > 1 else 0.0
+            non_n_c[full_bins] = n_val / float(rem)
+            gc_c[full_bins] = (n_c + n_g) / n_val if n_val > 0.0 else 0.0
+            cpg_c[full_bins] = (n_cg * n_val) / max(n_c * n_g, 1e-9) if (n_c > 0.0 and n_g > 0.0 and n_val > 10.0) else 0.0
+
+        gc_parts.append(gc_c)
+        cpg_parts.append(cpg_c)
+        non_n_parts.append(non_n_c)
+
+    return {
+        "gc": np.concatenate(gc_parts) if gc_parts else np.zeros(0, dtype=np.float64),
+        "cpg_oe": np.concatenate(cpg_parts) if cpg_parts else np.zeros(0, dtype=np.float64),
+        "non_n": np.concatenate(non_n_parts) if non_n_parts else np.zeros(0, dtype=np.float64),
+        "offsets": offsets,
+        "n_auto": int(off),
+        "contig_names": contig_names,
+        "contig_lengths": contig_lengths,
+    }
+
+
+def fit_clinical_bin_coverage(
+    real_cal_bins: Optional[np.ndarray],
+    synth_base_bins: np.ndarray,
+    genome: PackedGenome,
+    profile: FragmentomicsProfile,
+    bin_size: int = 100_000,
+    eps: float = 0.005,
+    shrink_counts: float = 15.0,
+    max_weight: float = 12.0,
+    prev_bin_weights: Optional[Dict[str, np.ndarray]] = None,
+    cov_scale_override: Optional[float] = None,
+    include_sex_weights: bool = True,
+) -> Tuple[FragmentomicsProfile, Dict[str, Any]]:
+    """
+    Calibrate WisecondorX-aligned unblurred `t_data` PCA + orthogonalized heteroscedastic
+    residual coverage model on `profile` (`bin_cov_mode="tdata"`).
+    Supports all cohort sizes `S_cal >= 0` using pure NumPy/SVD.
+    """
+    syn_arr = np.asarray(synth_base_bins, dtype=np.float64)
+    syn_sum = syn_arr.sum(axis=0) if syn_arr.ndim == 2 else syn_arr.copy()
+
+    c_slices: Dict[str, Tuple[int, int]] = {}
+    off = 0
+    for cname, clen in zip(genome.names, genome.lengths):
+        nb = (int(clen) + bin_size - 1) // bin_size
+        c_slices[str(cname)] = (off, off + nb)
+        off += nb
+    if len(syn_sum) != off:
+        raise ValueError(f"Bin count mismatch: expected {off} from genome, got synth={len(syn_sum)}")
+
+    if real_cal_bins is None:
+        real_mat = np.zeros((0, off), dtype=np.float64)
+    else:
+        real_mat = np.asarray(real_cal_bins, dtype=np.float64)
+        if real_mat.ndim == 1:
+            real_mat = real_mat[None, :]
+        if real_mat.shape[0] > 0 and real_mat.shape[1] != off:
+            raise ValueError(f"Bin count mismatch: expected {off} from genome, got real={real_mat.shape[1]}")
+
+    S_cal = int(real_mat.shape[0])
+    biophys = build_biophysical_cov_basis(genome, bin_size=bin_size)
+    n_auto = int(biophys["n_auto"])
+    auto_offsets: Dict[str, Tuple[int, int]] = biophys["offsets"]
+    auto_names: List[str] = biophys["contig_names"]
+
+    auto_idx_parts = [np.arange(c_slices[cn][0], c_slices[cn][1], dtype=np.int64) for cn in auto_names]
+    auto_idx = np.concatenate(auto_idx_parts) if auto_idx_parts else np.zeros(0, dtype=np.int64)
+    syn_auto = syn_sum[auto_idx] if len(auto_idx) > 0 else np.zeros(0, dtype=np.float64)
+
+    eff_shrink = 25.0 if S_cal == 1 else float(shrink_counts)
+
+    # 1. Fit baseline bin_weights & mean_p
+    w_all = np.ones(off, dtype=np.float64)
+    if S_cal == 0:
+        if prev_bin_weights is not None:
+            for cname, (a, b) in c_slices.items():
+                if cname in prev_bin_weights:
+                    pw = np.asarray(prev_bin_weights[cname], dtype=np.float64)[: (b - a)]
+                    if len(pw) < (b - a):
+                        pw = np.pad(pw, (0, (b - a) - len(pw)), constant_values=1.0)
+                    w_all[a:b] = np.clip(pw, 0.0, max_weight)
+        else:
+            for cname, (b0, b1) in auto_offsets.items():
+                a, b = c_slices[cname]
+                w_all[a:b] = np.where(biophys["non_n"][b0:b1] > 0.0, 1.0, 0.0)
+        if len(auto_idx) > 0:
+            pos_w = w_all[auto_idx] > 0.0
+            if pos_w.any():
+                w_all[auto_idx] /= float(w_all[auto_idx][pos_w].mean())
+        if syn_auto.sum() > 0.0:
+            mean_p = syn_auto / float(syn_auto.sum())
+        elif biophys["non_n"].sum() > 0.0:
+            mean_p = biophys["non_n"] / float(biophys["non_n"].sum())
+        else:
+            mean_p = np.full(n_auto, 1.0 / max(1, n_auto), dtype=np.float64)
+        t_data = np.zeros((0, n_auto), dtype=np.float64)
+    else:
+        r_auto_mat = real_mat[:, auto_idx] if len(auto_idx) > 0 else np.zeros((S_cal, 0), dtype=np.float64)
+        r_auto_tot = np.maximum(r_auto_mat.sum(axis=1, keepdims=True), 1.0)
+        t_data = r_auto_mat / r_auto_tot
+        mean_p = t_data.mean(axis=0) if n_auto > 0 else np.zeros(0, dtype=np.float64)
+        mp_sum = float(mean_p.sum())
+        if mp_sum > 0.0:
+            mean_p /= mp_sum
+
+        r_norm = real_mat / r_auto_tot * float(max(1, n_auto))
+        r_mean = r_norm.mean(axis=0)
+        r_tot_counts = real_mat.sum(axis=0)
+
+        s_auto_tot = max(float(syn_auto.sum()), 1.0)
+        s_mean = syn_sum / s_auto_tot * float(max(1, n_auto))
+        s_tot_counts = syn_sum
+
+        for cname, (a, b) in c_slices.items():
+            if prev_bin_weights is not None and cname in prev_bin_weights:
+                pw_c = np.asarray(prev_bin_weights[cname], dtype=np.float64)[: (b - a)]
+                if len(pw_c) < (b - a):
+                    pw_c = np.pad(pw_c, (0, (b - a) - len(pw_c)), constant_values=1.0)
+            else:
+                pw_c = np.ones(b - a, dtype=np.float64)
+
+            is_auto = cname in auto_offsets
+            if not is_auto and not include_sex_weights:
+                w_all[a:b] = np.clip(pw_c, 0.0, max_weight)
+                continue
+
+            rm_c = r_mean[a:b]
+            sm_c = s_mean[a:b]
+            rc_c = r_tot_counts[a:b]
+            sc_c = s_tot_counts[a:b]
+            is_sex = cname in ("X", "Y")
+            c_ratio = float(rm_c.sum() / max(sm_c.sum(), 1e-9)) if not is_sex else 1.0
+            if is_sex:
+                rm_c = rm_c / max(float(rm_c.mean()), 1e-9)
+                sm_c = sm_c / max(float(sm_c.mean()), 1e-9)
+            raw_mult = np.where(sm_c > 1e-6, (rm_c + eps) / (sm_c + eps), c_ratio)
+            n_eff = np.minimum(rc_c, sc_c)
+            alpha = n_eff / (n_eff + eff_shrink)
+            mult_c = alpha * raw_mult + (1.0 - alpha) * c_ratio
+            w_c = pw_c * mult_c
+            dead = (rc_c == 0) & (sm_c > 0.05)
+            w_c[dead] = 0.0
+            w_c = np.clip(w_c, 0.0, max_weight)
+            if not is_sex:
+                pred_c = np.where(pw_c > 1e-9, sm_c * (w_c / np.maximum(pw_c, 1e-9)), 0.0)
+                pred_sum = float(pred_c.sum())
+                tgt_sum = float(rm_c.sum())
+                if pred_sum > 1e-6 and tgt_sum > 1e-6:
+                    w_c *= tgt_sum / pred_sum
+            elif w_c.mean() > 0.0:
+                w_c /= float(w_c.mean())
+            w_all[a:b] = w_c
+
+        if len(auto_idx) > 0:
+            auto_pos = w_all[auto_idx] > 0.0
+            if auto_pos.any():
+                w_all[auto_idx] /= float(w_all[auto_idx][auto_pos].mean())
+
+    bin_weights: Dict[str, np.ndarray] = {
+        cname: w_all[a:b].astype(np.float32) for cname, (a, b) in c_slices.items()
+    }
+
+    if n_auto == 0:
+        profile.bin_cov_mode = "tdata"
+        profile.bin_weights = bin_weights
+        profile.bin_mean_p = {}
+        profile.bin_cov_basis = {}
+        profile.bin_cov_std = np.zeros(0, dtype=np.float64)
+        profile.bin_resid_amp_1mb = {}
+        profile.bin_resid_amp_200k = {}
+        profile.chrom_resid_cov = np.zeros((22, 22), dtype=np.float64)
+        return profile, {"s_cal": S_cal, "n_auto_bins": 0, "n_pcs": 0}
+
+    pos_mp = mean_p[mean_p > 0.0]
+    med_mp = float(np.median(pos_mp)) if len(pos_mp) > 0 else 0.0
+    good = mean_p > (0.05 * med_mp) if med_mp > 0.0 else (biophys["non_n"] > 0.5)
+
+    # 2. Biophysical 5-PC vectors [GC, GC^2, CpG_OE, GC^3, non_n]
+    def _zscore_good(arr: np.ndarray) -> np.ndarray:
+        vals = arr[good] if good.any() else arr
+        mu = float(vals.mean()) if len(vals) > 0 else 0.0
+        sd = float(vals.std()) if len(vals) > 0 else 1.0
+        if sd < 1e-9:
+            return np.zeros_like(arr, dtype=np.float64)
+        return (arr - mu) / sd
+
+    gc_z = _zscore_good(biophys["gc"])
+    raw_bio_feats = [
+        gc_z,
+        _zscore_good(gc_z ** 2),
+        _zscore_good(biophys["cpg_oe"]),
+        _zscore_good(gc_z ** 3),
+        _zscore_good(biophys["non_n"]),
+    ]
+    bio_prior_log_stds = [0.055, 0.028, 0.022, 0.014, 0.014]
+    bio_vecs: List[np.ndarray] = []
+    bio_stds: List[float] = []
+    for f, p_log_std in zip(raw_bio_feats, bio_prior_log_stds):
+        v = np.where(good, mean_p * f, 0.0)
+        vn = float(np.linalg.norm(v))
+        if vn > 1e-12:
+            bio_vecs.append(v)
+            bio_stds.append(p_log_std * vn)
+
+    # 3. Empirical PCs (Poisson-noise debiased) + biophysical backfill up to 5 PCs
+    df_scale = (
+        float(cov_scale_override)
+        if cov_scale_override is not None
+        else (math.sqrt(max(1, S_cal - 2) / float(S_cal)) if S_cal >= 3 else 1.0)
+    )
+    k_emp = 0
+    basis_rows: List[np.ndarray] = []
+    std_vals: List[float] = []
+
+    if S_cal >= 2:
+        dP = t_data - mean_p[None, :]
+        dP[:, ~good] = 0.0
+        _, sv, Vt = np.linalg.svd(dP, full_matrices=False)
+        k_emp = min(5, S_cal - 1, Vt.shape[0])
+        mean_D = max(float(real_mat[:, auto_idx].sum(axis=1).mean()), 1.0)
+        pois_trace = float(np.sum(mean_p[good] / mean_D))
+        noise_eig = pois_trace / float(max(1, S_cal - 1))
+        eigs = (sv ** 2) / float(max(1, S_cal - 1))
+        for ki in range(k_emp):
+            bio_eig = max(0.0, float(eigs[ki]) - noise_eig)
+            if bio_eig > 0.0:
+                basis_rows.append(Vt[ki])
+                std_vals.append(math.sqrt(bio_eig))
+        k_emp = len(basis_rows)
+
+    # Backfill up to 5 PCs with orthogonalized biophysical vectors [GC, GC^2, CpG_OE, GC^3, non_n]
+    n_need_bio = max(0, 5 - len(basis_rows))
+    if n_need_bio > 0 and bio_vecs:
+        existing = np.stack(basis_rows, axis=0) if basis_rows else np.zeros((0, n_auto), dtype=np.float64)
+        for v_raw, b_std in zip(bio_vecs, bio_stds):
+            if len(basis_rows) >= 5:
+                break
+            v_orth = v_raw.copy()
+            if len(existing) > 0:
+                v_orth = v_orth - (v_orth @ existing.T) @ existing
+            vn = float(np.linalg.norm(v_orth))
+            if vn > 1e-12:
+                v_unit = v_orth / vn
+                basis_rows.append(v_unit)
+                std_vals.append(b_std * (vn / max(float(np.linalg.norm(v_raw)), 1e-12)))
+                existing = np.stack(basis_rows, axis=0)
+
+    bin_cov_std = np.asarray(std_vals, dtype=np.float64)
+    bin_cov_basis: Dict[str, np.ndarray] = {}
+    if basis_rows:
+        V_tot = np.stack(basis_rows, axis=0)
+        for cname, (b0, b1) in auto_offsets.items():
+            bin_cov_basis[cname] = V_tot[:, b0:b1].astype(np.float32)
+        for cname, (a, b) in c_slices.items():
+            if cname not in bin_cov_basis:
+                bin_cov_basis[cname] = np.zeros((len(basis_rows), b - a), dtype=np.float32)
+
+    # 4. Parametric GC/non_n within-chromosome local dispersion + Empirical-Bayes 22x22 chrom_resid_cov
+    # Biophysical GC-deviation chromosome residual prior: sd_prior(c) = 0.0040 + 4.0 * |chr_gc - 0.41|^2
+    chr_gc = np.full(22, 0.41, dtype=np.float64)
+    for cname, (b0, b1) in auto_offsets.items():
+        ci = int(cname) - 1
+        g_c = good[b0:b1]
+        if g_c.any():
+            chr_gc[ci] = float(biophys["gc"][b0:b1][g_c].mean())
+        elif b1 > b0:
+            chr_gc[ci] = float(biophys["gc"][b0:b1].mean())
+    chr_gc_dev2 = (chr_gc - 0.41) ** 2
+    biophys_chr_sd = 0.0040 + 4.0 * chr_gc_dev2
+
+    sd_1mb_lo = 0.011
+    sd_200k_lo = 0.025
+    alpha_gc = 5.0
+    chrom_resid_cov = np.zeros((22, 22), dtype=np.float64)
+    for cname in auto_names:
+        ci = int(cname) - 1
+        chrom_resid_cov[ci, ci] = (biophys_chr_sd[ci] * df_scale) ** 2
+
+    if S_cal >= 4:
+        # Strictly internal LOO residuals using pure NumPy SVD (matching WisecondorX PCA(k_loo))
+        k_loo = min(5, max(1, S_cal - 2), n_auto)
+        oof_log = np.zeros((S_cal, n_auto), dtype=np.float64)
+        for s in range(S_cal):
+            t_tr = np.delete(t_data, s, axis=0)
+            mu_loo = t_tr.mean(axis=0)
+            dP_tr = t_tr - mu_loo[None, :]
+            dP_tr[:, ~good] = 0.0
+            _, _, Vt_loo = np.linalg.svd(dP_tr, full_matrices=False)
+            Vk = Vt_loo[: min(k_loo, Vt_loo.shape[0])]
+            d_s = t_data[s] - mu_loo
+            d_s[~good] = 0.0
+            xh = np.maximum(mu_loo + ((d_s @ Vk.T) @ Vk if len(Vk) > 0 else 0.0), 1e-12)
+            oof_log[s, good] = np.clip(np.log(np.maximum(t_data[s, good], 1e-12) / xh[good]), -1.5, 1.5)
+
+        # Separate per-chromosome mean vs within-chromosome residuals
+        chr_means = np.zeros((S_cal, 22), dtype=np.float64)
+        chr_pois_vars = np.zeros(22, dtype=np.float64)
+        oof_within = oof_log.copy()
+        mean_D = max(float(real_mat[:, auto_idx].sum(axis=1).mean()), 1.0)
+        pois_var_bin = 1.0 / np.maximum(mean_p * mean_D, 1.0)
+
+        for cname, (b0, b1) in auto_offsets.items():
+            ci = int(cname) - 1
+            g_c = good[b0:b1]
+            if not g_c.any():
+                continue
+            mp_c = np.where(g_c, mean_p[b0:b1], 0.0)
+            mp_c_sum = float(mp_c.sum())
+            for s in range(S_cal):
+                cm = float((mp_c * oof_log[s, b0:b1]).sum() / mp_c_sum) if mp_c_sum > 0.0 else float(oof_log[s, b0:b1][g_c].mean())
+                chr_means[s, ci] = cm
+                oof_within[s, b0:b1] = np.where(g_c, oof_log[s, b0:b1] - cm, 0.0)
+            nb_g = max(1, int(g_c.sum()))
+            chr_pois_vars[ci] = float(np.sum(pois_var_bin[b0:b1][g_c])) / float(nb_g * nb_g)
+
+        # Parametric 3-parameter GC/non_n within-chromosome local dispersion (zero per-bin overfitting!)
+        sm1m_all = np.zeros_like(oof_within)
+        k2_10 = 0.0282
+        for cname, (b0, b1) in auto_offsets.items():
+            for s in range(S_cal):
+                sm1m_all[s, b0:b1], k2_10 = _gaussian_smooth_sum1(oof_within[s, b0:b1], 10.0)
+        ex_1mb = np.maximum(sm1m_all[:, good].var(axis=0, ddof=1) - pois_var_bin[good] * k2_10, 0.0)
+        ex_raw = np.maximum(oof_within[:, good].var(axis=0, ddof=1) - pois_var_bin[good], 0.0)
+        abs_gc_g = np.abs(biophys["gc"][good] - 0.41)
+        lo_m = abs_gc_g < 0.04
+        hi_m = abs_gc_g >= 0.08
+        if lo_m.any():
+            sd_1mb_lo = math.sqrt(max(1e-8, float(np.median(ex_1mb[lo_m]))))
+            sd_raw_lo = math.sqrt(max(1e-8, float(np.median(ex_raw[lo_m]))))
+            sd_200k_lo = math.sqrt(max(0.0, sd_raw_lo ** 2 - sd_1mb_lo ** 2))
+            if hi_m.any():
+                sd_1mb_hi = math.sqrt(max(1e-8, float(np.median(ex_1mb[hi_m]))))
+                d_gc = max(0.05, float(np.median(abs_gc_g[hi_m]) - np.median(abs_gc_g[lo_m])))
+                alpha_gc = float(np.clip((sd_1mb_hi / max(sd_1mb_lo, 1e-6) - 1.0) / d_gc, 2.0, 14.0))
+
+        # Empirical-Bayes shrunk 22x22 chromosome covariance toward OLS-fitted biophysical GC prior!
+        chr_mc = chr_means - chr_means.mean(axis=0, keepdims=True)
+        cov22_raw = (chr_mc.T @ chr_mc) / float(max(1, S_cal - 1))
+        auto_ci = np.array([int(c) - 1 for c in auto_names], dtype=np.int64)
+        chr_oof_sd = np.sqrt(np.maximum(np.diag(cov22_raw), 0.0))
+        if len(auto_ci) >= 3 and np.std(chr_gc_dev2[auto_ci]) > 1e-12:
+            X_ols = np.column_stack([np.ones(len(auto_ci)), chr_gc_dev2[auto_ci]])
+            beta_ols, _, _, _ = np.linalg.lstsq(X_ols, chr_oof_sd[auto_ci], rcond=None)
+            bio_fit_sd = np.clip(beta_ols[0] + beta_ols[1] * chr_gc_dev2, 0.0020, 0.050)
+        else:
+            bio_fit_sd = biophys_chr_sd
+        cov22_eb = 0.5 * cov22_raw + 0.5 * np.diag(bio_fit_sd ** 2)
+        cov22_adj = cov22_eb - np.diag(chr_pois_vars)
+        eig_w, eig_q = np.linalg.eigh(0.5 * (cov22_adj + cov22_adj.T))
+        cov22_psd = (eig_q * np.maximum(eig_w, 0.0)) @ eig_q.T
+        w_emp = 1.0 if S_cal >= 6 else float(S_cal - 3) / 3.0
+        C_scaled = cov22_psd * (df_scale ** 2)
+        chrom_resid_cov = w_emp * C_scaled + (1.0 - w_emp) * chrom_resid_cov
+        for ci in range(22):
+            if str(ci + 1) not in auto_offsets:
+                chrom_resid_cov[ci, :] = 0.0
+                chrom_resid_cov[:, ci] = 0.0
+
+    # Materialize smooth GC/non_n modulated amp_1mb and amp_200k per autosome
+    abs_gc_all = np.abs(biophys["gc"] - 0.41)
+    nn_pen = 1.0 + 2.0 * np.maximum(0.0, 0.95 - biophys["non_n"])
+    amp_1mb_full = sd_1mb_lo * (1.0 + alpha_gc * abs_gc_all) * nn_pen
+    amp_200k_full = sd_200k_lo * (1.0 + 0.5 * alpha_gc * abs_gc_all) * nn_pen
+    amp1m_dict: Dict[str, np.ndarray] = {}
+    amp200k_dict: Dict[str, np.ndarray] = {}
+    for cname, (b0, b1) in auto_offsets.items():
+        g_c = good[b0:b1]
+        amp1m_dict[cname] = np.where(g_c, amp_1mb_full[b0:b1], 0.0).astype(np.float32)
+        amp200k_dict[cname] = np.where(g_c, amp_200k_full[b0:b1], 0.0).astype(np.float32)
+
+    profile.bin_cov_mode = "tdata"
+    profile.bin_weights = bin_weights
+    profile.bin_mean_p = {cname: mean_p[b0:b1].astype(np.float64) for cname, (b0, b1) in auto_offsets.items()}
+    profile.bin_cov_basis = bin_cov_basis
+    profile.bin_cov_std = bin_cov_std
+    profile.bin_resid_amp_1mb = amp1m_dict
+    profile.bin_resid_amp_200k = amp200k_dict
+    profile.chrom_resid_cov = 0.5 * (chrom_resid_cov + chrom_resid_cov.T)
+
+    diag: Dict[str, Any] = {
+        "s_cal": S_cal,
+        "n_auto_bins": n_auto,
+        "n_good_bins": int(good.sum()),
+        "n_pcs": int(len(bin_cov_std)),
+        "n_empirical_pcs": int(k_emp),
+        "n_biophysical_pcs": int(len(bin_cov_std) - k_emp),
+        "df_scale": float(df_scale),
+        "sd_1mb_lo": round(float(sd_1mb_lo), 5),
+        "sd_200k_lo": round(float(sd_200k_lo), 5),
+        "alpha_gc": round(float(alpha_gc), 3),
+        "shrink_counts": float(eff_shrink),
+        "eps": float(eps),
+        "bin_cov_std": bin_cov_std.tolist(),
+        "chr19_resid_sd": round(math.sqrt(max(0.0, float(profile.chrom_resid_cov[18, 18]))), 5),
+        "chr21_resid_sd": round(math.sqrt(max(0.0, float(profile.chrom_resid_cov[20, 20]))), 5),
+        "chrom_resid_std_mean": float(np.sqrt(np.maximum(np.diag(profile.chrom_resid_cov), 0.0)).mean()),
+    }
+    return profile, diag
+
+
+def build_repeat_pool_from_fasta(
+    fasta_path: Union[str, Path],
+    n_seqs: int = 2048,
+    seq_len: int = 250,
+    ki_gl_fraction: float = 0.35,
+    pericent_flank_bp: int = 2_000_000,
+    zipf_alpha: float = 0.85,
+    seed: int = 42,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Stream a public reference FASTA (zero patient data) and extract N-free `seq_len`-bp windows
+    from `KI/GL/chrUn/*_random` contigs and pericentromeric flanks (`>=50kb` N-gaps on `1..22, X, Y`).
+    Returns `(pool_uint8[N, seq_len], weights_float64[N])`.
+    """
+    p = Path(fasta_path)
+    opener = gzip.open if p.suffix == ".gz" else open
+    rng = np.random.default_rng(seed)
+
+    canonical_set = {str(i) for i in range(1, 23)} | {"X", "Y"}
+    n_ki_target = int(round(n_seqs * float(ki_gl_fraction)))
+    n_peri_target = max(0, int(n_seqs) - n_ki_target)
+
+    ki_candidates: List[np.ndarray] = []
+    peri_candidates: List[np.ndarray] = []
+    per_contig_cap = max(256, n_seqs)
+
+    cur_name: Optional[str] = None
+    cur_buf: List[bytes] = []
+
+    def _sample_windows(arr: np.ndarray, starts: np.ndarray, cap: int) -> List[np.ndarray]:
+        if len(starts) == 0:
+            return []
+        if len(starts) > cap:
+            chosen = rng.choice(starts, size=cap, replace=False)
+        else:
+            chosen = starts
+        return [arr[int(s) : int(s) + seq_len].copy() for s in chosen]
+
+    def flush_contig():
+        if cur_name is None:
+            return
+        raw = b"".join(cur_buf)
+        if len(raw) < seq_len:
+            return
+        arr = _ASCII_TO_CODE[np.frombuffer(raw, dtype=np.uint8)]
+        raw_upper = cur_name.upper()
+        norm = normalize_contig_name(cur_name)
+        is_ki_gl = (
+            raw_upper.startswith("KI")
+            or raw_upper.startswith("GL")
+            or raw_upper.startswith("CHRUN")
+            or raw_upper.endswith("_RANDOM")
+            or norm.startswith("KI")
+            or norm.startswith("GL")
+            or norm.startswith("UN")
+            or norm.endswith("_RANDOM")
+        )
+        is_canonical = norm in canonical_set
+        if not is_ki_gl and not is_canonical:
+            return
+
+        is_n = arr >= 4
+        cs = np.empty(len(arr) + 1, dtype=np.int32)
+        cs[0] = 0
+        np.cumsum(is_n, out=cs[1:])
+        n_free_mask = (cs[seq_len:] - cs[:-seq_len]) == 0
+
+        if is_ki_gl:
+            starts = np.nonzero(n_free_mask)[0]
+            ki_candidates.extend(_sample_windows(arr, starts, per_contig_cap))
+        elif is_canonical:
+            padded = np.concatenate(([False], is_n, [False]))
+            diffs = np.diff(padded.astype(np.int8))
+            g_starts = np.nonzero(diffs == 1)[0]
+            g_ends = np.nonzero(diffs == -1)[0]
+            big = np.nonzero((g_ends - g_starts) >= 50_000)[0]
+            if len(big) == 0:
+                return
+            flank_mask = np.zeros(len(n_free_mask), dtype=bool)
+            max_start = len(n_free_mask)
+            for gi in big:
+                gs, ge = int(g_starts[gi]), int(g_ends[gi])
+                l0 = max(0, gs - pericent_flank_bp)
+                l1 = min(max_start, gs - seq_len + 1)
+                if l1 > l0:
+                    flank_mask[l0:l1] = True
+                r0 = max(0, ge)
+                r1 = min(max_start, ge + pericent_flank_bp - seq_len + 1)
+                if r1 > r0:
+                    flank_mask[r0:r1] = True
+            starts = np.nonzero(n_free_mask & flank_mask)[0]
+            peri_candidates.extend(_sample_windows(arr, starts, per_contig_cap))
+
+    with opener(p, "rb") as fh:
+        for line in fh:
+            if not line:
+                continue
+            if line[0] == 62:  # '>'
+                flush_contig()
+                cur_name = line[1:].split()[0].decode("ascii", errors="ignore")
+                cur_buf = []
+            else:
+                cur_buf.append(line.strip())
+    flush_contig()
+
+    if not ki_candidates and not peri_candidates:
+        return np.zeros((0, seq_len), dtype=np.uint8), np.zeros(0, dtype=np.float64)
+
+    def _pick(cands: List[np.ndarray], k: int) -> np.ndarray:
+        if k <= 0 or not cands:
+            return np.zeros((0, seq_len), dtype=np.uint8)
+        idx = rng.choice(len(cands), size=k, replace=(len(cands) < k))
+        return np.stack([cands[int(i)] for i in idx], axis=0).astype(np.uint8)
+
+    if ki_candidates and peri_candidates:
+        ki_arr = _pick(ki_candidates, n_ki_target)
+        peri_arr = _pick(peri_candidates, n_peri_target)
+        pool = np.vstack([ki_arr, peri_arr])
+        w_parts = []
+        if len(ki_arr) > 0:
+            w_parts.append(np.full(len(ki_arr), float(ki_gl_fraction) / len(ki_arr), dtype=np.float64))
+        if len(peri_arr) > 0:
+            ranks = np.arange(len(peri_arr), dtype=np.float64)
+            w_p = 1.0 / ((ranks + 10.0) ** float(zipf_alpha))
+            w_p *= (1.0 - float(ki_gl_fraction)) / float(w_p.sum())
+            w_parts.append(w_p)
+        weights = np.concatenate(w_parts)
+    elif ki_candidates:
+        pool = _pick(ki_candidates, n_seqs)
+        weights = np.full(len(pool), 1.0 / len(pool), dtype=np.float64)
+    else:
+        pool = _pick(peri_candidates, n_seqs)
+        ranks = np.arange(len(pool), dtype=np.float64)
+        weights = 1.0 / ((ranks + 10.0) ** float(zipf_alpha))
+
+    weights = weights / float(weights.sum())
+    return pool, weights.astype(np.float64)
+
+
+def calibrate_post_alignment_theta(
+    calibrator: ProfileCalibrator,
+    target_panel_mean: np.ndarray,
+    probe_aligned_mean: np.ndarray,
+    base_profile: FragmentomicsProfile,
+    damping: float = 0.85,
+    **fit_kwargs: Any,
+) -> Tuple[FragmentomicsProfile, Dict[str, float]]:
+    """
+    1-step closed-loop post-alignment MaxEnt moment recentering:
+    adjusts target moments for aligner attrition (`mu_adj = target + damping*(target - probe)`)
+    and renormalizes all simplex feature groups before calling `calibrator.fit_from_panel()`.
+    """
+    target = np.asarray(target_panel_mean, dtype=np.float64)
+    probe = np.asarray(probe_aligned_mean, dtype=np.float64)
+    mu_adj = np.clip(target + float(damping) * (target - probe), 1e-7, 1.0)
+
+    mu_adj[0:256] /= float(mu_adj[0:256].sum())
+    pb = mu_adj[256:456].reshape(50, 4)
+    pb /= pb.sum(axis=1, keepdims=True)
+    mu_adj[256:456] = pb.reshape(-1)
+    mu_adj[456:507] /= float(mu_adj[456:507].sum())
+    mu_adj[507:763] /= float(mu_adj[507:763].sum())
+    ed = mu_adj[763:859].reshape(6, 16)
+    ed /= ed.sum(axis=1, keepdims=True)
+    mu_adj[763:859] = ed.reshape(-1)
+
+    return calibrator.fit_from_panel(mu_adj, base_profile=base_profile, **fit_kwargs)
+
+
+def _extract_file_identifiers(path_like: Union[str, Path]) -> Tuple[str, set[str]]:
+    p = Path(path_like)
+    abs_p = str(p.resolve())
+    ids: set[str] = {abs_p}
+    name = p.name
+    if name:
+        ids.add(name.split(".")[0])
+    if p.stem:
+        ids.add(p.stem.split(".")[0])
+    for m in re.findall(r"([SED]RR\d+|EGAR\d+)", str(path_like), flags=re.IGNORECASE):
+        ids.add(m.upper())
+    return abs_p, ids
+
+
+def log_calibration_inputs(
+    audit_path: Union[str, Path],
+    run_id: str,
+    files: Sequence[Union[str, Path]],
+    extra: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Append an immutable JSONL audit record listing all calibration input files with size & mtime."""
+    ap = Path(audit_path)
+    ap.parent.mkdir(parents=True, exist_ok=True)
+    entries: List[Dict[str, Any]] = []
+    for f in files:
+        p = Path(f)
+        abs_p = str(p.resolve())
+        if p.exists():
+            st = p.stat()
+            size_b = int(st.st_size)
+            mtime = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat()
+        else:
+            size_b = 0
+            mtime = ""
+        entries.append(
+            {
+                "path": str(f),
+                "abs_path": abs_p,
+                "size_bytes": size_b,
+                "mtime_utc": mtime,
+            }
+        )
+    rec: Dict[str, Any] = {
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "run_id": str(run_id),
+        "files": entries,
+    }
+    if extra is not None:
+        rec["extra"] = extra
+    with open(ap, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec) + "\n")
+    return rec
+
+
+def assert_zero_leakage(
+    audit_path: Union[str, Path],
+    eval_files: Sequence[Union[str, Path]],
+    run_id: Optional[str] = None,
+    excluded_files: Optional[Sequence[Union[str, Path]]] = None,
+) -> None:
+    """
+    Verify zero overlap (by resolved abs path OR stem/SRR ID) between `eval_files`
+    and any calibration inputs recorded in `audit_path` (plus optional `excluded_files`).
+    Raises `AssertionError` on any overlap.
+    """
+    ap = Path(audit_path)
+    cal_ids: set[str] = set()
+    for line in ap.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        rec = json.loads(line)
+        if run_id is not None and rec.get("run_id") != run_id:
+            continue
+        for entry in rec.get("files", []):
+            for key in ("abs_path", "path"):
+                val = entry.get(key)
+                if val:
+                    _, ids = _extract_file_identifiers(val)
+                    cal_ids |= ids
+
+    if excluded_files:
+        for ef in excluded_files:
+            _, ids = _extract_file_identifiers(ef)
+            cal_ids |= ids
+
+    overlaps: List[Tuple[str, List[str]]] = []
+    for ev in eval_files:
+        _, ev_ids = _extract_file_identifiers(ev)
+        hit = sorted(ev_ids & cal_ids)
+        if hit:
+            overlaps.append((str(ev), hit))
+
+    if overlaps:
+        raise AssertionError(f"Data leakage detected between calibration and evaluation files: {overlaps}")

@@ -43,6 +43,25 @@ def _encode_adapter(seq: str, read_len: int) -> np.ndarray:
     return np.array([tmap[c] for c in rep], dtype=np.uint8)
 
 
+def _gaussian_smooth_unit_var(arr: np.ndarray, sigma: float) -> np.ndarray:
+    """Pure-NumPy 1D Gaussian smoothing preserving unit variance for white noise (reflect-padded)."""
+    x = np.asarray(arr, dtype=np.float64)
+    n = x.shape[0]
+    if n <= 1 or sigma <= 0.0:
+        return x.copy()
+    hw = int(math.ceil(4.0 * float(sigma)))
+    if hw <= 0:
+        return x.copy()
+    kx = np.arange(-hw, hw + 1, dtype=np.float64)
+    ker = np.exp(-0.5 * (kx / float(sigma)) ** 2)
+    norm = float(np.sqrt(np.sum(ker * ker)))
+    if norm > 0.0:
+        ker /= norm
+    mode = "reflect" if n > hw else "symmetric"
+    padded = np.pad(x, hw, mode=mode)
+    return np.convolve(padded, ker, mode="valid")
+
+
 def _biophysical_length_ladder(
     mode: float,
     sigma: float,
@@ -187,6 +206,14 @@ class FragmentomicsProfile:
     bin_weights: Dict[str, np.ndarray] = field(default_factory=dict)
     bin_cov_basis: Dict[str, np.ndarray] = field(default_factory=dict)
     bin_cov_std: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    bin_cov_mode: str = "log"
+    bin_mean_p: Dict[str, np.ndarray] = field(default_factory=dict)
+    bin_resid_amp_1mb: Dict[str, np.ndarray] = field(default_factory=dict)
+    bin_resid_amp_200k: Dict[str, np.ndarray] = field(default_factory=dict)
+    chrom_resid_cov: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
+    repeat_pool: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.uint8))
+    repeat_pool_weights: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    repeat_pool_rate: float = 0.0
     female_chry_floor: float = 7.07e-5
     satellite_divergence_rate: float = 0.025
 
@@ -336,10 +363,119 @@ class FragmentomicsProfile:
         """Draw sample-level regional 100kb bin coverage weights modulated by cohort coverage PCs."""
         if not self.bin_weights:
             return None
+        if self.bin_cov_mode == "tdata":
+            if not enable_latents:
+                return {
+                    cname: np.clip(np.asarray(base_w, dtype=np.float64), 0.0, 20.0).astype(np.float64)
+                    for cname, base_w in self.bin_weights.items()
+                }
+            auto_slices = []
+            mp_parts = []
+            off = 0
+            for ci in range(22):
+                cname = str(ci + 1)
+                if cname in self.bin_weights and cname in self.bin_mean_p:
+                    bw_c = np.asarray(self.bin_weights[cname], dtype=np.float64)
+                    mp_c = np.asarray(self.bin_mean_p[cname], dtype=np.float64)
+                    nb = min(len(bw_c), len(mp_c))
+                    if nb <= 0:
+                        continue
+                    auto_slices.append((ci, cname, off, off + nb))
+                    mp_parts.append(mp_c[:nb])
+                    off += nb
+            if off == 0:
+                return {
+                    cname: np.clip(np.asarray(base_w, dtype=np.float64), 0.0, 20.0).astype(np.float64)
+                    for cname, base_w in self.bin_weights.items()
+                }
+            n_auto = off
+            mean_p = np.concatenate(mp_parts).astype(np.float64)
+            mp_sum = float(mean_p.sum())
+            if mp_sum > 0.0:
+                mean_p /= mp_sum
+            pos_mp = mean_p[mean_p > 0.0]
+            med_mp = float(np.median(pos_mp)) if len(pos_mp) > 0 else 0.0
+            good = mean_p > (0.05 * med_mp)
+
+            k_std = len(self.bin_cov_std)
+            k_basis = 0
+            if k_std > 0 and self.bin_cov_basis:
+                avail_k = [
+                    np.asarray(self.bin_cov_basis[cname]).shape[0]
+                    for _, cname, _, _ in auto_slices
+                    if cname in self.bin_cov_basis and np.asarray(self.bin_cov_basis[cname]).ndim == 2
+                ]
+                if avail_k:
+                    k_basis = min(k_std, min(avail_k))
+            if k_basis > 0:
+                basis = np.zeros((k_basis, n_auto), dtype=np.float64)
+                for _, cname, b0, b1 in auto_slices:
+                    if cname in self.bin_cov_basis:
+                        b_c = np.asarray(self.bin_cov_basis[cname], dtype=np.float64)
+                        basis[:, b0:b1] = b_c[:k_basis, : (b1 - b0)]
+                delta_p = (rng.normal(0.0, 1.0, size=k_basis) * np.asarray(self.bin_cov_std[:k_basis], dtype=np.float64)) @ basis
+                if np.any(basis != 0.0):
+                    Q, _ = np.linalg.qr(basis.T)
+                    basis_orth = Q.T
+                else:
+                    basis_orth = np.zeros((0, n_auto), dtype=np.float64)
+            else:
+                delta_p = np.zeros(n_auto, dtype=np.float64)
+                basis_orth = np.zeros((0, n_auto), dtype=np.float64)
+
+            resid_log = np.zeros(n_auto, dtype=np.float64)
+            for _, cname, b0, b1 in auto_slices:
+                nb = b1 - b0
+                has_1m = cname in self.bin_resid_amp_1mb
+                has_200k = cname in self.bin_resid_amp_200k
+                if has_1m or has_200k:
+                    amp1m = np.asarray(self.bin_resid_amp_1mb[cname], dtype=np.float64)[:nb] if has_1m else np.zeros(nb, dtype=np.float64)
+                    amp200k = np.asarray(self.bin_resid_amp_200k[cname], dtype=np.float64)[:nb] if has_200k else np.zeros(nb, dtype=np.float64)
+                    w1m = _gaussian_smooth_unit_var(rng.normal(0.0, 1.0, size=nb), 10.0)
+                    w200k = _gaussian_smooth_unit_var(rng.normal(0.0, 1.0, size=nb), 2.0)
+                    loc = amp1m * w1m + amp200k * w200k
+                    mp_c = np.where(good[b0:b1], mean_p[b0:b1], 0.0)
+                    mp_c_sum = float(mp_c.sum())
+                    if mp_c_sum > 0.0:
+                        loc -= float((mp_c * loc).sum() / mp_c_sum)
+                    resid_log[b0:b1] += loc
+
+            if self.chrom_resid_cov.shape == (22, 22) and np.any(self.chrom_resid_cov):
+                C = np.asarray(self.chrom_resid_cov, dtype=np.float64)
+                w, q = np.linalg.eigh(0.5 * (C + C.T))
+                L = q * np.sqrt(np.maximum(w, 0.0))
+                chr_eps = L @ rng.normal(0.0, 1.0, size=22)
+                for ci, _, b0, b1 in auto_slices:
+                    resid_log[b0:b1] += float(chr_eps[ci])
+
+            delta_p_res = mean_p * resid_log
+            if len(basis_orth) > 0:
+                delta_p_res = delta_p_res - (delta_p_res @ basis_orth.T) @ basis_orth
+
+            log_mod = np.zeros(n_auto, dtype=np.float64)
+            pos = good & (mean_p > 0.0)
+            if pos.any():
+                log_mod[pos] = np.clip((delta_p[pos] + delta_p_res[pos]) / mean_p[pos], -1.5, 1.5)
+            scale_auto = np.exp(log_mod)
+
+            out: Dict[str, np.ndarray] = {}
+            auto_map = {cname: (b0, b1) for _, cname, b0, b1 in auto_slices}
+            for cname, base_w in self.bin_weights.items():
+                w = np.asarray(base_w, dtype=np.float64)
+                if cname in auto_map:
+                    b0, b1 = auto_map[cname]
+                    nb = b1 - b0
+                    w_mod = w.copy()
+                    w_mod[:nb] = w[:nb] * scale_auto[b0:b1]
+                    out[cname] = np.clip(w_mod, 0.0, 20.0).astype(np.float64)
+                else:
+                    out[cname] = np.clip(w, 0.0, 20.0).astype(np.float64)
+            return out
+
         z_cov = None
         if enable_latents and len(self.bin_cov_std) > 0 and self.bin_cov_basis:
             z_cov = rng.normal(0.0, 1.0, size=len(self.bin_cov_std)) * self.bin_cov_std
-        out: Dict[str, np.ndarray] = {}
+        out_log: Dict[str, np.ndarray] = {}
         for cname, base_w in self.bin_weights.items():
             w = np.asarray(base_w, dtype=np.float64)
             if z_cov is not None and cname in self.bin_cov_basis:
@@ -348,8 +484,8 @@ class FragmentomicsProfile:
                 if k > 0:
                     log_shift = np.clip(z_cov[:k] @ basis[:k], -1.2, 1.2)
                     w = w * np.exp(log_shift)
-            out[cname] = np.clip(w, 0.0, 8.0).astype(np.float64)
-        return out
+            out_log[cname] = np.clip(w, 0.0, 8.0).astype(np.float64)
+        return out_log
 
     def save(self, prefix: Union[str, Path]) -> Tuple[Path, Path]:
         """Save profile as compact `<prefix>.npz` + `<prefix>.json`."""
@@ -373,12 +509,25 @@ class FragmentomicsProfile:
             "adapter1": self.adapter1.astype(np.uint8),
             "adapter2": self.adapter2.astype(np.uint8),
             "bin_cov_std": self.bin_cov_std.astype(np.float64),
+            "chrom_resid_cov": np.asarray(self.chrom_resid_cov, dtype=np.float64),
+            "repeat_pool": np.asarray(self.repeat_pool, dtype=np.uint8),
+            "repeat_pool_weights": np.asarray(self.repeat_pool_weights, dtype=np.float64),
         }
         bin_contigs = sorted(self.bin_weights.keys())
+        tdata_contigs = sorted(
+            set(self.bin_mean_p.keys()) | set(self.bin_resid_amp_1mb.keys()) | set(self.bin_resid_amp_200k.keys())
+        )
         for cname in bin_contigs:
             arrays[f"bin_w_{cname}"] = np.asarray(self.bin_weights[cname], dtype=np.float32)
             if cname in self.bin_cov_basis:
                 arrays[f"bin_b_{cname}"] = np.asarray(self.bin_cov_basis[cname], dtype=np.float32)
+        for cname in sorted(set(bin_contigs) | set(tdata_contigs)):
+            if cname in self.bin_mean_p:
+                arrays[f"bin_mp_{cname}"] = np.asarray(self.bin_mean_p[cname], dtype=np.float64)
+            if cname in self.bin_resid_amp_1mb:
+                arrays[f"bin_r1m_{cname}"] = np.asarray(self.bin_resid_amp_1mb[cname], dtype=np.float32)
+            if cname in self.bin_resid_amp_200k:
+                arrays[f"bin_r200k_{cname}"] = np.asarray(self.bin_resid_amp_200k[cname], dtype=np.float32)
         np.savez_compressed(npz_path, **arrays)
         meta: Dict[str, Any] = {
             "format": 2,
@@ -392,6 +541,9 @@ class FragmentomicsProfile:
             "chrom_survival_weights": {k: float(v) for k, v in self.chrom_survival_weights.items()},
             "bin_size": int(self.bin_size),
             "bin_contigs": bin_contigs,
+            "tdata_contigs": tdata_contigs,
+            "bin_cov_mode": str(self.bin_cov_mode),
+            "repeat_pool_rate": float(self.repeat_pool_rate),
             "female_chry_floor": float(self.female_chry_floor),
             "satellite_divergence_rate": float(self.satellite_divergence_rate),
             "q_sample_std": float(self.q_sample_std),
@@ -425,6 +577,9 @@ class FragmentomicsProfile:
         arrs = np.load(npz_path)
         bin_weights: Dict[str, np.ndarray] = {}
         bin_cov_basis: Dict[str, np.ndarray] = {}
+        bin_mean_p: Dict[str, np.ndarray] = {}
+        bin_resid_amp_1mb: Dict[str, np.ndarray] = {}
+        bin_resid_amp_200k: Dict[str, np.ndarray] = {}
         for cname in meta.get("bin_contigs", []):
             wk = f"bin_w_{cname}"
             if wk in arrs.files:
@@ -432,7 +587,32 @@ class FragmentomicsProfile:
             bk = f"bin_b_{cname}"
             if bk in arrs.files:
                 bin_cov_basis[cname] = arrs[bk].astype(np.float32)
+        for cname in sorted(set(meta.get("bin_contigs", [])) | set(meta.get("tdata_contigs", []))):
+            mpk = f"bin_mp_{cname}"
+            if mpk in arrs.files:
+                bin_mean_p[cname] = arrs[mpk].astype(np.float64)
+            r1k = f"bin_r1m_{cname}"
+            if r1k in arrs.files:
+                bin_resid_amp_1mb[cname] = arrs[r1k].astype(np.float64)
+            r2k = f"bin_r200k_{cname}"
+            if r2k in arrs.files:
+                bin_resid_amp_200k[cname] = arrs[r2k].astype(np.float64)
         bin_cov_std = arrs["bin_cov_std"].astype(np.float64) if "bin_cov_std" in arrs.files else np.zeros(0, dtype=np.float64)
+        chrom_resid_cov = (
+            arrs["chrom_resid_cov"].astype(np.float64)
+            if "chrom_resid_cov" in arrs.files
+            else np.zeros((0, 0), dtype=np.float64)
+        )
+        repeat_pool = (
+            arrs["repeat_pool"].astype(np.uint8)
+            if "repeat_pool" in arrs.files
+            else np.zeros((0, 0), dtype=np.uint8)
+        )
+        repeat_pool_weights = (
+            arrs["repeat_pool_weights"].astype(np.float64)
+            if "repeat_pool_weights" in arrs.files
+            else np.zeros(0, dtype=np.float64)
+        )
         return cls(
             name=meta["name"],
             platform=meta["platform"],
@@ -456,6 +636,14 @@ class FragmentomicsProfile:
             bin_weights=bin_weights,
             bin_cov_basis=bin_cov_basis,
             bin_cov_std=bin_cov_std,
+            bin_cov_mode=str(meta.get("bin_cov_mode", "log")),
+            bin_mean_p=bin_mean_p,
+            bin_resid_amp_1mb=bin_resid_amp_1mb,
+            bin_resid_amp_200k=bin_resid_amp_200k,
+            chrom_resid_cov=chrom_resid_cov,
+            repeat_pool=repeat_pool,
+            repeat_pool_weights=repeat_pool_weights,
+            repeat_pool_rate=float(meta.get("repeat_pool_rate", 0.0)),
             female_chry_floor=float(meta.get("female_chry_floor", 7.07e-5)),
             satellite_divergence_rate=float(meta.get("satellite_divergence_rate", 0.025)),
             q_mean_r1=arrs["q_mean_r1"].astype(np.float32),

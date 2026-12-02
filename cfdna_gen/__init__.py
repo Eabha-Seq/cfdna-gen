@@ -17,10 +17,16 @@ Provides:
 
 from .calibrate import (
     ProfileCalibrator,
+    assert_zero_leakage,
+    build_biophysical_cov_basis,
+    build_repeat_pool_from_fasta,
     calibrate_aligner_survival,
+    calibrate_post_alignment_theta,
     compute_feature_vector,
     evaluate_realism,
     fit_bin_coverage,
+    fit_clinical_bin_coverage,
+    log_calibration_inputs,
 )
 from .engine import FastCfDNAEngine, GenerationResult
 from .generate import CfDNAGenerator
@@ -54,7 +60,7 @@ from .tokens import (
     tokens_to_sequence,
 )
 
-__version__ = "2.0.0"
+__version__ = "2.3.0"
 __author__ = "Kyle Redelinghuys"
 __email__ = "kyle@eabhaseq.com"
 
@@ -81,6 +87,12 @@ __all__ = [
     "evaluate_realism",
     "calibrate_aligner_survival",
     "fit_bin_coverage",
+    "build_biophysical_cov_basis",
+    "fit_clinical_bin_coverage",
+    "build_repeat_pool_from_fasta",
+    "calibrate_post_alignment_theta",
+    "log_calibration_inputs",
+    "assert_zero_leakage",
     # Main API & Legacy AR Compatibility
     "CfDNAGenerator",
     "CfDNACausalLM",

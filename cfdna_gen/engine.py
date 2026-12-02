@@ -57,6 +57,67 @@ except ImportError:
     _HAS_TORCH = False
 
 
+# CpG-depleted human Markov-1 dinucleotide model:
+# Exact stationary [0.295, 0.205, 0.205, 0.295] (41.0% GC), RC-symmetric, CpG=0.0100 (O/E=0.238)
+_HUMAN_DINUC_JOINT = np.array(
+    [
+        [0.0990, 0.0505, 0.0700, 0.0755],  # A (sum=0.295)
+        [0.0725, 0.0525, 0.0100, 0.0700],  # C (sum=0.205)
+        [0.0590, 0.0430, 0.0525, 0.0505],  # G (sum=0.205)
+        [0.0645, 0.0590, 0.0725, 0.0990],  # T (sum=0.295)
+    ],
+    dtype=np.float64,
+)
+_HUMAN_PI = _HUMAN_DINUC_JOINT.sum(axis=1)
+_HUMAN_PI_CDF_NP = np.array([0.295, 0.500, 0.705, 1.000], dtype=np.float32)
+_HUMAN_COND_CDF_NP = np.cumsum(_HUMAN_DINUC_JOINT / _HUMAN_PI[:, None], axis=1).astype(np.float32)
+_HUMAN_COND_CDF_NP[:, -1] = 1.0
+
+
+def _rand_human_dinuc_np(n_rows: int, n_cols: int, rng: np.random.Generator) -> np.ndarray:
+    """Generate `[n_rows, n_cols]` uint8 bases from the CpG-depleted human Markov-1 model."""
+    if n_rows <= 0 or n_cols <= 0:
+        return np.empty((n_rows, n_cols), dtype=np.uint8)
+    out = np.empty((n_rows, n_cols), dtype=np.uint8)
+    u = rng.random((n_rows, n_cols), dtype=np.float32)
+    u0 = u[:, 0]
+    out[:, 0] = (
+        (u0 >= _HUMAN_PI_CDF_NP[0]).astype(np.uint8)
+        + (u0 >= _HUMAN_PI_CDF_NP[1]).astype(np.uint8)
+        + (u0 >= _HUMAN_PI_CDF_NP[2]).astype(np.uint8)
+    )
+    for j in range(1, n_cols):
+        cdf = _HUMAN_COND_CDF_NP[out[:, j - 1]]
+        uj = u[:, j]
+        out[:, j] = (
+            (uj >= cdf[:, 0]).astype(np.uint8)
+            + (uj >= cdf[:, 1]).astype(np.uint8)
+            + (uj >= cdf[:, 2]).astype(np.uint8)
+        )
+    return out
+
+
+def _rand_human_dinuc_gpu(n_rows: int, n_cols: int, device, gen, cond_cdf_t=None):
+    """Generate `[n_rows, n_cols]` uint8 bases on GPU from the CpG-depleted human Markov-1 model."""
+    if n_rows <= 0 or n_cols <= 0:
+        return torch.empty((n_rows, n_cols), device=device, dtype=torch.uint8)
+    if cond_cdf_t is None:
+        cond_cdf_t = torch.from_numpy(_HUMAN_COND_CDF_NP).to(device=device)
+    u = torch.rand((n_rows, n_cols), device=device, generator=gen)
+    out = torch.empty((n_rows, n_cols), device=device, dtype=torch.uint8)
+    u0 = u[:, 0]
+    out[:, 0] = (u0 >= 0.295).to(torch.uint8) + (u0 >= 0.500).to(torch.uint8) + (u0 >= 0.705).to(torch.uint8)
+    for j in range(1, n_cols):
+        cdf = cond_cdf_t[out[:, j - 1].long()]
+        uj = u[:, j]
+        out[:, j] = (
+            (uj >= cdf[:, 0]).to(torch.uint8)
+            + (uj >= cdf[:, 1]).to(torch.uint8)
+            + (uj >= cdf[:, 2]).to(torch.uint8)
+        )
+    return out
+
+
 @dataclass
 class GenerationResult:
     """Summary & provenance returned by FastCfDNAEngine.generate_fastq()."""
@@ -388,6 +449,72 @@ def _cpu_worker_render_and_gz(task):
     r1 = np.where(st[:, None], left, right)
     r2 = np.where(st[:, None], right, left) if paired else None
 
+    # Pericentromeric / KI/GL repeat pool injection (right before indels)
+    rep_pool = cfg.get("repeat_pool")
+    rep_rate = float(cfg.get("repeat_pool_rate", 0.0))
+    if (
+        rep_rate > 0.0
+        and rep_pool is not None
+        and getattr(rep_pool, "ndim", 0) == 2
+        and rep_pool.shape[0] > 0
+        and rep_pool.shape[1] >= rl
+    ):
+        n_rep, l_rep = rep_pool.shape
+        rep_m = rng.random(n) < rep_rate
+        if rep_m.any():
+            idx_r = np.nonzero(rep_m)[0]
+            k_r = len(idx_r)
+            rep_w = cfg.get("repeat_pool_weights")
+            if rep_w is not None and len(rep_w) == n_rep and float(np.sum(rep_w)) > 0.0:
+                cdf_r = np.cumsum(np.asarray(rep_w, dtype=np.float64))
+                cdf_r /= cdf_r[-1]
+                p_idx = np.clip(np.searchsorted(cdf_r, rng.random(k_r), side="right"), 0, n_rep - 1)
+            else:
+                p_idx = rng.integers(0, n_rep, size=k_r)
+            st_r = rng.random(k_r) < 0.5
+            if r2 is not None:
+                fl_r = np.clip(fl[idx_r], rl, l_rep)
+                max_off = np.maximum(1, l_rep - fl_r + 1)
+                off_r = np.floor(rng.random(k_r) * max_off).astype(np.int64)
+                pos_l = off_r[:, None] + r_idx
+                pos_r = (off_r + fl_r - 1)[:, None] - r_idx
+                left_r = rep_pool[p_idx[:, None], pos_l]
+                right_r = COMPLEMENT_LUT[rep_pool[p_idx[:, None], pos_r]]
+                r1_rep = np.where(st_r[:, None], left_r, right_r)
+                r2_rep = np.where(st_r[:, None], right_r, left_r)
+            else:
+                max_off = max(1, l_rep - rl + 1)
+                off_r = rng.integers(0, max_off, size=k_r, dtype=np.int64)
+                pos_l = off_r[:, None] + r_idx
+                pos_r = (off_r + rl - 1)[:, None] - r_idx
+                left_r = rep_pool[p_idx[:, None], pos_l]
+                right_r = COMPLEMENT_LUT[rep_pool[p_idx[:, None], pos_r]]
+                r1_rep = np.where(st_r[:, None], left_r, right_r)
+                r2_rep = None
+
+            sat_div = float(cfg.get("satellite_divergence_rate", 0.0))
+            if sat_div > 0.0:
+                def _diverge_np(seq_r: np.ndarray) -> np.ndarray:
+                    dm = (rng.random((k_r, rl)) < sat_div) & (seq_r < 4)
+                    if dm.any():
+                        di, dj = np.nonzero(dm)
+                        ud = rng.random(len(di), dtype=np.float32)
+                        rb = seq_r[di, dj]
+                        seq_r[di, dj] = np.where(
+                            ud < 0.67,
+                            _TI_LUT_NP[rb],
+                            np.where(ud < 0.835, _TV1_LUT_NP[rb], _TV2_LUT_NP[rb]),
+                        )
+                    return seq_r
+
+                r1_rep = _diverge_np(r1_rep)
+                if r2_rep is not None:
+                    r2_rep = _diverge_np(r2_rep)
+
+            r1[idx_r] = r1_rep
+            if r2 is not None and r2_rep is not None:
+                r2[idx_r] = r2_rep
+
     # Vectorized 1-2bp indels (germline + sequencing), interior to preserve 5' end4 cleavage motif
     indel_rate = float(cfg.get("indel_rate", 0.0))
 
@@ -424,12 +551,8 @@ def _cpu_worker_render_and_gz(task):
     if r2 is not None:
         apply_indels_np(r2)
 
-    # Realistic 3' soft-clip tail (physiological ~41% GC 3' divergence without synthetic adapter k-mer spike)
+    # Realistic 3' soft-clip tail (CpG-depleted human Markov-1 3' divergence)
     softclip_rate = float(cfg.get("softclip_3p_rate", 0.0))
-
-    def _rand_gc41_np(shape) -> np.ndarray:
-        u = rng.random(shape, dtype=np.float32)
-        return np.where(u < 0.295, 0, np.where(u < 0.500, 1, np.where(u < 0.705, 2, 3))).astype(np.uint8)
 
     def apply_softclip_np(seq: np.ndarray) -> Optional[np.ndarray]:
         if softclip_rate <= 0.0 or rl < 20:
@@ -443,11 +566,12 @@ def _cpu_worker_render_and_gz(task):
         min_start = 52 if rl >= 75 else max(34, rl - max_sc)
         sc_lens = rng.integers(5, max(6, min(max_sc, rl - min_start) + 1), size=len(idx_i))
         starts = rl - sc_lens
+        rep_sc = _rand_human_dinuc_np(len(idx_i), int(sc_lens.max()), rng)
         for j, ri in enumerate(idx_i):
             s0 = int(starts[j])
             l_sc = int(sc_lens[j])
             sc_mask[ri, s0:] = True
-            seq[ri, s0:] = _rand_gc41_np((l_sc,))
+            seq[ri, s0:] = rep_sc[j, :l_sc]
         return sc_mask
 
     sc1 = apply_softclip_np(r1)
@@ -478,7 +602,7 @@ def _cpu_worker_render_and_gz(task):
                         r2[ri, int(s0) :] = 2
                         pg2_mask[ri, int(s0) :] = True
 
-    # Realistic unmapped reads (physiological 41%-GC non-human / low-Q background; avoids adapter 4-mer spikes)
+    # Realistic unmapped reads (CpG-depleted human Markov-1 background; avoids adapter 4-mer spikes)
     unmapped_rate = float(cfg.get("unmapped_rate", 0.0))
     unmap_m = None
     if unmapped_rate > 0.0:
@@ -486,9 +610,9 @@ def _cpu_worker_render_and_gz(task):
         if unmap_m.any():
             idx_u = np.nonzero(unmap_m)[0]
             k_u = len(idx_u)
-            r1[idx_u] = _rand_gc41_np((k_u, rl))
+            r1[idx_u] = _rand_human_dinuc_np(k_u, rl, rng)
             if r2 is not None:
-                r2[idx_u] = _rand_gc41_np((k_u, rl))
+                r2[idx_u] = _rand_human_dinuc_np(k_u, rl, rng)
 
     # Coupled AR(1) Phred quality + Q-coupled sequence-context sequencing errors
     q_lut_base = (10.0 ** (-np.arange(41, dtype=np.float32) / 10.0)).astype(np.float32)
@@ -540,6 +664,7 @@ def _cpu_worker_render_and_gz(task):
     ids = np.arange(start_id, start_id + n, dtype=np.int64)
     powers9 = np.array([10**8, 10**7, 10**6, 10**5, 10**4, 10**3, 10**2, 10, 1], dtype=np.int64)
     digits = ((ids[:, None] // powers9[None, :]) % 10 + 48).astype(np.uint8)
+    compress = bool(cfg.get("compress", True))
 
     def pack_gz(seq, qa) -> bytes:
         buf = np.empty((n, rec_len), dtype=np.uint8)
@@ -554,7 +679,8 @@ def _cpu_worker_render_and_gz(task):
         buf[:, p1 + 2] = 10
         buf[:, p1 + 3 : p1 + 3 + rl] = qa
         buf[:, -1] = 10
-        return _compress_gzip_chunk(buf.tobytes(), level=1)
+        raw = buf.tobytes()
+        return _compress_gzip_chunk(raw, level=1) if compress else raw
 
     gz1 = pack_gz(r1, q1)
     gz2 = pack_gz(r2_q[0], r2_q[1]) if r2_q is not None else None
@@ -568,7 +694,8 @@ def _cpu_worker_render_and_gz(task):
             f"{start_id + i}\t{cnames[cidx[i]]}\t{local[i]}\t{fl[i]}\t{'+' if st[i] else '-'}\t{rnames[cid[i]]}\n"
             for i in range(n)
         ]
-        truth_gz = _compress_gzip_chunk("".join(lines).encode("ascii"), level=1)
+        raw_t = "".join(lines).encode("ascii")
+        truth_gz = _compress_gzip_chunk(raw_t, level=1) if compress else raw_t
 
     return chunk_id, gz1, gz2, truth_gz
 
@@ -1138,9 +1265,11 @@ class FastCfDNAEngine:
         enable_latents: bool = True,
         workers: Optional[int] = None,
         chunk_size: int = 100_000,
+        compress: bool = True,
     ) -> GenerationResult:
         """
-        Generate a complete euploid or conditioned cfDNA FASTQ.GZ library (+ truth sidecar + metadata.json).
+        Generate a complete euploid or conditioned cfDNA FASTQ.GZ (or uncompressed FASTQ)
+        library (+ truth sidecar + metadata.json).
         Auto-dispatches to CUDA GPU (~300k+ frag/s) or Multi-Core CPU (~200k+ frag/s).
         """
         t0 = time.perf_counter()
@@ -1152,9 +1281,11 @@ class FastCfDNAEngine:
 
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
-        r1_path = out_dir / f"{sample_id}_R1.fastq.gz"
-        r2_path = (out_dir / f"{sample_id}_R2.fastq.gz") if self.profile.paired else None
-        truth_path = (out_dir / f"{sample_id}.truth.tsv.gz") if write_truth else None
+        fq_ext = ".fastq.gz" if compress else ".fastq"
+        tr_ext = ".truth.tsv.gz" if compress else ".truth.tsv"
+        r1_path = out_dir / f"{sample_id}_R1{fq_ext}"
+        r2_path = (out_dir / f"{sample_id}_R2{fq_ext}") if self.profile.paired else None
+        truth_path = (out_dir / f"{sample_id}{tr_ext}") if write_truth else None
         meta_path = out_dir / f"{sample_id}.metadata.json"
 
         rng = np.random.default_rng(seed)
@@ -1179,12 +1310,13 @@ class FastCfDNAEngine:
         if self.backend == "cuda":
             stats = self._run_cuda_fastq(
                 n_fragments, contribs, counts, dosages, theta_sample, dup_rate, hooks,
-                seed, r1_path, r2_path, truth_path, chunk_size, q_delta_r1, q_delta_r2,
+                seed, r1_path, r2_path, truth_path, chunk_size, q_delta_r1, q_delta_r2, compress=compress,
             )
         else:
             stats = self._run_cpu_fastq(
                 n_fragments, contribs, counts, dosages, theta_sample, dup_rate, hooks,
                 seed, r1_path, r2_path, truth_path, workers, chunk_size, bin_scales, q_delta_r1, q_delta_r2,
+                compress=compress,
             )
 
         dt = time.perf_counter() - t0
@@ -1262,6 +1394,7 @@ class FastCfDNAEngine:
         chunk_size: int,
         q_delta_r1: float = 0.0,
         q_delta_r2: float = 0.0,
+        compress: bool = True,
     ) -> Dict[str, Any]:
         device = self.device
         p = self.profile
@@ -1330,6 +1463,27 @@ class FastCfDNAEngine:
         ]
         rng_alt = np.random.default_rng(seed + 54321)
 
+        rep_pool_arr = getattr(p, "repeat_pool", None)
+        rep_rate = float(getattr(p, "repeat_pool_rate", 0.0))
+        sat_div_rate = float(getattr(p, "satellite_divergence_rate", 0.0))
+        has_rep_pool = (
+            rep_rate > 0.0
+            and rep_pool_arr is not None
+            and getattr(rep_pool_arr, "ndim", 0) == 2
+            and rep_pool_arr.shape[0] > 0
+            and rep_pool_arr.shape[1] >= rl
+        )
+        rep_pool_gpu = None
+        rep_cdf_gpu = None
+        if has_rep_pool:
+            rep_pool_gpu = torch.from_numpy(np.ascontiguousarray(rep_pool_arr, dtype=np.uint8)).to(device=device)
+            rep_w_arr = getattr(p, "repeat_pool_weights", None)
+            if rep_w_arr is not None and len(rep_w_arr) == rep_pool_arr.shape[0] and float(np.sum(rep_w_arr)) > 0.0:
+                cdf_np = np.cumsum(np.asarray(rep_w_arr, dtype=np.float64))
+                cdf_np = (cdf_np / cdf_np[-1]).astype(np.float32)
+                rep_cdf_gpu = torch.from_numpy(cdf_np).to(device=device)
+        dinuc_cdf_gpu = torch.from_numpy(_HUMAN_COND_CDF_NP).to(device=device)
+
         stats: Dict[str, Any] = {
             "mean_fragment_length": float(fl_all.float().mean().cpu()),
             "std_fragment_length": float(fl_all.float().std().cpu()),
@@ -1337,7 +1491,15 @@ class FastCfDNAEngine:
         gz1_futs, gz2_futs, tr_futs = [], [], []
         n_threads = min(16, max(4, (os.cpu_count() or 8) // 2))
 
-        with ThreadPoolExecutor(max_workers=n_threads) as pool, torch.inference_mode():
+        from contextlib import ExitStack
+
+        with ThreadPoolExecutor(max_workers=n_threads) as pool, torch.inference_mode(), ExitStack() as stack:
+            f1_raw = stack.enter_context(open(r1_path, "wb")) if not compress else None
+            f2_raw = stack.enter_context(open(r2_path, "wb")) if (not compress and r2_path is not None) else None
+            ft_raw = stack.enter_context(open(truth_path, "wb")) if (not compress and truth_path is not None) else None
+            if ft_raw is not None:
+                ft_raw.write(b"read_id\tchrom\tpos0\tlength\tstrand\tcontributor\n")
+
             for start in range(0, n_fragments, chunk_size):
                 end = min(n_fragments, start + chunk_size)
                 n = end - start
@@ -1399,6 +1561,64 @@ class FastCfDNAEngine:
                 r1 = torch.where(st.unsqueeze(1), left, right)
                 r2 = torch.where(st.unsqueeze(1), right, left) if paired else None
 
+                # Pericentromeric / KI/GL repeat pool injection (right before indels)
+                if has_rep_pool:
+                    rep_m = torch.rand(n, device=device, generator=gen) < rep_rate
+                    if rep_m.any():
+                        idx_r = torch.nonzero(rep_m, as_tuple=False).squeeze(1)
+                        k_r = idx_r.numel()
+                        n_rep, l_rep = rep_pool_gpu.shape
+                        if rep_cdf_gpu is not None:
+                            p_idx = torch.searchsorted(
+                                rep_cdf_gpu, torch.rand(k_r, device=device, generator=gen), right=True
+                            ).clamp(max=n_rep - 1)
+                        else:
+                            p_idx = torch.randint(0, n_rep, (k_r,), device=device, generator=gen)
+                        st_r = torch.rand(k_r, device=device, generator=gen) < 0.5
+                        if r2 is not None:
+                            fl_r = fl[idx_r].clamp(min=rl, max=l_rep)
+                            max_off = (l_rep - fl_r + 1).clamp(min=1)
+                            off_r = torch.floor(
+                                torch.rand(k_r, device=device, generator=gen) * max_off.float()
+                            ).to(torch.long)
+                            pos_l = off_r.unsqueeze(1) + r_idx.unsqueeze(0)
+                            pos_r = (off_r + fl_r - 1).unsqueeze(1) - r_idx.unsqueeze(0)
+                            left_r = rep_pool_gpu[p_idx.unsqueeze(1), pos_l]
+                            right_r = comp_lut[rep_pool_gpu[p_idx.unsqueeze(1), pos_r].long()]
+                            r1_rep = torch.where(st_r.unsqueeze(1), left_r, right_r)
+                            r2_rep = torch.where(st_r.unsqueeze(1), right_r, left_r)
+                        else:
+                            max_off = max(1, l_rep - rl + 1)
+                            off_r = torch.randint(0, max_off, (k_r,), device=device, generator=gen)
+                            pos_l = off_r.unsqueeze(1) + r_idx.unsqueeze(0)
+                            pos_r = (off_r + rl - 1).unsqueeze(1) - r_idx.unsqueeze(0)
+                            left_r = rep_pool_gpu[p_idx.unsqueeze(1), pos_l]
+                            right_r = comp_lut[rep_pool_gpu[p_idx.unsqueeze(1), pos_r].long()]
+                            r1_rep = torch.where(st_r.unsqueeze(1), left_r, right_r)
+                            r2_rep = None
+
+                        if sat_div_rate > 0.0:
+                            def _diverge_gpu(seq_r):
+                                dm = (torch.rand((k_r, rl), device=device, generator=gen) < sat_div_rate) & (seq_r < 4)
+                                if dm.any():
+                                    ud = torch.rand((k_r, rl), device=device, generator=gen)
+                                    sl = seq_r.long()
+                                    alt_d = torch.where(
+                                        ud < 0.67,
+                                        ti_lut[sl],
+                                        torch.where(ud < 0.835, tv1_lut[sl], tv2_lut[sl]),
+                                    )
+                                    seq_r = torch.where(dm, alt_d, seq_r)
+                                return seq_r
+
+                            r1_rep = _diverge_gpu(r1_rep)
+                            if r2_rep is not None:
+                                r2_rep = _diverge_gpu(r2_rep)
+
+                        r1[idx_r] = r1_rep
+                        if r2 is not None and r2_rep is not None:
+                            r2[idx_r] = r2_rep
+
                 # Vectorized GPU 1-2bp indels (interior [6, rl-4) to preserve 5' end4 cleavage motif)
                 def apply_indels_gpu(seq):
                     if indel_rate <= 0.0 or rl < 15:
@@ -1435,37 +1655,26 @@ class FastCfDNAEngine:
                 if r2 is not None:
                     r2 = apply_indels_gpu(r2)
 
-                def _rand_gc41_gpu(shape):
-                    u = torch.rand(shape, device=device, generator=gen)
-                    return torch.where(
-                        u < 0.295,
-                        torch.tensor(0, device=device, dtype=torch.uint8),
-                        torch.where(
-                            u < 0.500,
-                            torch.tensor(1, device=device, dtype=torch.uint8),
-                            torch.where(
-                                u < 0.705,
-                                torch.tensor(2, device=device, dtype=torch.uint8),
-                                torch.tensor(3, device=device, dtype=torch.uint8),
-                            ),
-                        ),
-                    )
-
-                # Realistic 3' soft-clip tail on GPU (physiological 41%-GC divergence)
+                # Realistic 3' soft-clip tail on GPU (CpG-depleted human Markov-1 divergence, selected rows only)
                 def apply_softclip_gpu(seq):
                     if softclip_rate <= 0.0 or rl < 20:
                         return seq, None
                     m = torch.rand(n, device=device, generator=gen) < softclip_rate
                     if not m.any():
                         return seq, None
+                    idx_sc = torch.nonzero(m, as_tuple=False).squeeze(1)
+                    k_sc = idx_sc.numel()
                     max_sc = max(6, min(rl - 15, int(rl * 0.28)))
                     min_start = 52 if rl >= 75 else max(34, rl - max_sc)
                     max_len = max(6, min(max_sc, rl - min_start) + 1)
-                    sc_lens = torch.randint(5, max_len, (n,), device=device, generator=gen)
-                    starts = torch.where(m, rl - sc_lens, rl)
-                    sc_mask = r_idx.unsqueeze(0) >= starts.unsqueeze(1)
-                    rep_b = _rand_gc41_gpu((n, rl))
-                    return torch.where(sc_mask, rep_b, seq), sc_mask
+                    sc_lens = torch.randint(5, max_len, (k_sc,), device=device, generator=gen)
+                    starts = rl - sc_lens
+                    sc_sub_mask = r_idx.unsqueeze(0) >= starts.unsqueeze(1)
+                    rep_b = _rand_human_dinuc_gpu(k_sc, rl, device, gen, cond_cdf_t=dinuc_cdf_gpu)
+                    seq[idx_sc] = torch.where(sc_sub_mask, rep_b, seq[idx_sc])
+                    sc_mask = torch.zeros((n, rl), device=device, dtype=torch.bool)
+                    sc_mask[idx_sc] = sc_sub_mask
+                    return seq, sc_mask
 
                 r1, sc1_mask = apply_softclip_gpu(r1)
                 r2, sc2_mask = apply_softclip_gpu(r2) if r2 is not None else (None, None)
@@ -1493,9 +1702,9 @@ class FastCfDNAEngine:
                     if unmap_m.any():
                         idx_u = torch.nonzero(unmap_m, as_tuple=False).squeeze(1)
                         k_u = idx_u.numel()
-                        r1[idx_u] = _rand_gc41_gpu((k_u, rl))
+                        r1[idx_u] = _rand_human_dinuc_gpu(k_u, rl, device, gen, cond_cdf_t=dinuc_cdf_gpu)
                         if r2 is not None:
-                            r2[idx_u] = _rand_gc41_gpu((k_u, rl))
+                            r2[idx_u] = _rand_human_dinuc_gpu(k_u, rl, device, gen, cond_cdf_t=dinuc_cdf_gpu)
 
                 def synth_q_err_gpu(seq, q_mean, err_mult, sc_mask=None, pg_mask=None):
                     low_c = torch.rand(n, 1, device=device, generator=gen) < 0.12
@@ -1562,9 +1771,14 @@ class FastCfDNAEngine:
                     buf[:, -1] = 10
                     return buf.cpu().numpy().tobytes()
 
-                gz1_futs.append(pool.submit(_compress_gzip_chunk, pack_gpu(r1_s, r1_q)))
-                if r2_s is not None:
-                    gz2_futs.append(pool.submit(_compress_gzip_chunk, pack_gpu(r2_s, r2_q)))
+                if compress:
+                    gz1_futs.append(pool.submit(_compress_gzip_chunk, pack_gpu(r1_s, r1_q)))
+                    if r2_s is not None:
+                        gz2_futs.append(pool.submit(_compress_gzip_chunk, pack_gpu(r2_s, r2_q)))
+                else:
+                    f1_raw.write(pack_gpu(r1_s, r1_q))
+                    if r2_s is not None and f2_raw is not None:
+                        f2_raw.write(pack_gpu(r2_s, r2_q))
 
                 if truth_path is not None:
                     gp_c = gp.cpu().numpy()
@@ -1580,23 +1794,28 @@ class FastCfDNAEngine:
                             f"{s0 + i}\t{cn[cidx[i]]}\t{loc[i]}\t{f_arr[i]}\t{'+' if st_arr[i] else '-'}\t{rn[ci_arr[i]]}\n"
                             for i in range(len(g_arr))
                         )
-                        return _compress_gzip_chunk(txt.encode("ascii"))
+                        raw_t = txt.encode("ascii")
+                        return _compress_gzip_chunk(raw_t) if compress else raw_t
 
-                    tr_futs.append(pool.submit(build_truth, start, gp_c, fl_c, st_c, cid_c))
+                    if compress:
+                        tr_futs.append(pool.submit(build_truth, start, gp_c, fl_c, st_c, cid_c))
+                    else:
+                        ft_raw.write(build_truth(start, gp_c, fl_c, st_c, cid_c))
 
-            with open(r1_path, "wb") as f1:
-                for fut in gz1_futs:
-                    f1.write(fut.result())
-            if r2_path is not None:
-                with open(r2_path, "wb") as f2:
-                    for fut in gz2_futs:
-                        f2.write(fut.result())
-            if truth_path is not None:
-                hdr_t = _compress_gzip_chunk(b"read_id\tchrom\tpos0\tlength\tstrand\tcontributor\n")
-                with open(truth_path, "wb") as ft:
-                    ft.write(hdr_t)
-                    for fut in tr_futs:
-                        ft.write(fut.result())
+            if compress:
+                with open(r1_path, "wb") as f1:
+                    for fut in gz1_futs:
+                        f1.write(fut.result())
+                if r2_path is not None:
+                    with open(r2_path, "wb") as f2:
+                        for fut in gz2_futs:
+                            f2.write(fut.result())
+                if truth_path is not None:
+                    hdr_t = _compress_gzip_chunk(b"read_id\tchrom\tpos0\tlength\tstrand\tcontributor\n")
+                    with open(truth_path, "wb") as ft:
+                        ft.write(hdr_t)
+                        for fut in tr_futs:
+                            ft.write(fut.result())
 
         return stats
 
@@ -1618,6 +1837,7 @@ class FastCfDNAEngine:
         bin_scales: Optional[Dict[str, np.ndarray]] = None,
         q_delta_r1: float = 0.0,
         q_delta_r2: float = 0.0,
+        compress: bool = True,
     ) -> Dict[str, Any]:
         p = self.profile
         rng = np.random.default_rng(seed + 17)
@@ -1639,6 +1859,11 @@ class FastCfDNAEngine:
             "indel_rate": float(getattr(p, "germline_indel_rate", 0.0)) + float(getattr(p, "seq_indel_rate", 0.0)),
             "softclip_3p_rate": float(getattr(p, "softclip_3p_rate", 0.0)),
             "unmapped_rate": float(getattr(p, "unmapped_rate", 0.0)),
+            "repeat_pool": getattr(p, "repeat_pool", None),
+            "repeat_pool_weights": getattr(p, "repeat_pool_weights", None),
+            "repeat_pool_rate": float(getattr(p, "repeat_pool_rate", 0.0)),
+            "satellite_divergence_rate": float(getattr(p, "satellite_divergence_rate", 0.0)),
+            "compress": bool(compress),
             "adapter1": p.adapter1[: p.read_length],
             "adapter2": p.adapter2[: p.read_length],
             "polyg_rate": p.polyg_rate,
@@ -1741,7 +1966,8 @@ class FastCfDNAEngine:
                     if gz2 is not None:
                         f2.write(gz2)
         if truth_path is not None:
-            hdr_t = _compress_gzip_chunk(b"read_id\tchrom\tpos0\tlength\tstrand\tcontributor\n")
+            hdr_raw = b"read_id\tchrom\tpos0\tlength\tstrand\tcontributor\n"
+            hdr_t = _compress_gzip_chunk(hdr_raw) if compress else hdr_raw
             with open(truth_path, "wb") as ft:
                 ft.write(hdr_t)
                 for _, _, _, tgz in results:

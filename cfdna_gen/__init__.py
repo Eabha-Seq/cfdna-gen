@@ -26,6 +26,8 @@ from .calibrate import (
     evaluate_realism,
     fit_bin_coverage,
     fit_clinical_bin_coverage,
+    fit_closed_loop_pipeline_theta,
+    fit_qc_latents,
     log_calibration_inputs,
 )
 from .engine import FastCfDNAEngine, GenerationResult
@@ -60,7 +62,7 @@ from .tokens import (
     tokens_to_sequence,
 )
 
-__version__ = "2.3.0"
+__version__ = "2.4.0"
 __author__ = "Kyle Redelinghuys"
 __email__ = "kyle@eabhaseq.com"
 
@@ -89,6 +91,8 @@ __all__ = [
     "fit_bin_coverage",
     "build_biophysical_cov_basis",
     "fit_clinical_bin_coverage",
+    "fit_qc_latents",
+    "fit_closed_loop_pipeline_theta",
     "build_repeat_pool_from_fasta",
     "calibrate_post_alignment_theta",
     "log_calibration_inputs",

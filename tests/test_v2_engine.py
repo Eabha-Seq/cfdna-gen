@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -33,6 +34,8 @@ from cfdna_gen import (
     compute_feature_vector,
     evaluate_realism,
     fit_clinical_bin_coverage,
+    fit_closed_loop_pipeline_theta,
+    fit_qc_latents,
     log_calibration_inputs,
 )
 from cfdna_gen.engine import _ExactDosageSampler, _rand_human_dinuc_gpu, _rand_human_dinuc_np
@@ -213,7 +216,7 @@ class TestFastEngineAndPhysics:
 
 class TestV23Features:
     def test_version_is_2_3_0(self):
-        assert __version__ == "2.3.0"
+        assert tuple(int(x) for x in __version__.split(".")) >= (2, 3, 0)
 
     def test_human_dinuc_markov1_cpu_and_gpu(self):
         rng = np.random.default_rng(1234)
@@ -478,3 +481,329 @@ class TestV23Features:
         )
         assert info["max_moment_error"] < 5e-3
         assert fitted.theta.shape == (861,)
+
+
+class TestV24Features:
+    def test_version_is_2_4_0(self):
+        assert __version__ == "2.4.0"
+
+    def test_fit_and_sample_qc_latents_and_roundtrip(self, tmp_path):
+        prof = FragmentomicsProfile.default_biophysical("novaseq_pe150")
+        prof.repeat_pool_rate = 0.02
+
+        records = [
+            {
+                "unmapped_rate": 0.010,
+                "softclip_3p_rate": 0.025,
+                "repeat_pool_rate": 0.018,
+                "err_scale_r1": 1.6,
+                "err_scale_r2": 1.8,
+                "seq_indel_rate": 0.00020,
+                "dup_mean": 0.0012,
+                "total_primary": 120_000,
+                "ignored_zero": 0.0,
+            },
+            {
+                "unmapped_rate": 0.013,
+                "softclip_3p_rate": 0.032,
+                "repeat_pool_rate": 0.022,
+                "err_scale_r1": 1.9,
+                "err_scale_r2": 2.1,
+                "seq_indel_rate": 0.00028,
+                "dup_mean": 0.0017,
+                "total_primary": 150_000,
+            },
+            {
+                "unmapped_rate": 0.011,
+                "softclip_3p_rate": 0.028,
+                "repeat_pool_rate": 0.019,
+                "err_scale_r1": 1.7,
+                "err_scale_r2": 1.9,
+                "seq_indel_rate": 0.00024,
+                "dup_mean": 0.0014,
+                "total_primary": 135_000,
+            },
+            {
+                "unmapped_rate": 0.014,
+                "softclip_3p_rate": 0.035,
+                "repeat_pool_rate": 0.024,
+                "err_scale_r1": 2.1,
+                "err_scale_r2": 2.3,
+                "seq_indel_rate": 0.00030,
+                "dup_mean": 0.0019,
+                "total_primary": 165_000,
+            },
+        ]
+        prof, diag = fit_qc_latents(records, prof, shrinkage=0.35, min_rel_sd=0.06, include_depth=True)
+        expected_names = [
+            "unmapped_rate",
+            "softclip_3p_rate",
+            "repeat_pool_rate",
+            "err_scale_r1",
+            "err_scale_r2",
+            "seq_indel_rate",
+            "dup_mean",
+            "log_depth",
+        ]
+        assert prof.qc_latent_names == expected_names
+        assert diag["n_latents"] == 8
+        assert prof.qc_latent_mean.shape == (8,)
+        assert prof.qc_latent_cov.shape == (8, 8)
+        eigs = np.linalg.eigvalsh(prof.qc_latent_cov)
+        assert float(eigs.min()) >= -1e-10
+
+        rng = np.random.default_rng(123)
+        draws = [prof.sample_qc_latents(rng, enable_latents=True) for _ in range(12_000)]
+        for k in expected_names[:-1]:
+            mean_draw = float(np.mean([d[k] for d in draws]))
+            nom = float(getattr(prof, k))
+            assert abs(mean_draw / nom - 1.0) < 0.05, f"{k}: mean_draw={mean_draw}, nom={nom}"
+        depths = [d["target_fragments"] for d in draws]
+        assert all(isinstance(x, int) and 50_000 <= x <= 200_000_000 for x in depths)
+
+        # Disabled latents -> nominal scalars & target_fragments=None
+        nom_d = prof.sample_qc_latents(rng, enable_latents=False)
+        assert nom_d["target_fragments"] is None
+        assert nom_d["unmapped_rate"] == pytest.approx(prof.unmapped_rate)
+
+        # Save/load roundtrip including PCR cluster params
+        prof.pcr_cluster_zipf_alpha = 2.0
+        prof.pcr_cluster_max_size = 48
+        prefix = tmp_path / "prof_v24"
+        npz_p, json_p = prof.save(prefix)
+        loaded = FragmentomicsProfile.load(prefix)
+        assert loaded.qc_latent_names == prof.qc_latent_names
+        assert np.allclose(loaded.qc_latent_mean, prof.qc_latent_mean)
+        assert np.allclose(loaded.qc_latent_cov, prof.qc_latent_cov)
+        assert loaded.pcr_cluster_zipf_alpha == pytest.approx(2.0)
+        assert loaded.pcr_cluster_max_size == 48
+
+        # Backward compatibility with v2.3 profile files lacking v2.4 fields
+        meta = json.loads(json_p.read_text(encoding="utf-8"))
+        for k in ("qc_latent_names", "pcr_cluster_zipf_alpha", "pcr_cluster_max_size"):
+            meta.pop(k, None)
+        json_p.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        arrs = dict(np.load(npz_p))
+        arrs.pop("qc_latent_mean", None)
+        arrs.pop("qc_latent_cov", None)
+        np.savez_compressed(npz_p, **arrs)
+        compat = FragmentomicsProfile.load(prefix)
+        assert compat.qc_latent_names == []
+        assert compat.qc_latent_mean.shape == (0,)
+        assert compat.qc_latent_cov.shape == (0, 0)
+        assert compat.pcr_cluster_zipf_alpha == 0.0
+        assert compat.pcr_cluster_max_size == 64
+
+    @pytest.mark.parametrize("backend", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+    def test_generate_fastq_qc_latents_and_auto_depth(self, tmp_path, synth_genome, backend):
+        prof = FragmentomicsProfile.default_biophysical("novaseq_pe150")
+        eng_no_depth = FastCfDNAEngine(genome=synth_genome, profile=prof, backend=backend)
+        with pytest.raises(ValueError):
+            eng_no_depth.generate_fastq(None, tmp_path / "fail_no_depth", write_truth=False)
+
+        records = [
+            {
+                "unmapped_rate": 0.02,
+                "softclip_3p_rate": 0.04,
+                "err_scale_r1": 2.0,
+                "err_scale_r2": 2.2,
+                "seq_indel_rate": 0.0003,
+                "dup_mean": 0.05,
+                "total_primary": 52_000,
+            },
+            {
+                "unmapped_rate": 0.03,
+                "softclip_3p_rate": 0.05,
+                "err_scale_r1": 2.5,
+                "err_scale_r2": 2.7,
+                "seq_indel_rate": 0.0004,
+                "dup_mean": 0.07,
+                "total_primary": 55_000,
+            },
+            {
+                "unmapped_rate": 0.025,
+                "softclip_3p_rate": 0.045,
+                "err_scale_r1": 2.2,
+                "err_scale_r2": 2.4,
+                "seq_indel_rate": 0.00035,
+                "dup_mean": 0.06,
+                "total_primary": 53_500,
+            },
+        ]
+        prof, _ = fit_qc_latents(records, prof, include_depth=True)
+        eng = FastCfDNAEngine(genome=synth_genome, profile=prof, backend=backend)
+
+        res_auto = eng.generate_fastq(
+            None,
+            tmp_path / f"{backend}_auto",
+            sample_id="auto_s",
+            seed=31,
+            write_truth=False,
+            compress=False,
+            workers=1,
+        )
+        meta_auto = json.loads(res_auto.metadata_path.read_text(encoding="utf-8"))
+        ql = meta_auto["stats"]["sampled_qc_latents"]
+        assert res_auto.n_fragments >= 50_000
+        assert res_auto.n_fragments == ql["target_fragments"]
+        assert set(ql.keys()) >= {
+            "unmapped_rate",
+            "softclip_3p_rate",
+            "repeat_pool_rate",
+            "err_scale_r1",
+            "err_scale_r2",
+            "seq_indel_rate",
+            "dup_mean",
+            "target_fragments",
+        }
+        assert ql["err_scale_r1"] > 0.0
+
+        # Explicit n_fragments overrides log_depth
+        res_exp = eng.generate_fastq(
+            1_500,
+            tmp_path / f"{backend}_exp",
+            sample_id="exp_s",
+            seed=31,
+            write_truth=False,
+            compress=False,
+            workers=1,
+        )
+        assert res_exp.n_fragments == 1_500
+        assert len(res_exp.r1_path.read_text(encoding="ascii").splitlines()) == 1_500 * 4
+
+    @pytest.mark.parametrize("backend", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+    def test_pcr_cluster_zipf_duplication(self, synth_genome, backend):
+        prof_zipf = FragmentomicsProfile.default_biophysical("novaseq_pe150")
+        prof_zipf.dup_mean = 0.25
+        prof_zipf.pcr_cluster_zipf_alpha = 2.0
+        prof_zipf.pcr_cluster_max_size = 32
+        eng_zipf = FastCfDNAEngine(genome=synth_genome, profile=prof_zipf, backend=backend)
+        res_z = eng_zipf.generate_fragments(20_000, seed=17, enable_latents=False)
+        assert len(res_z["gpos"]) == 20_000
+
+        coords = np.stack(
+            [res_z["gpos"], res_z["lengths"], res_z["strands"].astype(np.int64)],
+            axis=1,
+        )
+        _, counts = np.unique(coords, axis=0, return_counts=True)
+        assert int(counts.max()) > 2, f"Expected PCR clusters > 2, got max={counts.max()}"
+        assert int((counts > 2).sum()) >= 50
+        assert int((counts - 1).sum()) >= 4_500
+
+        # Legacy uniform mode (alpha = 0.0)
+        prof_unif = FragmentomicsProfile.default_biophysical("novaseq_pe150")
+        prof_unif.dup_mean = 0.25
+        prof_unif.pcr_cluster_zipf_alpha = 0.0
+        eng_unif = FastCfDNAEngine(genome=synth_genome, profile=prof_unif, backend=backend)
+        res_u = eng_unif.generate_fragments(20_000, seed=17, enable_latents=False)
+        assert len(res_u["gpos"]) == 20_000
+        coords_u = np.stack(
+            [res_u["gpos"], res_u["lengths"], res_u["strands"].astype(np.int64)],
+            axis=1,
+        )
+        _, counts_u = np.unique(coords_u, axis=0, return_counts=True)
+        assert int((counts_u - 1).sum()) >= 4_000
+
+    def test_fit_clinical_bin_coverage_df_scale_fix(self):
+        rng = np.random.default_rng(42)
+        names = [str(i) for i in range(1, 23)] + ["X", "Y"]
+        lengths = np.full(24, 300_000, dtype=np.int64)
+        offsets = np.zeros(24, dtype=np.int64)
+        offsets[1:] = np.cumsum(lengths[:-1])
+        total_bp = int(lengths.sum())
+        # Neutral ~0.41 GC everywhere except chr19 ("19") with ~0.50 GC so prior SD >= 0.020
+        codes = rng.choice(np.array([0, 1, 2, 3], dtype=np.uint8), size=total_bp, p=[0.295, 0.205, 0.205, 0.295])
+        c19_s, c19_e = int(offsets[18]), int(offsets[18] + lengths[18])
+        codes[c19_s:c19_e] = rng.choice(
+            np.array([0, 1, 2, 3], dtype=np.uint8), size=c19_e - c19_s, p=[0.25, 0.25, 0.25, 0.25]
+        )
+        genome = PackedGenome(codes=codes, names=names, lengths=lengths, offsets=offsets)
+
+        bin_size = 100_000
+        n_bins = sum((int(l) + bin_size - 1) // bin_size for l in lengths)
+        synth_bins = rng.poisson(1000.0, size=n_bins).astype(np.float64)
+
+        prof3 = FragmentomicsProfile.default_biophysical("novaseq_pe150")
+        real3 = rng.poisson(1000.0, size=(3, n_bins)).astype(np.float64)
+        prof3, diag3 = fit_clinical_bin_coverage(real3, synth_bins, genome, prof3, bin_size=bin_size)
+        assert diag3["df_scale"] == 1.0
+        assert diag3["chr19_resid_sd"] >= 0.020
+
+        prof8 = FragmentomicsProfile.default_biophysical("novaseq_pe150")
+        real8 = rng.poisson(1000.0, size=(8, n_bins)).astype(np.float64)
+        prof8, diag8 = fit_clinical_bin_coverage(real8, synth_bins, genome, prof8, bin_size=bin_size)
+        assert abs(diag8["df_scale"] - math.sqrt(6.0 / 8.0)) < 1e-12
+
+    def test_build_repeat_pool_balanced_canonical_chroms(self, tmp_path):
+        n_gap = "N" * 52_000
+        # Distinct homopolymer-like signatures per chromosome: chr1='A', chr2='C', chr19='G'
+        fa = tmp_path / "bal_repeats.fa"
+        fa.write_text(
+            f">1\n{'A' * 60_000}{n_gap}{'A' * 60_000}\n"
+            f">2\n{'C' * 60_000}{n_gap}{'C' * 60_000}\n"
+            f">19\n{'G' * 10_000}{n_gap}{'G' * 10_000}\n",
+            encoding="utf-8",
+        )
+        pool, weights = build_repeat_pool_from_fasta(
+            fa,
+            n_seqs=120,
+            seq_len=250,
+            ki_gl_fraction=0.0,
+            balance_canonical_chroms=True,
+            seed=13,
+        )
+        assert pool.shape == (120, 250)
+        assert abs(float(weights.sum()) - 1.0) < 1e-9
+
+        is_c1 = (pool == 0).all(axis=1)
+        is_c2 = (pool == 1).all(axis=1)
+        is_c19 = (pool == 2).all(axis=1)
+        assert int(is_c1.sum()) >= 35
+        assert int(is_c2.sum()) >= 35
+        assert int(is_c19.sum()) >= 15
+        assert int(is_c1.sum() + is_c2.sum() + is_c19.sum()) == 120
+        # Shuffled before Zipf weights so top-10 heavy rows span >1 chromosome
+        top10_c = set()
+        for row in pool[:10]:
+            top10_c.add(int(row[0]))
+        assert len(top10_c) >= 2
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for closed-loop pipeline theta test")
+    def test_fit_closed_loop_pipeline_theta(self, synth_genome):
+        prof = FragmentomicsProfile.default_biophysical("novaseq_pe150")
+        eng = FastCfDNAEngine(genome=synth_genome, profile=prof, backend="cuda")
+        res = eng.generate_fragments(60_000, seed=10)
+        target = compute_feature_vector(res["r1_codes"][:, :50])
+
+        cal = ProfileCalibrator(synth_genome, device="cuda:0")
+        prof, _ = cal.fit_from_panel(target, base_profile=prof, pool_size=200_000, n_steps=8, seed=42)
+
+        # Synthetic aligner-attrition bias: selective survival on GC & 5' base (self-consistent across all 861 dims)
+        def mock_probe_fn(cur_prof: FragmentomicsProfile, iter_idx: int) -> np.ndarray:
+            cur_eng = FastCfDNAEngine(genome=synth_genome, profile=cur_prof, backend="cuda")
+            cur_res = cur_eng.generate_fragments(80_000, seed=500 + iter_idx, enable_latents=False)
+            x50 = cur_res["r1_codes"][:, :50]
+            gc = ((x50 == 1) | (x50 == 2)).mean(axis=1)
+            rng_p = np.random.default_rng(900 + iter_idx)
+            p_keep = np.where(gc > 0.48, 0.65, 1.0) * np.where(x50[:, 0] == 0, 0.75, 1.0)
+            keep = rng_p.random(len(x50)) < p_keep
+            return compute_feature_vector(x50[keep])
+
+        cal_feats = np.tile(target[None, :], (4, 1))
+        cal_feats += np.random.default_rng(7).normal(0.0, 1e-4, size=cal_feats.shape)
+        fitted, hist = fit_closed_loop_pipeline_theta(
+            cal,
+            target,
+            mock_probe_fn,
+            prof,
+            cal_features=cal_feats,
+            n_iters=3,
+            step_damping=0.75,
+            pool_size=200_000,
+            n_steps=8,
+            seed=42,
+        )
+        assert len(hist["rms_errors"]) == 4
+        assert hist["best_rms_err"] < hist["rms_errors"][0]
+        assert fitted.theta.shape == (861,)
+        assert len(fitted.sig_std) == 3

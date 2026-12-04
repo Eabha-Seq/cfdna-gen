@@ -240,6 +240,13 @@ class FragmentomicsProfile:
     header_prefix: str = "@LH001:1:1101:"
     license_note: str = "Biophysical model derived solely from published scientific constants (commercially clean)."
 
+    # Sample-level QC / artifact latents (log-normal PSD model) & physical PCR cluster-size model (v2.4.0)
+    qc_latent_names: List[str] = field(default_factory=list)
+    qc_latent_mean: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    qc_latent_cov: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
+    pcr_cluster_zipf_alpha: float = 0.0
+    pcr_cluster_max_size: int = 64
+
     @classmethod
     def default_biophysical(
         cls,
@@ -358,6 +365,51 @@ class FragmentomicsProfile:
         th = self.theta + ((z * self.sig_std).astype(np.float32) @ self.basis_theta)
         dup = float(np.clip(self.dup_mean + float((z * self.sig_std) @ self.basis_dup), 0.0, 0.15))
         return np.clip(th, -12.0, 12.0).astype(np.float32), dup
+
+    def sample_qc_latents(self, rng: np.random.Generator, enable_latents: bool = True) -> Dict[str, Any]:
+        """Draw sample-level QC / artifact scalars & depth from the log-normal QC latent model."""
+        out: Dict[str, Any] = {
+            "unmapped_rate": float(self.unmapped_rate),
+            "softclip_3p_rate": float(self.softclip_3p_rate),
+            "repeat_pool_rate": float(self.repeat_pool_rate),
+            "err_scale_r1": float(self.err_scale_r1),
+            "err_scale_r2": float(self.err_scale_r2),
+            "seq_indel_rate": float(self.seq_indel_rate),
+            "dup_mean": float(self.dup_mean),
+            "target_fragments": None,
+        }
+        M = len(self.qc_latent_names)
+        if (
+            not enable_latents
+            or M == 0
+            or self.qc_latent_cov.shape != (M, M)
+            or len(self.qc_latent_mean) != M
+        ):
+            return out
+
+        C = np.asarray(self.qc_latent_cov, dtype=np.float64)
+        w, q = np.linalg.eigh(0.5 * (C + C.T))
+        L = q * np.sqrt(np.maximum(w, 0.0))
+        log_v = np.asarray(self.qc_latent_mean, dtype=np.float64) + L @ rng.normal(0.0, 1.0, size=M)
+
+        bounds = {
+            "unmapped_rate": (0.0, 0.25),
+            "softclip_3p_rate": (0.0, 0.35),
+            "repeat_pool_rate": (0.0, 0.25),
+            "err_scale_r1": (0.05, 15.0),
+            "err_scale_r2": (0.05, 15.0),
+            "seq_indel_rate": (0.0, 0.01),
+            "dup_mean": (0.0, 0.25),
+        }
+        for name, val in zip(self.qc_latent_names, log_v):
+            v_clamped = float(np.clip(float(val), -50.0, 50.0))
+            exp_val = math.exp(v_clamped)
+            if name == "log_depth":
+                out["target_fragments"] = int(np.clip(round(exp_val), 50_000, 200_000_000))
+            elif name in bounds:
+                lo, hi = bounds[name]
+                out[name] = float(np.clip(exp_val, lo, hi))
+        return out
 
     def sample_bin_scales(self, rng: np.random.Generator, enable_latents: bool = True) -> Optional[Dict[str, np.ndarray]]:
         """Draw sample-level regional 100kb bin coverage weights modulated by cohort coverage PCs."""
@@ -512,6 +564,8 @@ class FragmentomicsProfile:
             "chrom_resid_cov": np.asarray(self.chrom_resid_cov, dtype=np.float64),
             "repeat_pool": np.asarray(self.repeat_pool, dtype=np.uint8),
             "repeat_pool_weights": np.asarray(self.repeat_pool_weights, dtype=np.float64),
+            "qc_latent_mean": np.asarray(self.qc_latent_mean, dtype=np.float64),
+            "qc_latent_cov": np.asarray(self.qc_latent_cov, dtype=np.float64),
         }
         bin_contigs = sorted(self.bin_weights.keys())
         tdata_contigs = sorted(
@@ -563,6 +617,9 @@ class FragmentomicsProfile:
             "softclip_3p_rate": float(self.softclip_3p_rate),
             "header_prefix": self.header_prefix,
             "license_note": self.license_note,
+            "qc_latent_names": list(self.qc_latent_names),
+            "pcr_cluster_zipf_alpha": float(self.pcr_cluster_zipf_alpha),
+            "pcr_cluster_max_size": int(self.pcr_cluster_max_size),
         }
         json_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
         return npz_path, json_path
@@ -612,6 +669,16 @@ class FragmentomicsProfile:
             arrs["repeat_pool_weights"].astype(np.float64)
             if "repeat_pool_weights" in arrs.files
             else np.zeros(0, dtype=np.float64)
+        )
+        qc_latent_mean = (
+            arrs["qc_latent_mean"].astype(np.float64)
+            if "qc_latent_mean" in arrs.files
+            else np.zeros(0, dtype=np.float64)
+        )
+        qc_latent_cov = (
+            arrs["qc_latent_cov"].astype(np.float64)
+            if "qc_latent_cov" in arrs.files
+            else np.zeros((0, 0), dtype=np.float64)
         )
         return cls(
             name=meta["name"],
@@ -667,4 +734,9 @@ class FragmentomicsProfile:
             adapter2=arrs["adapter2"].astype(np.uint8),
             header_prefix=meta.get("header_prefix", "@LH001:1:1101:"),
             license_note=meta.get("license_note", ""),
+            qc_latent_names=[str(x) for x in meta.get("qc_latent_names", [])],
+            qc_latent_mean=qc_latent_mean,
+            qc_latent_cov=qc_latent_cov,
+            pcr_cluster_zipf_alpha=float(meta.get("pcr_cluster_zipf_alpha", 0.0)),
+            pcr_cluster_max_size=int(meta.get("pcr_cluster_max_size", 64)),
         )

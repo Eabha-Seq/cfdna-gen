@@ -795,6 +795,18 @@ class FastCfDNAEngine:
         cdf[-1] = 1.0
         return p.len_values, cdf
 
+    @staticmethod
+    def _pcr_zipf_cdf(alpha: float, max_size: int) -> Tuple[np.ndarray, np.ndarray, float]:
+        """Compute discrete power-law extra-copy counts `k=1..max_size-1`, CDF, and E[k]."""
+        k_max = max(2, int(max_size))
+        ks = np.arange(1, k_max, dtype=np.float64)
+        probs = ks ** (-float(alpha))
+        probs /= probs.sum()
+        cdf = np.cumsum(probs)
+        cdf[-1] = 1.0
+        expected_k = float((ks * probs).sum())
+        return ks.astype(np.int64), cdf, expected_k
+
     def _plan_contributor_np(
         self,
         n_target: int,
@@ -971,7 +983,25 @@ class FastCfDNAEngine:
         n_dup = n_main - n_unique
         p_parts, f_parts, s_parts = [gpos_u], [fl_u], [st_u]
         if n_dup > 0 and n_unique > 0:
-            dup_src = rng.integers(0, n_unique, size=n_dup)
+            alpha_pcr = float(getattr(self.profile, "pcr_cluster_zipf_alpha", 0.0))
+            if alpha_pcr > 0.0:
+                ks_int, cdf_k, expected_k = self._pcr_zipf_cdf(
+                    alpha_pcr, int(getattr(self.profile, "pcr_cluster_max_size", 64))
+                )
+                dup_parts: List[np.ndarray] = []
+                have_d = 0
+                while have_d < n_dup:
+                    need = n_dup - have_d
+                    n_fams = int(math.ceil(need / max(expected_k, 1.0) * 1.25)) + 64
+                    src_fams = rng.integers(0, n_unique, size=n_fams)
+                    k_idx = np.minimum(np.searchsorted(cdf_k, rng.random(n_fams), side="right"), len(ks_int) - 1)
+                    k_fams = ks_int[k_idx]
+                    chunk_d = np.repeat(src_fams, k_fams)
+                    dup_parts.append(chunk_d)
+                    have_d += len(chunk_d)
+                dup_src = np.concatenate(dup_parts)[:n_dup]
+            else:
+                dup_src = rng.integers(0, n_unique, size=n_dup)
             p_parts.append(gpos_u[dup_src])
             f_parts.append(fl_u[dup_src])
             s_parts.append(st_u[dup_src])
@@ -1224,7 +1254,29 @@ class FastCfDNAEngine:
         p_parts, f_parts, s_parts = [gpos_u], [fl_u], [st_u]
         n_dup = n_main - n_unique
         if n_dup > 0 and n_unique > 0:
-            dup_src = torch.randint(0, n_unique, (n_dup,), device=device, generator=gen)
+            alpha_pcr = float(getattr(self.profile, "pcr_cluster_zipf_alpha", 0.0))
+            if alpha_pcr > 0.0:
+                ks_int, cdf_k, expected_k = self._pcr_zipf_cdf(
+                    alpha_pcr, int(getattr(self.profile, "pcr_cluster_max_size", 64))
+                )
+                ks_t = torch.from_numpy(ks_int).to(device=device)
+                cdf_t = torch.from_numpy(cdf_k.astype(np.float32)).to(device=device)
+                cdf_t[-1] = 1.0
+                dup_parts = []
+                have_d = 0
+                while have_d < n_dup:
+                    need = n_dup - have_d
+                    n_fams = int(math.ceil(need / max(expected_k, 1.0) * 1.25)) + 64
+                    src_fams = torch.randint(0, n_unique, (n_fams,), device=device, generator=gen)
+                    u_k = torch.rand(n_fams, device=device, generator=gen)
+                    k_idx = torch.searchsorted(cdf_t, u_k, right=True).clamp(max=ks_t.numel() - 1)
+                    k_fams = ks_t[k_idx]
+                    chunk_d = torch.repeat_interleave(src_fams, k_fams)
+                    dup_parts.append(chunk_d)
+                    have_d += int(chunk_d.numel())
+                dup_src = torch.cat(dup_parts)[:n_dup]
+            else:
+                dup_src = torch.randint(0, n_unique, (n_dup,), device=device, generator=gen)
             p_parts.append(gpos_u[dup_src])
             f_parts.append(fl_u[dup_src])
             s_parts.append(st_u[dup_src])
@@ -1257,7 +1309,7 @@ class FastCfDNAEngine:
 
     def generate_fastq(
         self,
-        n_fragments: int,
+        n_fragments: Optional[int],
         output_dir: Union[str, Path],
         sample_id: str = "sample",
         hooks: Optional[ConditionHooks] = None,
@@ -1278,6 +1330,21 @@ class FastCfDNAEngine:
             hooks = ConditionHooks.euploid()
         hooks.validate()
         contribs = self._prepare_maternal_carriers(hooks)
+
+        rng = np.random.default_rng(seed)
+        theta_sample, dup_rate = self.profile.sample_cohort_theta(rng, enable_latents=enable_latents)
+        qc_s = self.profile.sample_qc_latents(rng, enable_latents=enable_latents)
+        if n_fragments is None:
+            if qc_s.get("target_fragments") is None:
+                raise ValueError(
+                    "n_fragments=None requires 'log_depth' in profile.qc_latent_names with enable_latents=True"
+                )
+            n_fragments = int(qc_s["target_fragments"])
+        else:
+            n_fragments = int(n_fragments)
+        if enable_latents and "dup_mean" in self.profile.qc_latent_names:
+            dup_rate = float(qc_s["dup_mean"])
+
         counts = self._allocate_counts(n_fragments, contribs)
 
         out_dir = Path(output_dir)
@@ -1289,8 +1356,6 @@ class FastCfDNAEngine:
         truth_path = (out_dir / f"{sample_id}{tr_ext}") if write_truth else None
         meta_path = out_dir / f"{sample_id}.metadata.json"
 
-        rng = np.random.default_rng(seed)
-        theta_sample, dup_rate = self.profile.sample_cohort_theta(rng, enable_latents=enable_latents)
         bin_scales = self.profile.sample_bin_scales(rng, enable_latents=enable_latents)
         q_sstd = float(getattr(self.profile, "q_sample_std", 0.0))
         if enable_latents and q_sstd > 0.0:
@@ -1312,14 +1377,26 @@ class FastCfDNAEngine:
         if self.backend == "cuda":
             stats = self._run_cuda_fastq(
                 n_fragments, contribs, counts, dosages, theta_sample, dup_rate, hooks,
-                seed, r1_path, r2_path, truth_path, chunk_size, q_delta_r1, q_delta_r2, compress=compress,
+                seed, r1_path, r2_path, truth_path, chunk_size, q_delta_r1, q_delta_r2,
+                compress=compress, qc_latents=qc_s,
             )
         else:
             stats = self._run_cpu_fastq(
                 n_fragments, contribs, counts, dosages, theta_sample, dup_rate, hooks,
                 seed, r1_path, r2_path, truth_path, workers, chunk_size, bin_scales, q_delta_r1, q_delta_r2,
-                compress=compress,
+                compress=compress, qc_latents=qc_s,
             )
+
+        stats["sampled_qc_latents"] = {
+            "unmapped_rate": float(qc_s["unmapped_rate"]),
+            "softclip_3p_rate": float(qc_s["softclip_3p_rate"]),
+            "repeat_pool_rate": float(qc_s["repeat_pool_rate"]),
+            "err_scale_r1": float(qc_s["err_scale_r1"]),
+            "err_scale_r2": float(qc_s["err_scale_r2"]),
+            "seq_indel_rate": float(qc_s["seq_indel_rate"]),
+            "dup_mean": float(dup_rate),
+            "target_fragments": int(qc_s["target_fragments"]) if qc_s["target_fragments"] is not None else None,
+        }
 
         dt = time.perf_counter() - t0
         fps = n_fragments / max(dt, 1e-9)
@@ -1397,9 +1474,11 @@ class FastCfDNAEngine:
         q_delta_r1: float = 0.0,
         q_delta_r2: float = 0.0,
         compress: bool = True,
+        qc_latents: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         device = self.device
         p = self.profile
+        qc = qc_latents or {}
         rl = p.read_length
         paired = p.paired
 
@@ -1443,9 +1522,12 @@ class FastCfDNAEngine:
         q_m1 = torch.from_numpy((p.q_mean_r1[:rl] + q_delta_r1).astype(np.float32)).to(device=device, dtype=torch.float32)
         q_m2 = torch.from_numpy((p.q_mean_r2[:rl] + q_delta_r2).astype(np.float32)).to(device=device, dtype=torch.float32)
         r_idx = torch.arange(rl, device=device, dtype=torch.long)
-        indel_rate = float(getattr(p, "germline_indel_rate", 0.0)) + float(getattr(p, "seq_indel_rate", 0.0))
-        softclip_rate = float(getattr(p, "softclip_3p_rate", 0.0))
-        unmapped_rate = float(getattr(p, "unmapped_rate", 0.0))
+        seq_indel_rate = float(qc.get("seq_indel_rate", getattr(p, "seq_indel_rate", 0.0)))
+        indel_rate = float(getattr(p, "germline_indel_rate", 0.0)) + seq_indel_rate
+        softclip_rate = float(qc.get("softclip_3p_rate", getattr(p, "softclip_3p_rate", 0.0)))
+        unmapped_rate = float(qc.get("unmapped_rate", getattr(p, "unmapped_rate", 0.0)))
+        err_scale_r1 = float(qc.get("err_scale_r1", p.err_scale_r1))
+        err_scale_r2 = float(qc.get("err_scale_r2", p.err_scale_r2))
         polyg_mode = str(getattr(p, "polyg_mode", "tail"))
 
         hdr_bytes = p.header_prefix.encode("ascii")
@@ -1466,7 +1548,7 @@ class FastCfDNAEngine:
         rng_alt = np.random.default_rng(seed + 54321)
 
         rep_pool_arr = getattr(p, "repeat_pool", None)
-        rep_rate = float(getattr(p, "repeat_pool_rate", 0.0))
+        rep_rate = float(qc.get("repeat_pool_rate", getattr(p, "repeat_pool_rate", 0.0)))
         sat_div_rate = float(getattr(p, "satellite_divergence_rate", 0.0))
         has_rep_pool = (
             rep_rate > 0.0
@@ -1744,8 +1826,8 @@ class FastCfDNAEngine:
                     )
                     return torch.where(err, alt, seq), q_ph, err
 
-                r1_s, r1_q, r1_e = synth_q_err_gpu(r1, q_m1, p.err_scale_r1, sc1_mask, pg1_mask)
-                r2_s, r2_q, r2_e = synth_q_err_gpu(r2, q_m2, p.err_scale_r2, sc2_mask, pg2_mask) if r2 is not None else (None, None, None)
+                r1_s, r1_q, r1_e = synth_q_err_gpu(r1, q_m1, err_scale_r1, sc1_mask, pg1_mask)
+                r2_s, r2_q, r2_e = synth_q_err_gpu(r2, q_m2, err_scale_r2, sc2_mask, pg2_mask) if r2 is not None else (None, None, None)
 
                 if start == 0:
                     stats["r1_mean_q"] = round(float(r1_q.float().mean().cpu()), 3)
@@ -1840,13 +1922,16 @@ class FastCfDNAEngine:
         q_delta_r1: float = 0.0,
         q_delta_r2: float = 0.0,
         compress: bool = True,
+        qc_latents: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         p = self.profile
+        qc = qc_latents or {}
         rng = np.random.default_rng(seed + 17)
 
         n_workers = workers if workers is not None else min(16, max(1, (os.cpu_count() or 4) // 2))
         use_mp = n_workers > 1 and n_fragments >= 100_000 and self.genome.npy_path is not None and self.genome.npy_path.exists()
 
+        seq_indel_rate = float(qc.get("seq_indel_rate", getattr(p, "seq_indel_rate", 0.0)))
         cfg_dict = {
             "read_length": p.read_length,
             "paired": p.paired,
@@ -1858,12 +1943,12 @@ class FastCfDNAEngine:
             "dup_rate": dup_rate,
             "bin_scales": bin_scales,
             "snp_rate": p.germline_haploid_snp_rate,
-            "indel_rate": float(getattr(p, "germline_indel_rate", 0.0)) + float(getattr(p, "seq_indel_rate", 0.0)),
-            "softclip_3p_rate": float(getattr(p, "softclip_3p_rate", 0.0)),
-            "unmapped_rate": float(getattr(p, "unmapped_rate", 0.0)),
+            "indel_rate": float(getattr(p, "germline_indel_rate", 0.0)) + seq_indel_rate,
+            "softclip_3p_rate": float(qc.get("softclip_3p_rate", getattr(p, "softclip_3p_rate", 0.0))),
+            "unmapped_rate": float(qc.get("unmapped_rate", getattr(p, "unmapped_rate", 0.0))),
             "repeat_pool": getattr(p, "repeat_pool", None),
             "repeat_pool_weights": getattr(p, "repeat_pool_weights", None),
-            "repeat_pool_rate": float(getattr(p, "repeat_pool_rate", 0.0)),
+            "repeat_pool_rate": float(qc.get("repeat_pool_rate", getattr(p, "repeat_pool_rate", 0.0))),
             "satellite_divergence_rate": float(getattr(p, "satellite_divergence_rate", 0.0)),
             "compress": bool(compress),
             "adapter1": p.adapter1[: p.read_length],
@@ -1877,8 +1962,8 @@ class FastCfDNAEngine:
             "q_glitch_prob": p.q_glitch_prob,
             "q_mean_r1": (p.q_mean_r1[: p.read_length] + q_delta_r1).astype(np.float32),
             "q_mean_r2": (p.q_mean_r2[: p.read_length] + q_delta_r2).astype(np.float32),
-            "err_scale_r1": p.err_scale_r1,
-            "err_scale_r2": p.err_scale_r2,
+            "err_scale_r1": float(qc.get("err_scale_r1", p.err_scale_r1)),
+            "err_scale_r2": float(qc.get("err_scale_r2", p.err_scale_r2)),
             "header_prefix": p.header_prefix,
             "write_truth": truth_path is not None,
         }

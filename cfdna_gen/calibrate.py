@@ -22,7 +22,7 @@ import math
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -908,7 +908,7 @@ def fit_clinical_bin_coverage(
     df_scale = (
         float(cov_scale_override)
         if cov_scale_override is not None
-        else (math.sqrt(max(1, S_cal - 2) / float(S_cal)) if S_cal >= 3 else 1.0)
+        else (math.sqrt(max(1, S_cal - 2) / float(S_cal)) if S_cal >= 4 else 1.0)
     )
     k_emp = 0
     basis_rows: List[np.ndarray] = []
@@ -973,10 +973,11 @@ def fit_clinical_bin_coverage(
     sd_1mb_lo = 0.011
     sd_200k_lo = 0.025
     alpha_gc = 5.0
-    chrom_resid_cov = np.zeros((22, 22), dtype=np.float64)
+    prior_cov = np.zeros((22, 22), dtype=np.float64)
     for cname in auto_names:
         ci = int(cname) - 1
-        chrom_resid_cov[ci, ci] = (biophys_chr_sd[ci] * df_scale) ** 2
+        prior_cov[ci, ci] = biophys_chr_sd[ci] ** 2
+    chrom_resid_cov = prior_cov.copy()
 
     if S_cal >= 4:
         # Strictly internal LOO residuals using pure NumPy SVD (matching WisecondorX PCA(k_loo))
@@ -1052,7 +1053,7 @@ def fit_clinical_bin_coverage(
         cov22_psd = (eig_q * np.maximum(eig_w, 0.0)) @ eig_q.T
         w_emp = 1.0 if S_cal >= 6 else float(S_cal - 3) / 3.0
         C_scaled = cov22_psd * (df_scale ** 2)
-        chrom_resid_cov = w_emp * C_scaled + (1.0 - w_emp) * chrom_resid_cov
+        chrom_resid_cov = w_emp * C_scaled + (1.0 - w_emp) * prior_cov
         for ci in range(22):
             if str(ci + 1) not in auto_offsets:
                 chrom_resid_cov[ci, :] = 0.0
@@ -1108,6 +1109,7 @@ def build_repeat_pool_from_fasta(
     pericent_flank_bp: int = 2_000_000,
     zipf_alpha: float = 0.85,
     seed: int = 42,
+    balance_canonical_chroms: bool = True,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Stream a public reference FASTA (zero patient data) and extract N-free `seq_len`-bp windows
@@ -1123,7 +1125,8 @@ def build_repeat_pool_from_fasta(
     n_peri_target = max(0, int(n_seqs) - n_ki_target)
 
     ki_candidates: List[np.ndarray] = []
-    peri_candidates: List[np.ndarray] = []
+    peri_by_contig: Dict[str, List[np.ndarray]] = {}
+    contig_lens: Dict[str, int] = {}
     per_contig_cap = max(256, n_seqs)
 
     cur_name: Optional[str] = None
@@ -1191,7 +1194,10 @@ def build_repeat_pool_from_fasta(
                 if r1 > r0:
                     flank_mask[r0:r1] = True
             starts = np.nonzero(n_free_mask & flank_mask)[0]
-            peri_candidates.extend(_sample_windows(arr, starts, per_contig_cap))
+            sampled = _sample_windows(arr, starts, per_contig_cap)
+            if sampled:
+                peri_by_contig.setdefault(norm, []).extend(sampled)
+                contig_lens[norm] = contig_lens.get(norm, 0) + len(arr)
 
     with opener(p, "rb") as fh:
         for line in fh:
@@ -1205,7 +1211,7 @@ def build_repeat_pool_from_fasta(
                 cur_buf.append(line.strip())
     flush_contig()
 
-    if not ki_candidates and not peri_candidates:
+    if not ki_candidates and not peri_by_contig:
         return np.zeros((0, seq_len), dtype=np.uint8), np.zeros(0, dtype=np.float64)
 
     def _pick(cands: List[np.ndarray], k: int) -> np.ndarray:
@@ -1214,9 +1220,40 @@ def build_repeat_pool_from_fasta(
         idx = rng.choice(len(cands), size=k, replace=(len(cands) < k))
         return np.stack([cands[int(i)] for i in idx], axis=0).astype(np.uint8)
 
-    if ki_candidates and peri_candidates:
+    def _pick_peri(k_target: int) -> np.ndarray:
+        if k_target <= 0 or not peri_by_contig:
+            return np.zeros((0, seq_len), dtype=np.uint8)
+        if not balance_canonical_chroms:
+            flat = [w for ws in peri_by_contig.values() for w in ws]
+            arr_out = _pick(flat, k_target)
+        else:
+            contigs = list(peri_by_contig.keys())
+            lens = np.array([max(1, contig_lens[c]) for c in contigs], dtype=np.float64)
+            raw_alloc = lens / float(lens.sum()) * float(k_target)
+            alloc = np.floor(raw_alloc).astype(np.int64)
+            if k_target >= len(contigs):
+                alloc = np.maximum(alloc, 1)
+            diff = int(k_target - alloc.sum())
+            if diff > 0:
+                order = np.argsort(-(raw_alloc - alloc))
+                for i in range(diff):
+                    alloc[order[i % len(contigs)]] += 1
+            elif diff < 0:
+                min_keep = 1 if k_target >= len(contigs) else 0
+                for _ in range(-diff):
+                    elig = np.nonzero(alloc > min_keep)[0]
+                    if len(elig) == 0:
+                        elig = np.nonzero(alloc > 0)[0]
+                    alloc[elig[int(np.argmax(alloc[elig]))]] -= 1
+            parts = [_pick(peri_by_contig[c], int(n_c)) for c, n_c in zip(contigs, alloc) if n_c > 0]
+            arr_out = np.vstack(parts) if parts else np.zeros((0, seq_len), dtype=np.uint8)
+        if len(arr_out) > 1:
+            arr_out = arr_out[rng.permutation(len(arr_out))]
+        return arr_out
+
+    if ki_candidates and peri_by_contig:
         ki_arr = _pick(ki_candidates, n_ki_target)
-        peri_arr = _pick(peri_candidates, n_peri_target)
+        peri_arr = _pick_peri(n_peri_target)
         pool = np.vstack([ki_arr, peri_arr])
         w_parts = []
         if len(ki_arr) > 0:
@@ -1231,12 +1268,29 @@ def build_repeat_pool_from_fasta(
         pool = _pick(ki_candidates, n_seqs)
         weights = np.full(len(pool), 1.0 / len(pool), dtype=np.float64)
     else:
-        pool = _pick(peri_candidates, n_seqs)
+        pool = _pick_peri(n_seqs)
         ranks = np.arange(len(pool), dtype=np.float64)
         weights = 1.0 / ((ranks + 10.0) ** float(zipf_alpha))
 
     weights = weights / float(weights.sum())
     return pool, weights.astype(np.float64)
+
+
+def _renormalize_panel_blocks(mu: np.ndarray, clip_hp: bool = False) -> np.ndarray:
+    """Renormalize the 5 probability-simplex blocks of the 861-dim feature vector."""
+    out = np.asarray(mu, dtype=np.float64).copy()
+    out[0:256] /= float(out[0:256].sum())
+    pb = out[256:456].reshape(50, 4)
+    pb /= pb.sum(axis=1, keepdims=True)
+    out[256:456] = pb.reshape(-1)
+    out[456:507] /= float(out[456:507].sum())
+    out[507:763] /= float(out[507:763].sum())
+    ed = out[763:859].reshape(6, 16)
+    ed /= ed.sum(axis=1, keepdims=True)
+    out[763:859] = ed.reshape(-1)
+    if clip_hp and len(out) >= 861:
+        out[859:861] = np.clip(out[859:861], 1e-6, 0.99)
+    return out
 
 
 def calibrate_post_alignment_theta(
@@ -1254,19 +1308,193 @@ def calibrate_post_alignment_theta(
     """
     target = np.asarray(target_panel_mean, dtype=np.float64)
     probe = np.asarray(probe_aligned_mean, dtype=np.float64)
-    mu_adj = np.clip(target + float(damping) * (target - probe), 1e-7, 1.0)
-
-    mu_adj[0:256] /= float(mu_adj[0:256].sum())
-    pb = mu_adj[256:456].reshape(50, 4)
-    pb /= pb.sum(axis=1, keepdims=True)
-    mu_adj[256:456] = pb.reshape(-1)
-    mu_adj[456:507] /= float(mu_adj[456:507].sum())
-    mu_adj[507:763] /= float(mu_adj[507:763].sum())
-    ed = mu_adj[763:859].reshape(6, 16)
-    ed /= ed.sum(axis=1, keepdims=True)
-    mu_adj[763:859] = ed.reshape(-1)
-
+    mu_adj = _renormalize_panel_blocks(np.clip(target + float(damping) * (target - probe), 1e-7, 1.0))
     return calibrator.fit_from_panel(mu_adj, base_profile=base_profile, **fit_kwargs)
+
+
+def fit_qc_latents(
+    cal_qc_records: Sequence[Dict[str, float]],
+    profile: FragmentomicsProfile,
+    shrinkage: float = 0.35,
+    min_rel_sd: float = 0.06,
+    include_depth: bool = True,
+) -> Tuple[FragmentomicsProfile, Dict[str, Any]]:
+    """
+    Fit log-normal PSD sample-level QC / artifact latent covariance model from calibration
+    sample QC metric dictionaries and anchor means to `profile`'s calibrated nominal scalars.
+    """
+    candidate_keys = [
+        "unmapped_rate",
+        "softclip_3p_rate",
+        "repeat_pool_rate",
+        "err_scale_r1",
+        "err_scale_r2",
+        "seq_indel_rate",
+        "dup_mean",
+    ]
+    if include_depth:
+        candidate_keys.append("total_primary")
+
+    S = len(cal_qc_records)
+    if S == 0:
+        profile.qc_latent_names = []
+        profile.qc_latent_mean = np.zeros(0, dtype=np.float64)
+        profile.qc_latent_cov = np.zeros((0, 0), dtype=np.float64)
+        return profile, {"n_records": 0, "n_latents": 0, "latent_names": []}
+
+    raw_keys: List[str] = []
+    latent_names: List[str] = []
+    for k in candidate_keys:
+        if all(
+            (k in rec) and (rec[k] is not None) and np.isfinite(float(rec[k])) and (float(rec[k]) > 0.0)
+            for rec in cal_qc_records
+        ):
+            raw_keys.append(k)
+            latent_names.append("log_depth" if k == "total_primary" else k)
+
+    M = len(raw_keys)
+    if M == 0:
+        profile.qc_latent_names = []
+        profile.qc_latent_mean = np.zeros(0, dtype=np.float64)
+        profile.qc_latent_cov = np.zeros((0, 0), dtype=np.float64)
+        return profile, {"n_records": S, "n_latents": 0, "latent_names": []}
+
+    X = np.array([[float(rec[k]) for k in raw_keys] for rec in cal_qc_records], dtype=np.float64)
+    X_log = np.log(np.maximum(X, 1e-7))
+
+    if S >= 2:
+        X_c = X_log - X_log.mean(axis=0, keepdims=True)
+        C_emp = (X_c.T @ X_c) / float(S - 1)
+        C = (1.0 - float(shrinkage)) * C_emp + float(shrinkage) * np.diag(np.diag(C_emp))
+    else:
+        C = np.zeros((M, M), dtype=np.float64)
+
+    floor_var = float(min_rel_sd) ** 2
+    if S < 4:
+        np.fill_diagonal(C, np.maximum(np.diag(C), floor_var))
+    else:
+        np.fill_diagonal(C, np.where(np.diag(C) < floor_var, floor_var, np.diag(C)))
+
+    w, q = np.linalg.eigh(0.5 * (C + C.T))
+    C = (q * np.maximum(w, 0.0)) @ q.T
+    C = 0.5 * (C + C.T)
+
+    diag_C = np.diag(C)
+    mean_vec = np.zeros(M, dtype=np.float64)
+    for j, (raw_k, lname) in enumerate(zip(raw_keys, latent_names)):
+        if lname == "log_depth":
+            mean_vec[j] = float(np.mean(X_log[:, j]))
+        else:
+            nom = float(getattr(profile, raw_k))
+            if nom > 0.0:
+                mean_vec[j] = math.log(nom) - 0.5 * float(diag_C[j])
+            else:
+                mean_vec[j] = float(np.mean(X_log[:, j])) - 0.5 * float(diag_C[j])
+
+    profile.qc_latent_names = latent_names
+    profile.qc_latent_mean = mean_vec
+    profile.qc_latent_cov = C
+
+    diag = {
+        "n_records": S,
+        "n_latents": M,
+        "latent_names": list(latent_names),
+        "rel_sds": {ln: round(math.sqrt(max(0.0, float(diag_C[j]))), 5) for j, ln in enumerate(latent_names)},
+        "shrinkage": float(shrinkage),
+        "min_rel_sd": float(min_rel_sd),
+    }
+    return profile, diag
+
+
+def fit_closed_loop_pipeline_theta(
+    calibrator: ProfileCalibrator,
+    target_panel_mean: np.ndarray,
+    probe_fn: Callable[[FragmentomicsProfile, int], np.ndarray],
+    base_profile: FragmentomicsProfile,
+    cal_features: Optional[np.ndarray] = None,
+    n_iters: int = 3,
+    step_damping: float = 0.75,
+    pool_size: int = 1_000_000,
+    n_steps: int = 10,
+    seed: int = 42,
+    symmetric_ends: Optional[bool] = None,
+) -> Tuple[FragmentomicsProfile, Dict[str, Any]]:
+    """
+    Closed-loop stochastic approximation / Fisher-Newton calibration of `theta` using
+    end-to-end post-alignment observations from `probe_fn(profile, iter_idx)`.
+    Evaluates `n_iters + 1` points and restores the lowest-RMS-error parameters.
+    """
+    target = np.asarray(target_panel_mean[:FEATURE_DIM], dtype=np.float64)
+    prof = base_profile
+    mu_eff = target.copy()
+
+    best_rms = float("inf")
+    best_iter = 0
+    best_state: Optional[Tuple[np.ndarray, float, np.ndarray, np.ndarray, np.ndarray]] = None
+    iterations: List[Dict[str, Any]] = []
+
+    def _eval_and_track(it_idx: int) -> np.ndarray:
+        nonlocal best_rms, best_iter, best_state
+        obs_vec = np.asarray(probe_fn(prof, it_idx), dtype=np.float64)
+        err = target - obs_vec[:FEATURE_DIM]
+        rms_err = float(math.sqrt(float(np.mean(err ** 2))))
+        kmer4_max_err = float(np.max(np.abs(err[507:763])))
+        iterations.append(
+            {
+                "iter": int(it_idx),
+                "rms_err": rms_err,
+                "kmer4_max_err": kmer4_max_err,
+                "max_abs_err": float(np.max(np.abs(err))),
+            }
+        )
+        if rms_err < best_rms:
+            best_rms = rms_err
+            best_iter = int(it_idx)
+            best_state = (
+                prof.theta.copy(),
+                float(prof.e2_cap),
+                prof.sig_std.copy(),
+                prof.basis_theta.copy(),
+                prof.basis_dup.copy(),
+            )
+        return err
+
+    for it in range(int(n_iters)):
+        err = _eval_and_track(it)
+        mu_eff = _renormalize_panel_blocks(
+            np.clip(mu_eff + float(step_damping) * err, 1e-7, 1.0),
+            clip_hp=True,
+        )
+        prof, info = calibrator.fit_from_panel(
+            mu_eff,
+            base_profile=prof,
+            pool_size=pool_size,
+            n_steps=n_steps,
+            seed=seed + it + 1,
+            symmetric_ends=symmetric_ends,
+        )
+        iterations[-1]["fit_max_moment_error"] = float(info.get("max_moment_error", 0.0))
+        if cal_features is not None and len(cal_features) >= 3:
+            calibrator.fit_cohort_latents(cal_features, prof, n_axes=3)
+
+    _eval_and_track(int(n_iters))
+
+    if best_state is not None:
+        th_b, e2_b, sig_b, bth_b, bdup_b = best_state
+        prof.theta = th_b
+        prof.e2_cap = e2_b
+        prof.sig_std = sig_b
+        prof.basis_theta = bth_b
+        prof.basis_dup = bdup_b
+
+    history: Dict[str, Any] = {
+        "iterations": iterations,
+        "rms_errors": [r["rms_err"] for r in iterations],
+        "kmer4_max_errors": [r["kmer4_max_err"] for r in iterations],
+        "best_iter": best_iter,
+        "best_rms_err": best_rms,
+    }
+    return prof, history
 
 
 def _extract_file_identifiers(path_like: Union[str, Path]) -> Tuple[str, set[str]]:

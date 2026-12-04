@@ -364,7 +364,7 @@ class FragmentomicsProfile:
         z = rng.normal(0.0, 1.0, size=len(self.sig_std))
         th = self.theta + ((z * self.sig_std).astype(np.float32) @ self.basis_theta)
         dup = float(np.clip(self.dup_mean + float((z * self.sig_std) @ self.basis_dup), 0.0, 0.15))
-        return np.clip(th, -12.0, 12.0).astype(np.float32), dup
+        return np.clip(th, -30.0, 30.0).astype(np.float32), dup
 
     def sample_qc_latents(self, rng: np.random.Generator, enable_latents: bool = True) -> Dict[str, Any]:
         """Draw sample-level QC / artifact scalars & depth from the log-normal QC latent model."""
@@ -390,7 +390,8 @@ class FragmentomicsProfile:
         C = np.asarray(self.qc_latent_cov, dtype=np.float64)
         w, q = np.linalg.eigh(0.5 * (C + C.T))
         L = q * np.sqrt(np.maximum(w, 0.0))
-        log_v = np.asarray(self.qc_latent_mean, dtype=np.float64) + L @ rng.normal(0.0, 1.0, size=M)
+        z_draw = np.clip(rng.normal(0.0, 1.0, size=M), -2.2, 2.2)
+        log_v = np.asarray(self.qc_latent_mean, dtype=np.float64) + L @ z_draw
 
         bounds = {
             "unmapped_rate": (0.0, 0.25),

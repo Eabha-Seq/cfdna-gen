@@ -478,7 +478,7 @@ class ProfileCalibrator:
 
         N_pool = indices[0].shape[0]
         logN = math.log(N_pool)
-        l2_reg = 1e-6
+        l2_reg = 1e-5
 
         def dual_loss(th64):
             if indices_r is None:

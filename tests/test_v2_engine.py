@@ -10,21 +10,17 @@ import pytest
 import torch
 
 from cfdna_gen import (
+    GRCH38_PAR_REGIONS,
     CfDNAGenerator,
     ConditionHooks,
     ContributorSpec,
-    EpigeneticShift,
     FastCfDNAEngine,
     FocusRegion,
     FragmentomicsProfile,
-    GRCH38_PAR_REGIONS,
-    InversionSpec,
     PackedGenome,
     PointMutation,
     ProfileCalibrator,
     RegionalDosage,
-    RepeatExpansionSpec,
-    UPDInterval,
     __version__,
     assert_zero_leakage,
     build_biophysical_cov_basis,
@@ -451,7 +447,9 @@ class TestV23Features:
         cal_a.write_bytes(b"calA")
         cal_b.write_bytes(b"calB")
         audit = tmp_path / "cal_audit.jsonl"
-        log_calibration_inputs(audit, "run_v23", [cal_a, cal_b], extra={"note": "test"})
+        log_calibration_inputs(
+            audit, "run_v23", [cal_a, cal_b], extra={"note": "test"}, repo_root=tmp_path
+        )
 
         ev_clean = [tmp_path / "SRR222222.bam", tmp_path / "eval_C.bam"]
         assert_zero_leakage(audit, ev_clean, run_id="run_v23")
@@ -484,8 +482,15 @@ class TestV23Features:
 
 
 class TestV24Features:
-    def test_version_is_2_4_0(self):
-        assert __version__ == "2.4.0"
+    def test_version_single_source(self):
+        from cfdna_gen._version import __version__ as file_version
+
+        pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+        text = pyproject.read_text(encoding="utf-8")
+        assert 'version = "2.0.0"' not in text
+        assert 'path = "cfdna_gen/_version.py"' in text
+        assert __version__ == file_version
+        assert tuple(int(part) for part in __version__.split(".")) >= (2, 4, 2)
 
     def test_fit_and_sample_qc_latents_and_roundtrip(self, tmp_path):
         prof = FragmentomicsProfile.default_biophysical("novaseq_pe150")

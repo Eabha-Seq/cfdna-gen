@@ -15,6 +15,7 @@ Provides:
     `CfDNAConfig`, and token utilities.
 """
 
+from ._version import __version__
 from .calibrate import (
     ProfileCalibrator,
     assert_zero_leakage,
@@ -62,7 +63,6 @@ from .tokens import (
     tokens_to_sequence,
 )
 
-__version__ = "2.4.0"
 __author__ = "Kyle Redelinghuys"
 __email__ = "kyle@eabhaseq.com"
 

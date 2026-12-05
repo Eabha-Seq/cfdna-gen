@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cfdna-gen"
-version = "2.0.0"
+dynamic = ["version"]
 description = "Ultra-Fast, 99%+ Faithful Cell-Free DNA Fragmentomics & Sequence Generation"
 readme = "README.md"
 license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
@@ -69,8 +69,14 @@ Repository = "https://github.com/eabhaseq/cfdna-gen"
 Documentation = "https://github.com/eabhaseq/cfdna-gen#readme"
 Issues = "https://github.com/eabhaseq/cfdna-gen/issues"
 
+[tool.hatch.version]
+path = "cfdna_gen/_version.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["cfdna_gen"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"cfdna_gen/data/real_vs_real_null_v24.json" = "cfdna_gen/data/real_vs_real_null_v24.json"
 
 [tool.ruff]
 line-length = 100

@@ -6,11 +6,13 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 
 from cfdna_gen.calibrate import dedupe_audit_records, log_calibration_inputs
 from cfdna_gen.engine import FastCfDNAEngine
@@ -356,7 +358,10 @@ def test_generation_bytes_are_pinned(tmp_path: Path):
     digest = _sample_sha256(tmp_path)
     again = _sample_sha256(tmp_path / "second")
     assert digest == again
-    assert digest == PINNED_R1_SHA256
+    assert digest == PINNED_R1_SHA256, (
+        f"R1 sha256 {digest} differs from the pin "
+        f"(python {sys.version.split()[0]}, numpy {np.__version__}, torch {torch.__version__})"
+    )
 
 
 def _sample_sha256(out: Path) -> str:

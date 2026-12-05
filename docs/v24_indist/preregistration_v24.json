@@ -1,0 +1,125 @@
+{
+  "version": "v2.4_indist_phase1_prereg",
+  "timestamp_utc": "2026-12-04T15:36:20Z",
+  "baseline_commit": "36bd77b",
+  "audit_log_path": "/mnt/cc/v2_real_validation/v24_indist/calibration_audit.jsonl",
+  "splits": {
+    "PRJNA215135_LOCKED": {
+      "cal_euploids": [
+        "SRR5605776",
+        "SRR5605780",
+        "SRR5605782",
+        "SRR5605784",
+        "SRR5605785",
+        "SRR5605786",
+        "SRR5605787",
+        "SRR5605788"
+      ],
+      "excluded_cal_replicates": [
+        "SRR5605777",
+        "SRR5605781",
+        "SRR5605783"
+      ],
+      "eval_euploids": [
+        "SRR5605791",
+        "SRR5605792",
+        "SRR5605793",
+        "SRR5605794",
+        "SRR5605795",
+        "SRR5605796",
+        "SRR5605797",
+        "SRR5605798",
+        "SRR5605799"
+      ],
+      "eval_t21_unique": [
+        "SRR5605772",
+        "SRR5605774",
+        "SRR5605778",
+        "SRR5605789",
+        "SRR5605790",
+        "SRR5605800"
+      ],
+      "eval_t21_replicates": [
+        "SRR5605773",
+        "SRR5605775",
+        "SRR5605779"
+      ]
+    },
+    "PRJNA215135_BALANCED_RAND": {
+      "seed": 2401,
+      "cal_euploids": [
+        "SRR5605780",
+        "SRR5605782",
+        "SRR5605785",
+        "SRR5605786",
+        "SRR5605793",
+        "SRR5605796",
+        "SRR5605797",
+        "SRR5605798"
+      ],
+      "eval_euploids": [
+        "SRR5605776",
+        "SRR5605784",
+        "SRR5605787",
+        "SRR5605788",
+        "SRR5605791",
+        "SRR5605792",
+        "SRR5605794",
+        "SRR5605795",
+        "SRR5605799"
+      ],
+      "excluded_cal_replicates": [
+        "SRR5605777",
+        "SRR5605781",
+        "SRR5605783"
+      ],
+      "real_vs_real_qc_lr_auc": 0.5,
+      "real_vs_real_auto22_lr_auc": 0.125
+    },
+    "Snyder2016_DS": {
+      "cal_euploids": [
+        "SRR2129993",
+        "SRR2129998",
+        "SRR2129999"
+      ],
+      "eval_euploids": [
+        "SRR2130000",
+        "SRR2130001",
+        "SRR2130050"
+      ]
+    },
+    "Snyder2016_SS": {
+      "cal_euploids": [
+        "SRR2129994",
+        "SRR2129995",
+        "SRR2129996"
+      ],
+      "eval_euploids": [
+        "SRR2129997",
+        "SRR2130051",
+        "SRR2130052"
+      ]
+    }
+  },
+  "pass_bars": {
+    "V24_1A_1Mb_100kb_wg_fpr_abs5_and_pos5_lt": 0.01,
+    "V24_1A_wg_z_sd_le": 1.5,
+    "V24_1A_wg_z_abs_mean_le": 0.5,
+    "V24_1B_t21_z3_sens_eq": 1.0,
+    "V24_1B_t21_ff4plus_z5_sens_eq": 1.0,
+    "V24_1B_chr21_eu_abs_z_ge3_le": 1,
+    "V24_2A_locked_auto22_m1_lr_rf_auc_le": 0.7,
+    "V24_2A_locked_auto22_m1_ci_includes_050": true,
+    "V24_2B_locked_qc_lr_auc_le": 0.92,
+    "V24_2B_locked_qc_median_sd_ratio_range": [
+      0.6,
+      1.5
+    ],
+    "V24_2C_locked_kmer4_max_abs_d_le": 2.5,
+    "V24_2C_dup32_200k_and_500k_rel_err_le": 0.2,
+    "V24_3A_rand_qc_lr_auc_le": 0.7,
+    "V24_3A_rand_auto22_lr_auc_le": 0.7,
+    "V24_3A_rand_end4_kmer4_lr_auc_le": 0.75,
+    "V24_4A_snyder_k3_100kb_fpr_le_k1": true
+  }
+}

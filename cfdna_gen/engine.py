@@ -905,7 +905,7 @@ class FastCfDNAEngine:
         acc_st: List[np.ndarray] = []
         have = 0
         cand_batch = min(1_000_000, max(65_536, n_unique * (8 if use_sym else 4)))
-        max_loops = 300 if use_sym else 200
+        max_loops = max(300 if use_sym else 200, int(math.ceil(n_unique / max(cand_batch * 0.002, 1.0))))
         loops = 0
         while have < n_unique and loops < max_loops:
             loops += 1
@@ -1180,7 +1180,7 @@ class FastCfDNAEngine:
         acc_pos, acc_fl, acc_st = [], [], []
         have = 0
         cand_batch = min(2_500_000, max(131_072, n_unique * (8 if use_sym else 4)))
-        max_loops = 300 if use_sym else 200
+        max_loops = max(300 if use_sym else 200, int(math.ceil(n_unique / max(cand_batch * 0.002, 1.0))))
         loops = 0
         while have < n_unique and loops < max_loops:
             loops += 1

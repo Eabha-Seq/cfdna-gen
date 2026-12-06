@@ -20,6 +20,7 @@ from .calibrate import (
     ProfileCalibrator,
     assert_zero_leakage,
     build_biophysical_cov_basis,
+    build_grch38_low_mapq_pool,
     build_repeat_pool_from_fasta,
     calibrate_aligner_survival,
     calibrate_post_alignment_theta,
@@ -28,8 +29,10 @@ from .calibrate import (
     fit_bin_coverage,
     fit_clinical_bin_coverage,
     fit_closed_loop_pipeline_theta,
+    fit_pileup_hotspots,
     fit_qc_latents,
     log_calibration_inputs,
+    select_post_pca_rank_cv,
 )
 from .engine import FastCfDNAEngine, GenerationResult
 from .generate import CfDNAGenerator
@@ -91,9 +94,12 @@ __all__ = [
     "fit_bin_coverage",
     "build_biophysical_cov_basis",
     "fit_clinical_bin_coverage",
+    "select_post_pca_rank_cv",
     "fit_qc_latents",
     "fit_closed_loop_pipeline_theta",
     "build_repeat_pool_from_fasta",
+    "build_grch38_low_mapq_pool",
+    "fit_pileup_hotspots",
     "calibrate_post_alignment_theta",
     "log_calibration_inputs",
     "assert_zero_leakage",

@@ -210,10 +210,17 @@ class FragmentomicsProfile:
     bin_mean_p: Dict[str, np.ndarray] = field(default_factory=dict)
     bin_resid_amp_1mb: Dict[str, np.ndarray] = field(default_factory=dict)
     bin_resid_amp_200k: Dict[str, np.ndarray] = field(default_factory=dict)
+    bin_resid_fine_block_centered: bool = False
     chrom_resid_cov: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
     repeat_pool: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.uint8))
     repeat_pool_weights: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
     repeat_pool_rate: float = 0.0
+    low_mapq_pool: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.uint8))
+    low_mapq_weights: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    low_mapq_rate: float = 0.0
+    pileup_starts: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    pileup_weights: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    pileup_rate: float = 0.0
     female_chry_floor: float = 7.07e-5
     satellite_divergence_rate: float = 0.025
 
@@ -372,6 +379,9 @@ class FragmentomicsProfile:
             "unmapped_rate": float(self.unmapped_rate),
             "softclip_3p_rate": float(self.softclip_3p_rate),
             "repeat_pool_rate": float(self.repeat_pool_rate),
+            "low_mapq_rate": float(self.low_mapq_rate),
+            "pileup_rate": float(self.pileup_rate),
+            "polyg_rate": float(self.polyg_rate),
             "err_scale_r1": float(self.err_scale_r1),
             "err_scale_r2": float(self.err_scale_r2),
             "seq_indel_rate": float(self.seq_indel_rate),
@@ -397,6 +407,9 @@ class FragmentomicsProfile:
             "unmapped_rate": (0.0, 0.25),
             "softclip_3p_rate": (0.0, 0.35),
             "repeat_pool_rate": (0.0, 0.25),
+            "low_mapq_rate": (0.0, 0.30),
+            "pileup_rate": (0.0, 0.08),
+            "polyg_rate": (0.0, 0.15),
             "err_scale_r1": (0.05, 15.0),
             "err_scale_r2": (0.05, 15.0),
             "seq_indel_rate": (0.0, 0.01),
@@ -485,9 +498,26 @@ class FragmentomicsProfile:
                     amp1m = np.asarray(self.bin_resid_amp_1mb[cname], dtype=np.float64)[:nb] if has_1m else np.zeros(nb, dtype=np.float64)
                     amp200k = np.asarray(self.bin_resid_amp_200k[cname], dtype=np.float64)[:nb] if has_200k else np.zeros(nb, dtype=np.float64)
                     w1m = _gaussian_smooth_unit_var(rng.normal(0.0, 1.0, size=nb), 10.0)
-                    w200k = _gaussian_smooth_unit_var(rng.normal(0.0, 1.0, size=nb), 2.0)
-                    loc = amp1m * w1m + amp200k * w200k
                     mp_c = np.where(good[b0:b1], mean_p[b0:b1], 0.0)
+                    if self.bin_resid_fine_block_centered:
+                        w_fine = rng.normal(0.0, 1.0, size=nb)
+                        fine_loc = amp200k * w_fine
+                        sqrt_10_9 = math.sqrt(10.0 / 9.0)
+                        for j0 in range(0, nb, 10):
+                            j1 = min(nb, j0 + 10)
+                            mp_blk = mp_c[j0:j1]
+                            mp_blk_sum = float(mp_blk.sum())
+                            n_good_blk = int((mp_blk > 0.0).sum())
+                            if mp_blk_sum > 0.0 and n_good_blk >= 2:
+                                blk = fine_loc[j0:j1] * sqrt_10_9
+                                blk = blk - float((mp_blk * blk).sum() / mp_blk_sum)
+                                fine_loc[j0:j1] = blk
+                            else:
+                                fine_loc[j0:j1] = 0.0
+                        loc = amp1m * w1m + fine_loc
+                    else:
+                        w200k = _gaussian_smooth_unit_var(rng.normal(0.0, 1.0, size=nb), 2.0)
+                        loc = amp1m * w1m + amp200k * w200k
                     mp_c_sum = float(mp_c.sum())
                     if mp_c_sum > 0.0:
                         loc -= float((mp_c * loc).sum() / mp_c_sum)
@@ -565,6 +595,10 @@ class FragmentomicsProfile:
             "chrom_resid_cov": np.asarray(self.chrom_resid_cov, dtype=np.float64),
             "repeat_pool": np.asarray(self.repeat_pool, dtype=np.uint8),
             "repeat_pool_weights": np.asarray(self.repeat_pool_weights, dtype=np.float64),
+            "low_mapq_pool": np.asarray(self.low_mapq_pool, dtype=np.uint8),
+            "low_mapq_weights": np.asarray(self.low_mapq_weights, dtype=np.float64),
+            "pileup_starts": np.asarray(self.pileup_starts, dtype=np.int64),
+            "pileup_weights": np.asarray(self.pileup_weights, dtype=np.float64),
             "qc_latent_mean": np.asarray(self.qc_latent_mean, dtype=np.float64),
             "qc_latent_cov": np.asarray(self.qc_latent_cov, dtype=np.float64),
         }
@@ -598,7 +632,10 @@ class FragmentomicsProfile:
             "bin_contigs": bin_contigs,
             "tdata_contigs": tdata_contigs,
             "bin_cov_mode": str(self.bin_cov_mode),
+            "bin_resid_fine_block_centered": bool(self.bin_resid_fine_block_centered),
             "repeat_pool_rate": float(self.repeat_pool_rate),
+            "low_mapq_rate": float(self.low_mapq_rate),
+            "pileup_rate": float(self.pileup_rate),
             "female_chry_floor": float(self.female_chry_floor),
             "satellite_divergence_rate": float(self.satellite_divergence_rate),
             "q_sample_std": float(self.q_sample_std),
@@ -671,6 +708,26 @@ class FragmentomicsProfile:
             if "repeat_pool_weights" in arrs.files
             else np.zeros(0, dtype=np.float64)
         )
+        low_mapq_pool = (
+            arrs["low_mapq_pool"].astype(np.uint8)
+            if "low_mapq_pool" in arrs.files
+            else np.zeros((0, 0), dtype=np.uint8)
+        )
+        low_mapq_weights = (
+            arrs["low_mapq_weights"].astype(np.float64)
+            if "low_mapq_weights" in arrs.files
+            else np.zeros(0, dtype=np.float64)
+        )
+        pileup_starts = (
+            arrs["pileup_starts"].astype(np.int64)
+            if "pileup_starts" in arrs.files
+            else np.zeros(0, dtype=np.int64)
+        )
+        pileup_weights = (
+            arrs["pileup_weights"].astype(np.float64)
+            if "pileup_weights" in arrs.files
+            else np.zeros(0, dtype=np.float64)
+        )
         qc_latent_mean = (
             arrs["qc_latent_mean"].astype(np.float64)
             if "qc_latent_mean" in arrs.files
@@ -708,10 +765,17 @@ class FragmentomicsProfile:
             bin_mean_p=bin_mean_p,
             bin_resid_amp_1mb=bin_resid_amp_1mb,
             bin_resid_amp_200k=bin_resid_amp_200k,
+            bin_resid_fine_block_centered=bool(meta.get("bin_resid_fine_block_centered", False)),
             chrom_resid_cov=chrom_resid_cov,
             repeat_pool=repeat_pool,
             repeat_pool_weights=repeat_pool_weights,
             repeat_pool_rate=float(meta.get("repeat_pool_rate", 0.0)),
+            low_mapq_pool=low_mapq_pool,
+            low_mapq_weights=low_mapq_weights,
+            low_mapq_rate=float(meta.get("low_mapq_rate", 0.0)),
+            pileup_starts=pileup_starts,
+            pileup_weights=pileup_weights,
+            pileup_rate=float(meta.get("pileup_rate", 0.0)),
             female_chry_floor=float(meta.get("female_chry_floor", 7.07e-5)),
             satellite_divergence_rate=float(meta.get("satellite_divergence_rate", 0.025)),
             q_mean_r1=arrs["q_mean_r1"].astype(np.float32),

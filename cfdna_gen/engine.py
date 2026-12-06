@@ -334,6 +334,88 @@ def _cpu_worker_init(npy_path: str, meta_dict: Dict[str, Any], cfg_dict: Dict[st
     _CPU_W_CFG = cfg_dict
 
 
+def _apply_seq_pool_np(
+    r1: np.ndarray,
+    r2: Optional[np.ndarray],
+    fl: np.ndarray,
+    r_idx: np.ndarray,
+    rl: int,
+    pool: Optional[np.ndarray],
+    weights: Optional[np.ndarray],
+    rate: float,
+    sat_div: float,
+    rng: np.random.Generator,
+    exclude_mask: Optional[np.ndarray] = None,
+) -> Optional[np.ndarray]:
+    """Replace a fraction `rate` of reads with windows from `pool` (CPU NumPy)."""
+    if (
+        rate <= 0.0
+        or pool is None
+        or getattr(pool, "ndim", 0) != 2
+        or pool.shape[0] <= 0
+        or pool.shape[1] < rl
+    ):
+        return None
+    n = r1.shape[0]
+    n_rep, l_rep = pool.shape
+    mask = rng.random(n) < rate
+    if exclude_mask is not None:
+        mask = mask & (~exclude_mask)
+    if not mask.any():
+        return mask
+    idx_r = np.nonzero(mask)[0]
+    k_r = len(idx_r)
+    if weights is not None and len(weights) == n_rep and float(np.sum(weights)) > 0.0:
+        cdf_r = np.cumsum(np.asarray(weights, dtype=np.float64))
+        cdf_r /= cdf_r[-1]
+        p_idx = np.clip(np.searchsorted(cdf_r, rng.random(k_r), side="right"), 0, n_rep - 1)
+    else:
+        p_idx = rng.integers(0, n_rep, size=k_r)
+    st_r = rng.random(k_r) < 0.5
+    if r2 is not None:
+        fl_r = np.clip(fl[idx_r], rl, l_rep)
+        max_off = np.maximum(1, l_rep - fl_r + 1)
+        off_r = np.floor(rng.random(k_r) * max_off).astype(np.int64)
+        pos_l = off_r[:, None] + r_idx
+        pos_r = (off_r + fl_r - 1)[:, None] - r_idx
+        left_r = pool[p_idx[:, None], pos_l]
+        right_r = COMPLEMENT_LUT[pool[p_idx[:, None], pos_r]]
+        r1_rep = np.where(st_r[:, None], left_r, right_r)
+        r2_rep = np.where(st_r[:, None], right_r, left_r)
+    else:
+        max_off = max(1, l_rep - rl + 1)
+        off_r = rng.integers(0, max_off, size=k_r, dtype=np.int64)
+        pos_l = off_r[:, None] + r_idx
+        pos_r = (off_r + rl - 1)[:, None] - r_idx
+        left_r = pool[p_idx[:, None], pos_l]
+        right_r = COMPLEMENT_LUT[pool[p_idx[:, None], pos_r]]
+        r1_rep = np.where(st_r[:, None], left_r, right_r)
+        r2_rep = None
+
+    if sat_div > 0.0:
+        def _diverge_np(seq_r: np.ndarray) -> np.ndarray:
+            dm = (rng.random((k_r, rl)) < sat_div) & (seq_r < 4)
+            if dm.any():
+                di, dj = np.nonzero(dm)
+                ud = rng.random(len(di), dtype=np.float32)
+                rb = seq_r[di, dj]
+                seq_r[di, dj] = np.where(
+                    ud < 0.67,
+                    _TI_LUT_NP[rb],
+                    np.where(ud < 0.835, _TV1_LUT_NP[rb], _TV2_LUT_NP[rb]),
+                )
+            return seq_r
+
+        r1_rep = _diverge_np(r1_rep)
+        if r2_rep is not None:
+            r2_rep = _diverge_np(r2_rep)
+
+    r1[idx_r] = r1_rep
+    if r2 is not None and r2_rep is not None:
+        r2[idx_r] = r2_rep
+    return mask
+
+
 def _cpu_worker_plan_render_and_gz(task):
     """
     Fully parallel CPU worker: performs BOTH 2-Stage Cascaded Planning AND Rendering + Gzip
@@ -368,6 +450,7 @@ def _cpu_worker_plan_render_and_gz(task):
         gp, fl, st, sb = eng._plan_contributor_np(
             cnt, d, theta_sample, profile.e2_cap, c, dup_rate,
             np.random.default_rng(chunk_seed + idx * 7919), hooks.focus_regions,
+            pileup_rate=cfg.get("pileup_rate"),
         )
         gp_list.append(gp)
         fl_list.append(fl)
@@ -450,71 +533,33 @@ def _cpu_worker_render_and_gz(task):
     r1 = np.where(st[:, None], left, right)
     r2 = np.where(st[:, None], right, left) if paired else None
 
-    # Pericentromeric / KI/GL repeat pool injection (right before indels)
-    rep_pool = cfg.get("repeat_pool")
-    rep_rate = float(cfg.get("repeat_pool_rate", 0.0))
-    if (
-        rep_rate > 0.0
-        and rep_pool is not None
-        and getattr(rep_pool, "ndim", 0) == 2
-        and rep_pool.shape[0] > 0
-        and rep_pool.shape[1] >= rl
-    ):
-        n_rep, l_rep = rep_pool.shape
-        rep_m = rng.random(n) < rep_rate
-        if rep_m.any():
-            idx_r = np.nonzero(rep_m)[0]
-            k_r = len(idx_r)
-            rep_w = cfg.get("repeat_pool_weights")
-            if rep_w is not None and len(rep_w) == n_rep and float(np.sum(rep_w)) > 0.0:
-                cdf_r = np.cumsum(np.asarray(rep_w, dtype=np.float64))
-                cdf_r /= cdf_r[-1]
-                p_idx = np.clip(np.searchsorted(cdf_r, rng.random(k_r), side="right"), 0, n_rep - 1)
-            else:
-                p_idx = rng.integers(0, n_rep, size=k_r)
-            st_r = rng.random(k_r) < 0.5
-            if r2 is not None:
-                fl_r = np.clip(fl[idx_r], rl, l_rep)
-                max_off = np.maximum(1, l_rep - fl_r + 1)
-                off_r = np.floor(rng.random(k_r) * max_off).astype(np.int64)
-                pos_l = off_r[:, None] + r_idx
-                pos_r = (off_r + fl_r - 1)[:, None] - r_idx
-                left_r = rep_pool[p_idx[:, None], pos_l]
-                right_r = COMPLEMENT_LUT[rep_pool[p_idx[:, None], pos_r]]
-                r1_rep = np.where(st_r[:, None], left_r, right_r)
-                r2_rep = np.where(st_r[:, None], right_r, left_r)
-            else:
-                max_off = max(1, l_rep - rl + 1)
-                off_r = rng.integers(0, max_off, size=k_r, dtype=np.int64)
-                pos_l = off_r[:, None] + r_idx
-                pos_r = (off_r + rl - 1)[:, None] - r_idx
-                left_r = rep_pool[p_idx[:, None], pos_l]
-                right_r = COMPLEMENT_LUT[rep_pool[p_idx[:, None], pos_r]]
-                r1_rep = np.where(st_r[:, None], left_r, right_r)
-                r2_rep = None
-
-            sat_div = float(cfg.get("satellite_divergence_rate", 0.0))
-            if sat_div > 0.0:
-                def _diverge_np(seq_r: np.ndarray) -> np.ndarray:
-                    dm = (rng.random((k_r, rl)) < sat_div) & (seq_r < 4)
-                    if dm.any():
-                        di, dj = np.nonzero(dm)
-                        ud = rng.random(len(di), dtype=np.float32)
-                        rb = seq_r[di, dj]
-                        seq_r[di, dj] = np.where(
-                            ud < 0.67,
-                            _TI_LUT_NP[rb],
-                            np.where(ud < 0.835, _TV1_LUT_NP[rb], _TV2_LUT_NP[rb]),
-                        )
-                    return seq_r
-
-                r1_rep = _diverge_np(r1_rep)
-                if r2_rep is not None:
-                    r2_rep = _diverge_np(r2_rep)
-
-            r1[idx_r] = r1_rep
-            if r2 is not None and r2_rep is not None:
-                r2[idx_r] = r2_rep
+    # Pericentromeric / KI/GL repeat pool + GRCh38 MAPQ==0 pool injection (right before indels)
+    sat_div = float(cfg.get("satellite_divergence_rate", 0.0))
+    rep_m = _apply_seq_pool_np(
+        r1,
+        r2,
+        fl,
+        r_idx,
+        rl,
+        cfg.get("repeat_pool"),
+        cfg.get("repeat_pool_weights"),
+        float(cfg.get("repeat_pool_rate", 0.0)),
+        sat_div,
+        rng,
+    )
+    _apply_seq_pool_np(
+        r1,
+        r2,
+        fl,
+        r_idx,
+        rl,
+        cfg.get("low_mapq_pool"),
+        cfg.get("low_mapq_weights"),
+        float(cfg.get("low_mapq_rate", 0.0)),
+        sat_div,
+        rng,
+        exclude_mask=rep_m,
+    )
 
     # Vectorized 1-2bp indels (germline + sequencing), interior to preserve 5' end4 cleavage motif
     indel_rate = float(cfg.get("indel_rate", 0.0))
@@ -817,6 +862,7 @@ class FastCfDNAEngine:
         dup_rate: float,
         rng: np.random.Generator,
         focus_regions: Sequence[FocusRegion] = (),
+        pileup_rate: Optional[float] = None,
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Exact 2-Stage Cascaded Planning on CPU NumPy for one contributor."""
         if n_target <= 0:
@@ -1013,6 +1059,42 @@ class FastCfDNAEngine:
         fl = np.concatenate(f_parts)[:n_target]
         st = np.concatenate(s_parts)[:n_target]
 
+        eff_pileup_rate = (
+            float(getattr(self.profile, "pileup_rate", 0.0))
+            if pileup_rate is None
+            else float(pileup_rate)
+        )
+        p_starts_arr = getattr(self.profile, "pileup_starts", None)
+        n_pileup_scope = min(n_main, len(gpos))
+        if (
+            eff_pileup_rate > 0.0
+            and p_starts_arr is not None
+            and len(p_starts_arr) > 0
+            and n_pileup_scope > 0
+        ):
+            pm = rng.random(n_pileup_scope) < eff_pileup_rate
+            if pm.any():
+                idx_pm = np.nonzero(pm)[0]
+                k_pm = len(idx_pm)
+                n_ps = len(p_starts_arr)
+                p_w_arr = getattr(self.profile, "pileup_weights", None)
+                if p_w_arr is not None and len(p_w_arr) == n_ps and float(np.sum(p_w_arr)) > 0.0:
+                    cdf_p = np.cumsum(np.asarray(p_w_arr, dtype=np.float64))
+                    cdf_p /= cdf_p[-1]
+                    ps_idx = np.clip(np.searchsorted(cdf_p, rng.random(k_pm), side="right"), 0, n_ps - 1)
+                else:
+                    ps_idx = rng.integers(0, n_ps, size=k_pm)
+                ps_drawn = np.clip(
+                    np.asarray(p_starts_arr, dtype=np.int64)[ps_idx],
+                    0,
+                    max(0, self.genome.total_length - 1),
+                )
+                cidx_p, _ = self.genome.locate(ps_drawn)
+                c_off = self.genome.offsets[cidx_p]
+                c_end = self.genome.ends[cidx_p]
+                max_ps = np.maximum(c_off, c_end - fl[idx_pm])
+                gpos[idx_pm] = np.minimum(np.maximum(ps_drawn, c_off), max_ps)
+
         for es in contributor.epigenetic_shifts:
             if es.length_shift_bp != 0.0 and self.genome.has_contig(es.chrom) and 0 <= es.start < self.genome.contig_length(es.chrom):
                 gs = self.genome.global_pos(es.chrom, es.start)
@@ -1069,6 +1151,7 @@ class FastCfDNAEngine:
         dup_rate: float,
         seed: int,
         focus_regions: Sequence[FocusRegion] = (),
+        pileup_rate: Optional[float] = None,
     ):
         """Exact 2-Stage Cascaded Planning on CUDA GPU (supports symmetric 2-end PE & SE)."""
         device = self.device
@@ -1288,6 +1371,46 @@ class FastCfDNAEngine:
         fl = torch.cat(f_parts)[:n_target]
         st = torch.cat(s_parts)[:n_target]
 
+        eff_pileup_rate = (
+            float(getattr(self.profile, "pileup_rate", 0.0))
+            if pileup_rate is None
+            else float(pileup_rate)
+        )
+        p_starts_arr = getattr(self.profile, "pileup_starts", None)
+        n_pileup_scope = min(n_main, int(gpos.numel()))
+        if (
+            eff_pileup_rate > 0.0
+            and p_starts_arr is not None
+            and len(p_starts_arr) > 0
+            and n_pileup_scope > 0
+        ):
+            pm = torch.rand(n_pileup_scope, device=device, generator=gen) < eff_pileup_rate
+            if pm.any():
+                idx_pm = torch.nonzero(pm, as_tuple=False).squeeze(1)
+                k_pm = int(idx_pm.numel())
+                ps_t = torch.from_numpy(np.asarray(p_starts_arr, dtype=np.int64)).to(device=device)
+                n_ps = int(ps_t.numel())
+                p_w_arr = getattr(self.profile, "pileup_weights", None)
+                if p_w_arr is not None and len(p_w_arr) == n_ps and float(np.sum(p_w_arr)) > 0.0:
+                    cdf_p = np.cumsum(np.asarray(p_w_arr, dtype=np.float64))
+                    cdf_p = (cdf_p / cdf_p[-1]).astype(np.float32)
+                    cdf_t = torch.from_numpy(cdf_p).to(device=device)
+                    ps_idx = torch.searchsorted(
+                        cdf_t, torch.rand(k_pm, device=device, generator=gen), right=True
+                    ).clamp(max=n_ps - 1)
+                else:
+                    ps_idx = torch.randint(0, n_ps, (k_pm,), device=device, generator=gen)
+                ps_drawn = ps_t[ps_idx].clamp(0, max(0, self.genome.total_length - 1))
+                ends_t = torch.from_numpy(self.genome.ends).to(device=device)
+                offs_t = torch.from_numpy(self.genome.offsets).to(device=device)
+                cidx_p = torch.searchsorted(ends_t, ps_drawn, right=True).clamp(
+                    max=self.genome.n_contigs - 1
+                )
+                c_off = offs_t[cidx_p]
+                c_end = ends_t[cidx_p]
+                max_ps = torch.maximum(c_off, c_end - fl[idx_pm])
+                gpos[idx_pm] = torch.minimum(torch.maximum(ps_drawn, c_off), max_ps)
+
         for es in contributor.epigenetic_shifts:
             if es.length_shift_bp != 0.0 and self.genome.has_contig(es.chrom) and 0 <= es.start < self.genome.contig_length(es.chrom):
                 gs = self.genome.global_pos(es.chrom, es.start)
@@ -1391,6 +1514,9 @@ class FastCfDNAEngine:
             "unmapped_rate": float(qc_s["unmapped_rate"]),
             "softclip_3p_rate": float(qc_s["softclip_3p_rate"]),
             "repeat_pool_rate": float(qc_s["repeat_pool_rate"]),
+            "low_mapq_rate": float(qc_s["low_mapq_rate"]),
+            "pileup_rate": float(qc_s["pileup_rate"]),
+            "polyg_rate": float(qc_s["polyg_rate"]),
             "err_scale_r1": float(qc_s["err_scale_r1"]),
             "err_scale_r2": float(qc_s["err_scale_r2"]),
             "seq_indel_rate": float(qc_s["seq_indel_rate"]),
@@ -1483,12 +1609,14 @@ class FastCfDNAEngine:
         paired = p.paired
 
         # 1. Plan all contributors on GPU
+        pileup_rate = float(qc.get("pileup_rate", getattr(p, "pileup_rate", 0.0)))
         gp_list, fl_list, st_list, cid_list, sb_list = [], [], [], [], []
         for idx, (c, cnt, d) in enumerate(zip(contribs, counts, dosages)):
             if cnt <= 0:
                 continue
             gp, fl, st, sb = self._plan_contributor_torch(
-                cnt, d, theta_sample, p.e2_cap, c, dup_rate, seed + idx * 7919, hooks.focus_regions
+                cnt, d, theta_sample, p.e2_cap, c, dup_rate, seed + idx * 7919, hooks.focus_regions,
+                pileup_rate=pileup_rate,
             )
             gp_list.append(gp)
             fl_list.append(fl)
@@ -1528,6 +1656,7 @@ class FastCfDNAEngine:
         unmapped_rate = float(qc.get("unmapped_rate", getattr(p, "unmapped_rate", 0.0)))
         err_scale_r1 = float(qc.get("err_scale_r1", p.err_scale_r1))
         err_scale_r2 = float(qc.get("err_scale_r2", p.err_scale_r2))
+        polyg_rate = float(qc.get("polyg_rate", getattr(p, "polyg_rate", 0.0)))
         polyg_mode = str(getattr(p, "polyg_mode", "tail"))
 
         hdr_bytes = p.header_prefix.encode("ascii")
@@ -1547,25 +1676,33 @@ class FastCfDNAEngine:
         ]
         rng_alt = np.random.default_rng(seed + 54321)
 
-        rep_pool_arr = getattr(p, "repeat_pool", None)
+        def _prep_pool_gpu(pool_arr, w_arr, rate: float):
+            valid = (
+                rate > 0.0
+                and pool_arr is not None
+                and getattr(pool_arr, "ndim", 0) == 2
+                and pool_arr.shape[0] > 0
+                and pool_arr.shape[1] >= rl
+            )
+            if not valid:
+                return None, None
+            p_gpu = torch.from_numpy(np.ascontiguousarray(pool_arr, dtype=np.uint8)).to(device=device)
+            cdf_gpu = None
+            if w_arr is not None and len(w_arr) == pool_arr.shape[0] and float(np.sum(w_arr)) > 0.0:
+                cdf_np = np.cumsum(np.asarray(w_arr, dtype=np.float64))
+                cdf_np = (cdf_np / cdf_np[-1]).astype(np.float32)
+                cdf_gpu = torch.from_numpy(cdf_np).to(device=device)
+            return p_gpu, cdf_gpu
+
         rep_rate = float(qc.get("repeat_pool_rate", getattr(p, "repeat_pool_rate", 0.0)))
         sat_div_rate = float(getattr(p, "satellite_divergence_rate", 0.0))
-        has_rep_pool = (
-            rep_rate > 0.0
-            and rep_pool_arr is not None
-            and getattr(rep_pool_arr, "ndim", 0) == 2
-            and rep_pool_arr.shape[0] > 0
-            and rep_pool_arr.shape[1] >= rl
+        rep_pool_gpu, rep_cdf_gpu = _prep_pool_gpu(
+            getattr(p, "repeat_pool", None), getattr(p, "repeat_pool_weights", None), rep_rate
         )
-        rep_pool_gpu = None
-        rep_cdf_gpu = None
-        if has_rep_pool:
-            rep_pool_gpu = torch.from_numpy(np.ascontiguousarray(rep_pool_arr, dtype=np.uint8)).to(device=device)
-            rep_w_arr = getattr(p, "repeat_pool_weights", None)
-            if rep_w_arr is not None and len(rep_w_arr) == rep_pool_arr.shape[0] and float(np.sum(rep_w_arr)) > 0.0:
-                cdf_np = np.cumsum(np.asarray(rep_w_arr, dtype=np.float64))
-                cdf_np = (cdf_np / cdf_np[-1]).astype(np.float32)
-                rep_cdf_gpu = torch.from_numpy(cdf_np).to(device=device)
+        low_mapq_rate = float(qc.get("low_mapq_rate", getattr(p, "low_mapq_rate", 0.0)))
+        low_mapq_pool_gpu, low_mapq_cdf_gpu = _prep_pool_gpu(
+            getattr(p, "low_mapq_pool", None), getattr(p, "low_mapq_weights", None), low_mapq_rate
+        )
         dinuc_cdf_gpu = torch.from_numpy(_HUMAN_COND_CDF_NP).to(device=device)
 
         stats: Dict[str, Any] = {
@@ -1645,63 +1782,74 @@ class FastCfDNAEngine:
                 r1 = torch.where(st.unsqueeze(1), left, right)
                 r2 = torch.where(st.unsqueeze(1), right, left) if paired else None
 
-                # Pericentromeric / KI/GL repeat pool injection (right before indels)
-                if has_rep_pool:
-                    rep_m = torch.rand(n, device=device, generator=gen) < rep_rate
-                    if rep_m.any():
-                        idx_r = torch.nonzero(rep_m, as_tuple=False).squeeze(1)
-                        k_r = idx_r.numel()
-                        n_rep, l_rep = rep_pool_gpu.shape
-                        if rep_cdf_gpu is not None:
-                            p_idx = torch.searchsorted(
-                                rep_cdf_gpu, torch.rand(k_r, device=device, generator=gen), right=True
-                            ).clamp(max=n_rep - 1)
-                        else:
-                            p_idx = torch.randint(0, n_rep, (k_r,), device=device, generator=gen)
-                        st_r = torch.rand(k_r, device=device, generator=gen) < 0.5
-                        if r2 is not None:
-                            fl_r = fl[idx_r].clamp(min=rl, max=l_rep)
-                            max_off = (l_rep - fl_r + 1).clamp(min=1)
-                            off_r = torch.floor(
-                                torch.rand(k_r, device=device, generator=gen) * max_off.float()
-                            ).to(torch.long)
-                            pos_l = off_r.unsqueeze(1) + r_idx.unsqueeze(0)
-                            pos_r = (off_r + fl_r - 1).unsqueeze(1) - r_idx.unsqueeze(0)
-                            left_r = rep_pool_gpu[p_idx.unsqueeze(1), pos_l]
-                            right_r = comp_lut[rep_pool_gpu[p_idx.unsqueeze(1), pos_r].long()]
-                            r1_rep = torch.where(st_r.unsqueeze(1), left_r, right_r)
-                            r2_rep = torch.where(st_r.unsqueeze(1), right_r, left_r)
-                        else:
-                            max_off = max(1, l_rep - rl + 1)
-                            off_r = torch.randint(0, max_off, (k_r,), device=device, generator=gen)
-                            pos_l = off_r.unsqueeze(1) + r_idx.unsqueeze(0)
-                            pos_r = (off_r + rl - 1).unsqueeze(1) - r_idx.unsqueeze(0)
-                            left_r = rep_pool_gpu[p_idx.unsqueeze(1), pos_l]
-                            right_r = comp_lut[rep_pool_gpu[p_idx.unsqueeze(1), pos_r].long()]
-                            r1_rep = torch.where(st_r.unsqueeze(1), left_r, right_r)
-                            r2_rep = None
+                # Pericentromeric / KI/GL repeat pool + GRCh38 MAPQ==0 pool injection (right before indels)
+                def _apply_pool_gpu(r1_t, r2_t, pool_gpu, cdf_gpu, rate: float, exclude_mask=None):
+                    if pool_gpu is None or rate <= 0.0:
+                        return r1_t, r2_t, None
+                    mask = torch.rand(n, device=device, generator=gen) < rate
+                    if exclude_mask is not None:
+                        mask = mask & (~exclude_mask)
+                    if not mask.any():
+                        return r1_t, r2_t, mask
+                    idx_r = torch.nonzero(mask, as_tuple=False).squeeze(1)
+                    k_r = idx_r.numel()
+                    n_rep, l_rep = pool_gpu.shape
+                    if cdf_gpu is not None:
+                        p_idx = torch.searchsorted(
+                            cdf_gpu, torch.rand(k_r, device=device, generator=gen), right=True
+                        ).clamp(max=n_rep - 1)
+                    else:
+                        p_idx = torch.randint(0, n_rep, (k_r,), device=device, generator=gen)
+                    st_r = torch.rand(k_r, device=device, generator=gen) < 0.5
+                    if r2_t is not None:
+                        fl_r = fl[idx_r].clamp(min=rl, max=l_rep)
+                        max_off = (l_rep - fl_r + 1).clamp(min=1)
+                        off_r = torch.floor(
+                            torch.rand(k_r, device=device, generator=gen) * max_off.float()
+                        ).to(torch.long)
+                        pos_l = off_r.unsqueeze(1) + r_idx.unsqueeze(0)
+                        pos_r = (off_r + fl_r - 1).unsqueeze(1) - r_idx.unsqueeze(0)
+                        left_r = pool_gpu[p_idx.unsqueeze(1), pos_l]
+                        right_r = comp_lut[pool_gpu[p_idx.unsqueeze(1), pos_r].long()]
+                        r1_rep = torch.where(st_r.unsqueeze(1), left_r, right_r)
+                        r2_rep = torch.where(st_r.unsqueeze(1), right_r, left_r)
+                    else:
+                        max_off = max(1, l_rep - rl + 1)
+                        off_r = torch.randint(0, max_off, (k_r,), device=device, generator=gen)
+                        pos_l = off_r.unsqueeze(1) + r_idx.unsqueeze(0)
+                        pos_r = (off_r + rl - 1).unsqueeze(1) - r_idx.unsqueeze(0)
+                        left_r = pool_gpu[p_idx.unsqueeze(1), pos_l]
+                        right_r = comp_lut[pool_gpu[p_idx.unsqueeze(1), pos_r].long()]
+                        r1_rep = torch.where(st_r.unsqueeze(1), left_r, right_r)
+                        r2_rep = None
 
-                        if sat_div_rate > 0.0:
-                            def _diverge_gpu(seq_r):
-                                dm = (torch.rand((k_r, rl), device=device, generator=gen) < sat_div_rate) & (seq_r < 4)
-                                if dm.any():
-                                    ud = torch.rand((k_r, rl), device=device, generator=gen)
-                                    sl = seq_r.long()
-                                    alt_d = torch.where(
-                                        ud < 0.67,
-                                        ti_lut[sl],
-                                        torch.where(ud < 0.835, tv1_lut[sl], tv2_lut[sl]),
-                                    )
-                                    seq_r = torch.where(dm, alt_d, seq_r)
-                                return seq_r
+                    if sat_div_rate > 0.0:
+                        def _diverge_gpu(seq_r):
+                            dm = (torch.rand((k_r, rl), device=device, generator=gen) < sat_div_rate) & (seq_r < 4)
+                            if dm.any():
+                                ud = torch.rand((k_r, rl), device=device, generator=gen)
+                                sl = seq_r.long()
+                                alt_d = torch.where(
+                                    ud < 0.67,
+                                    ti_lut[sl],
+                                    torch.where(ud < 0.835, tv1_lut[sl], tv2_lut[sl]),
+                                )
+                                seq_r = torch.where(dm, alt_d, seq_r)
+                            return seq_r
 
-                            r1_rep = _diverge_gpu(r1_rep)
-                            if r2_rep is not None:
-                                r2_rep = _diverge_gpu(r2_rep)
+                        r1_rep = _diverge_gpu(r1_rep)
+                        if r2_rep is not None:
+                            r2_rep = _diverge_gpu(r2_rep)
 
-                        r1[idx_r] = r1_rep
-                        if r2 is not None and r2_rep is not None:
-                            r2[idx_r] = r2_rep
+                    r1_t[idx_r] = r1_rep
+                    if r2_t is not None and r2_rep is not None:
+                        r2_t[idx_r] = r2_rep
+                    return r1_t, r2_t, mask
+
+                r1, r2, rep_m = _apply_pool_gpu(r1, r2, rep_pool_gpu, rep_cdf_gpu, rep_rate)
+                r1, r2, _ = _apply_pool_gpu(
+                    r1, r2, low_mapq_pool_gpu, low_mapq_cdf_gpu, low_mapq_rate, exclude_mask=rep_m
+                )
 
                 # Vectorized GPU 1-2bp indels (interior [6, rl-4) to preserve 5' end4 cleavage motif)
                 def apply_indels_gpu(seq):
@@ -1765,8 +1913,8 @@ class FastCfDNAEngine:
 
                 pg1_mask = None
                 pg2_mask = None
-                if p.polyg_rate > 0.0:
-                    pg_m = torch.rand(n, device=device, generator=gen) < p.polyg_rate
+                if polyg_rate > 0.0:
+                    pg_m = torch.rand(n, device=device, generator=gen) < polyg_rate
                     if pg_m.any():
                         if polyg_mode == "full":
                             r1[pg_m, :] = 2
@@ -1949,11 +2097,15 @@ class FastCfDNAEngine:
             "repeat_pool": getattr(p, "repeat_pool", None),
             "repeat_pool_weights": getattr(p, "repeat_pool_weights", None),
             "repeat_pool_rate": float(qc.get("repeat_pool_rate", getattr(p, "repeat_pool_rate", 0.0))),
+            "low_mapq_pool": getattr(p, "low_mapq_pool", None),
+            "low_mapq_weights": getattr(p, "low_mapq_weights", None),
+            "low_mapq_rate": float(qc.get("low_mapq_rate", getattr(p, "low_mapq_rate", 0.0))),
+            "pileup_rate": float(qc.get("pileup_rate", getattr(p, "pileup_rate", 0.0))),
             "satellite_divergence_rate": float(getattr(p, "satellite_divergence_rate", 0.0)),
             "compress": bool(compress),
             "adapter1": p.adapter1[: p.read_length],
             "adapter2": p.adapter2[: p.read_length],
-            "polyg_rate": p.polyg_rate,
+            "polyg_rate": float(qc.get("polyg_rate", getattr(p, "polyg_rate", 0.0))),
             "polyg_mode": str(getattr(p, "polyg_mode", "tail")),
             "transition_prob": p.transition_prob,
             "ggc_error_boost": p.ggc_error_boost,
@@ -2010,6 +2162,7 @@ class FastCfDNAEngine:
                 gp, fl, st, sb = self._plan_contributor_np(
                     cnt, d, theta_sample, p.e2_cap, c, dup_rate,
                     np.random.default_rng(seed + idx * 7919), hooks.focus_regions,
+                    pileup_rate=cfg_dict["pileup_rate"],
                 )
                 gp_list.append(gp)
                 fl_list.append(fl)

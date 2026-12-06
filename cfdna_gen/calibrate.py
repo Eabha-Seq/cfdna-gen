@@ -20,13 +20,16 @@ import gzip
 import json
 import math
 import re
+import subprocess
+import tempfile
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-from .genome import _ASCII_TO_CODE, PackedGenome, normalize_contig_name
+from .genome import _ASCII_TO_CODE, CODE_TO_ASCII, PackedGenome, normalize_contig_name
 from .profile import FEATURE_DIM, FragmentomicsProfile, _gaussian_smooth_unit_var
 
 try:
@@ -559,6 +562,7 @@ class ProfileCalibrator:
         n_axes: int = 3,
         damp: float = 2e-3,
         max_theta_norm: float = 2.0,
+        shrinkage: float = 0.0,
     ) -> FragmentomicsProfile:
         """
         Fit Fisher-Rao cohort latent axes `(sig_std, basis_theta, basis_dup)` from a
@@ -602,6 +606,11 @@ class ProfileCalibrator:
         k = min(int(n_axes), S - 1)
         U, sv, Vt = np.linalg.svd(dTh, full_matrices=False)
         sig = sv[:k] / math.sqrt(max(1, S - 1))
+        if float(shrinkage) > 0.0 and k > 0:
+            sh = float(np.clip(shrinkage, 0.0, 1.0))
+            eigs = sig ** 2
+            eigs_shrunk = (1.0 - sh) * eigs + sh * float(np.mean(eigs))
+            sig = np.sqrt(np.maximum(eigs_shrunk, 0.0))
         basis = Vt[:k].astype(np.float32)
         # Mild norm guard so extreme latent draws never destabilize rejection sampling
         for i in range(k):
@@ -732,12 +741,23 @@ def fit_clinical_bin_coverage(
     prev_bin_weights: Optional[Dict[str, np.ndarray]] = None,
     cov_scale_override: Optional[float] = None,
     include_sex_weights: bool = True,
+    max_pcs: int = 5,
+    post_pca_shrink: float = 1.0,
+    resid_mode: str = "loo",
 ) -> Tuple[FragmentomicsProfile, Dict[str, Any]]:
     """
     Calibrate WisecondorX-aligned unblurred `t_data` PCA + orthogonalized heteroscedastic
     residual coverage model on `profile` (`bin_cov_mode="tdata"`).
     Supports all cohort sizes `S_cal >= 0` using pure NumPy/SVD.
     """
+    if resid_mode not in ("loo", "post_pca"):
+        raise ValueError(f"Unsupported resid_mode: {resid_mode!r} (expected 'loo' or 'post_pca')")
+    if resid_mode == "post_pca" or int(max_pcs) > 5:
+        eff_max_pcs = max(5, min(int(max_pcs), 10))
+    else:
+        eff_max_pcs = max(1, min(int(max_pcs), 5))
+    eff_post_shrink = float(np.clip(post_pca_shrink, 0.0, 1.0))
+
     syn_arr = np.asarray(synth_base_bins, dtype=np.float64)
     syn_sum = syn_arr.sum(axis=0) if syn_arr.ndim == 2 else syn_arr.copy()
 
@@ -870,8 +890,18 @@ def fit_clinical_bin_coverage(
         profile.bin_cov_std = np.zeros(0, dtype=np.float64)
         profile.bin_resid_amp_1mb = {}
         profile.bin_resid_amp_200k = {}
+        profile.bin_resid_fine_block_centered = resid_mode == "post_pca"
         profile.chrom_resid_cov = np.zeros((22, 22), dtype=np.float64)
-        return profile, {"s_cal": S_cal, "n_auto_bins": 0, "n_pcs": 0}
+        return profile, {
+            "s_cal": S_cal,
+            "n_auto_bins": 0,
+            "n_pcs": 0,
+            "resid_mode": resid_mode,
+            "max_pcs": int(eff_max_pcs),
+            "post_pca_shrink": eff_post_shrink,
+            "bin_resid_fine_block_centered": bool(profile.bin_resid_fine_block_centered),
+            "est_1mb_null_sd": 0.0,
+        }
 
     pos_mp = mean_p[mean_p > 0.0]
     med_mp = float(np.median(pos_mp)) if len(pos_mp) > 0 else 0.0
@@ -895,6 +925,25 @@ def fit_clinical_bin_coverage(
         _zscore_good(biophys["non_n"]),
     ]
     bio_prior_log_stds = [0.055, 0.028, 0.022, 0.014, 0.014]
+    if eff_max_pcs > 5:
+        gc_sm_diff = np.zeros(n_auto, dtype=np.float64)
+        gc_grad_abs = np.zeros(n_auto, dtype=np.float64)
+        chr_pos_rel = np.zeros(n_auto, dtype=np.float64)
+        for _, (b0, b1) in auto_offsets.items():
+            nb_c = b1 - b0
+            if nb_c <= 0:
+                continue
+            gc_c = biophys["gc"][b0:b1]
+            sm_c, _ = _gaussian_smooth_sum1(gc_c, 10.0)
+            gc_sm_diff[b0:b1] = sm_c - gc_c
+            gc_grad_abs[b0:b1] = np.abs(np.gradient(gc_c)) if nb_c >= 2 else 0.0
+            u_c = np.linspace(0.0, 1.0, nb_c, dtype=np.float64)
+            chr_pos_rel[b0:b1] = 1.0 - np.abs(2.0 * u_c - 1.0)
+        raw_bio_feats.extend(
+            [_zscore_good(gc_sm_diff), _zscore_good(gc_grad_abs), _zscore_good(chr_pos_rel)]
+        )
+        bio_prior_log_stds.extend([0.010, 0.008, 0.008])
+
     bio_vecs: List[np.ndarray] = []
     bio_stds: List[float] = []
     for f, p_log_std in zip(raw_bio_feats, bio_prior_log_stds):
@@ -904,7 +953,7 @@ def fit_clinical_bin_coverage(
             bio_vecs.append(v)
             bio_stds.append(p_log_std * vn)
 
-    # 3. Empirical PCs (Poisson-noise debiased) + biophysical backfill up to 5 PCs
+    # 3. Empirical PCs (Poisson-noise debiased) + biophysical backfill up to eff_max_pcs
     df_scale = (
         float(cov_scale_override)
         if cov_scale_override is not None
@@ -913,29 +962,36 @@ def fit_clinical_bin_coverage(
     k_emp = 0
     basis_rows: List[np.ndarray] = []
     std_vals: List[float] = []
+    dP = np.zeros((0, n_auto), dtype=np.float64)
+    Vt = np.zeros((0, n_auto), dtype=np.float64)
 
     if S_cal >= 2:
         dP = t_data - mean_p[None, :]
         dP[:, ~good] = 0.0
         _, sv, Vt = np.linalg.svd(dP, full_matrices=False)
-        k_emp = min(5, S_cal - 1, Vt.shape[0])
+        k_emp_cand = min(eff_max_pcs, S_cal - 1, Vt.shape[0])
         mean_D = max(float(real_mat[:, auto_idx].sum(axis=1).mean()), 1.0)
         pois_trace = float(np.sum(mean_p[good] / mean_D))
         noise_eig = pois_trace / float(max(1, S_cal - 1))
         eigs = (sv ** 2) / float(max(1, S_cal - 1))
-        for ki in range(k_emp):
+        shrink_sqrt = math.sqrt(eff_post_shrink)
+        for ki in range(k_emp_cand):
             bio_eig = max(0.0, float(eigs[ki]) - noise_eig)
             if bio_eig > 0.0:
+                sd_k = math.sqrt(bio_eig)
+                if ki >= 5:
+                    sd_k *= shrink_sqrt
                 basis_rows.append(Vt[ki])
-                std_vals.append(math.sqrt(bio_eig))
+                std_vals.append(sd_k)
         k_emp = len(basis_rows)
 
-    # Backfill up to 5 PCs with orthogonalized biophysical vectors [GC, GC^2, CpG_OE, GC^3, non_n]
-    n_need_bio = max(0, 5 - len(basis_rows))
+    # Backfill up to min(eff_max_pcs, 8) (or eff_max_pcs <= 5) with orthogonalized biophysical vectors
+    bio_cap = min(eff_max_pcs, 8) if eff_max_pcs > 5 else eff_max_pcs
+    n_need_bio = max(0, bio_cap - len(basis_rows))
     if n_need_bio > 0 and bio_vecs:
         existing = np.stack(basis_rows, axis=0) if basis_rows else np.zeros((0, n_auto), dtype=np.float64)
         for v_raw, b_std in zip(bio_vecs, bio_stds):
-            if len(basis_rows) >= 5:
+            if len(basis_rows) >= bio_cap:
                 break
             v_orth = v_raw.copy()
             if len(existing) > 0:
@@ -943,8 +999,11 @@ def fit_clinical_bin_coverage(
             vn = float(np.linalg.norm(v_orth))
             if vn > 1e-12:
                 v_unit = v_orth / vn
+                sd_b = b_std * (vn / max(float(np.linalg.norm(v_raw)), 1e-12))
+                if len(basis_rows) >= 5:
+                    sd_b *= math.sqrt(eff_post_shrink)
                 basis_rows.append(v_unit)
-                std_vals.append(b_std * (vn / max(float(np.linalg.norm(v_raw)), 1e-12)))
+                std_vals.append(sd_b)
                 existing = np.stack(basis_rows, axis=0)
 
     bin_cov_std = np.asarray(std_vals, dtype=np.float64)
@@ -979,7 +1038,141 @@ def fit_clinical_bin_coverage(
         prior_cov[ci, ci] = biophys_chr_sd[ci] ** 2
     chrom_resid_cov = prior_cov.copy()
 
-    if S_cal >= 4:
+    fine_block_centered = resid_mode == "post_pca"
+    if S_cal >= 4 and resid_mode == "post_pca":
+        k_pca = min(5, max(1, S_cal - 2)) if S_cal >= 10 else min(4, max(1, S_cal - 3))
+        k_pca = min(k_pca, Vt.shape[0])
+        Vk = Vt[:k_pca]
+        recon = (dP @ Vk.T) @ Vk if len(Vk) > 0 else 0.0
+        xh = np.maximum(mean_p[None, :] + recon, 1e-12)
+        r_log = np.zeros((S_cal, n_auto), dtype=np.float64)
+        r_log[:, good] = np.clip(np.log(np.maximum(t_data[:, good], 1e-12) / xh[:, good]), -1.5, 1.5)
+        df_res = float(S_cal - 1) / float(max(1, S_cal - 1 - k_pca))
+
+        chr_means = np.zeros((S_cal, 22), dtype=np.float64)
+        chr_pois_vars = np.zeros(22, dtype=np.float64)
+        r_within = np.zeros_like(r_log)
+        mean_D = max(float(real_mat[:, auto_idx].sum(axis=1).mean()), 1.0)
+        pois_var_bin = 1.0 / np.maximum(mean_p * mean_D, 1.0)
+
+        n_post_pcs = max(0, len(basis_rows) - 5)
+        L_chr = np.zeros((n_post_pcs, 22), dtype=np.float64)
+
+        for cname, (b0, b1) in auto_offsets.items():
+            ci = int(cname) - 1
+            g_c = good[b0:b1]
+            if not g_c.any():
+                continue
+            mp_c = np.where(g_c, mean_p[b0:b1], 0.0)
+            mp_c_sum = float(mp_c.sum())
+            if mp_c_sum > 0.0:
+                cm = (r_log[:, b0:b1] @ mp_c) / mp_c_sum
+                chr_pois_vars[ci] = float(
+                    np.sum((mp_c[g_c] / mp_c_sum) ** 2 * pois_var_bin[b0:b1][g_c])
+                )
+                for j_p in range(n_post_pcs):
+                    L_chr[j_p, ci] = float(
+                        std_vals[5 + j_p] * np.sum(basis_rows[5 + j_p][b0:b1][g_c]) / mp_c_sum
+                    )
+            else:
+                cm = r_log[:, b0:b1][:, g_c].mean(axis=1)
+                nb_g = max(1, int(g_c.sum()))
+                chr_pois_vars[ci] = float(np.sum(pois_var_bin[b0:b1][g_c])) / float(nb_g * nb_g)
+            chr_means[:, ci] = cm
+            r_within[:, b0:b1] = np.where(g_c, r_log[:, b0:b1] - cm[:, None], 0.0)
+
+        cov22_pc6 = L_chr.T @ L_chr if n_post_pcs > 0 else np.zeros((22, 22), dtype=np.float64)
+
+        # 1 Mb scale variance (exact non-overlapping 10-bin 1 Mb aggregation)
+        r_1mb_piecewise = np.zeros_like(r_within)
+        var_pc6_fine = np.zeros(n_auto, dtype=np.float64)
+        blk_ex_vars: List[float] = []
+        blk_gcs: List[float] = []
+
+        for cname, (b0, b1) in auto_offsets.items():
+            ci = int(cname) - 1
+            nb_c = b1 - b0
+            for j0 in range(0, nb_c, 10):
+                j1 = min(nb_c, j0 + 10)
+                g_blk = good[b0 + j0 : b0 + j1]
+                if not g_blk.any():
+                    continue
+                mp_blk = np.where(g_blk, mean_p[b0 + j0 : b0 + j1], 0.0)
+                mp_blk_sum = float(mp_blk.sum())
+                if mp_blk_sum <= 0.0:
+                    continue
+                r_blk = (r_within[:, b0 + j0 : b0 + j1] @ mp_blk) / mp_blk_sum
+                r_1mb_piecewise[:, b0 + j0 : b0 + j1] = np.where(g_blk, r_blk[:, None], 0.0)
+                var_blk = float(np.var(r_blk, ddof=1)) * df_res
+                pois_blk = 1.0 / max(mp_blk_sum * mean_D, 1.0)
+                var_pc6_blk = 0.0
+                for j_p in range(n_post_pcs):
+                    b_slice = basis_rows[5 + j_p][b0 + j0 : b0 + j1]
+                    load_blk = float(std_vals[5 + j_p] * np.sum(b_slice[g_blk]) / mp_blk_sum)
+                    var_pc6_blk += (load_blk - L_chr[j_p, ci]) ** 2
+                    mp_slice = np.maximum(mean_p[b0 + j0 : b0 + j1], 1e-12)
+                    diff_b = np.where(g_blk, std_vals[5 + j_p] * b_slice / mp_slice - load_blk, 0.0)
+                    var_pc6_fine[b0 + j0 : b0 + j1] += diff_b ** 2
+                blk_ex_vars.append(max(0.0, var_blk - pois_blk - var_pc6_blk))
+                blk_gcs.append(float((mp_blk * biophys["gc"][b0 + j0 : b0 + j1]).sum() / mp_blk_sum))
+
+        if blk_ex_vars:
+            ex_arr = np.asarray(blk_ex_vars, dtype=np.float64)
+            gc_arr = np.asarray(blk_gcs, dtype=np.float64)
+            abs_gc_blk = np.abs(gc_arr - 0.41)
+            lo_blk = abs_gc_blk < 0.04
+            hi_blk = abs_gc_blk >= 0.08
+            if lo_blk.any():
+                sd_1mb_lo = max(0.0015, math.sqrt(max(0.0, float(np.median(ex_arr[lo_blk])))))
+                if hi_blk.any():
+                    sd_1mb_hi = math.sqrt(max(1e-8, float(np.median(ex_arr[hi_blk]))))
+                    d_gc = max(0.05, float(np.median(abs_gc_blk[hi_blk]) - np.median(abs_gc_blk[lo_blk])))
+                    alpha_gc = float(np.clip((sd_1mb_hi / max(sd_1mb_lo, 1e-6) - 1.0) / d_gc, 1.0, 10.0))
+                else:
+                    alpha_gc = 5.0
+            else:
+                sd_1mb_lo = max(0.0015, math.sqrt(max(0.0, float(np.median(ex_arr)))))
+                alpha_gc = 5.0
+        else:
+            sd_1mb_lo = 0.0015
+            alpha_gc = 5.0
+
+        # 100 kb fine-scale variance (orthogonal to 1 Mb blocks)
+        r_fine = np.where(good[None, :], r_within - r_1mb_piecewise, 0.0)
+        var_fine_bin = r_fine[:, good].var(axis=0, ddof=1) * df_res
+        ex_fine = np.maximum(var_fine_bin - 0.9 * pois_var_bin[good] - var_pc6_fine[good], 0.0)
+        abs_gc_g = np.abs(biophys["gc"][good] - 0.41)
+        lo_m = abs_gc_g < 0.04
+        if lo_m.any():
+            sd_200k_lo = max(0.0020, math.sqrt(max(0.0, float(np.median(ex_fine[lo_m])))))
+        elif len(ex_fine) > 0:
+            sd_200k_lo = max(0.0020, math.sqrt(max(0.0, float(np.median(ex_fine)))))
+        else:
+            sd_200k_lo = 0.0020
+
+        # Empirical-Bayes shrunk 22x22 chromosome covariance with df_res correction
+        chr_mc = chr_means - chr_means.mean(axis=0, keepdims=True)
+        cov22_raw = ((chr_mc.T @ chr_mc) / float(max(1, S_cal - 1))) * df_res
+        auto_ci = np.array([int(c) - 1 for c in auto_names], dtype=np.int64)
+        chr_res_sd = np.sqrt(np.maximum(np.diag(cov22_raw), 0.0))
+        if len(auto_ci) >= 3 and np.std(chr_gc_dev2[auto_ci]) > 1e-12:
+            X_ols = np.column_stack([np.ones(len(auto_ci)), chr_gc_dev2[auto_ci]])
+            beta_ols, _, _, _ = np.linalg.lstsq(X_ols, chr_res_sd[auto_ci], rcond=None)
+            bio_fit_sd = np.clip(beta_ols[0] + beta_ols[1] * chr_gc_dev2, 0.0020, 0.050)
+        else:
+            bio_fit_sd = biophys_chr_sd
+        cov22_eb = 0.5 * cov22_raw + 0.5 * np.diag(bio_fit_sd ** 2)
+        cov22_adj = cov22_eb - np.diag(chr_pois_vars) - cov22_pc6
+        eig_w, eig_q = np.linalg.eigh(0.5 * (cov22_adj + cov22_adj.T))
+        cov22_psd = (eig_q * np.maximum(eig_w, 0.0)) @ eig_q.T
+        w_emp = 1.0 if S_cal >= 6 else float(S_cal - 3) / 3.0
+        C_scaled = cov22_psd if cov_scale_override is None else cov22_psd * (float(cov_scale_override) ** 2)
+        chrom_resid_cov = w_emp * C_scaled + (1.0 - w_emp) * prior_cov
+        for ci in range(22):
+            if str(ci + 1) not in auto_offsets:
+                chrom_resid_cov[ci, :] = 0.0
+                chrom_resid_cov[:, ci] = 0.0
+    elif S_cal >= 4:
         # Strictly internal LOO residuals using pure NumPy SVD (matching WisecondorX PCA(k_loo))
         k_loo = min(5, max(1, S_cal - 2), n_auto)
         oof_log = np.zeros((S_cal, n_auto), dtype=np.float64)
@@ -1078,6 +1271,7 @@ def fit_clinical_bin_coverage(
     profile.bin_cov_std = bin_cov_std
     profile.bin_resid_amp_1mb = amp1m_dict
     profile.bin_resid_amp_200k = amp200k_dict
+    profile.bin_resid_fine_block_centered = fine_block_centered
     profile.chrom_resid_cov = 0.5 * (chrom_resid_cov + chrom_resid_cov.T)
 
     diag: Dict[str, Any] = {
@@ -1097,6 +1291,568 @@ def fit_clinical_bin_coverage(
         "chr19_resid_sd": round(math.sqrt(max(0.0, float(profile.chrom_resid_cov[18, 18]))), 5),
         "chr21_resid_sd": round(math.sqrt(max(0.0, float(profile.chrom_resid_cov[20, 20]))), 5),
         "chrom_resid_std_mean": float(np.sqrt(np.maximum(np.diag(profile.chrom_resid_cov), 0.0)).mean()),
+        "resid_mode": resid_mode,
+        "max_pcs": int(eff_max_pcs),
+        "post_pca_shrink": eff_post_shrink,
+        "bin_resid_fine_block_centered": bool(fine_block_centered),
+        "est_1mb_null_sd": round(float(sd_1mb_lo), 5),
+    }
+    return profile, diag
+
+
+def select_post_pca_rank_cv(
+    cal_bins_100kb: np.ndarray,
+    genome: PackedGenome,
+    r_candidates: Sequence[int] = (5, 6, 7, 8, 9, 10),
+    shrink_candidates: Sequence[float] = (0.5, 0.75, 1.0),
+    n_folds: int = 5,
+    seed: int = 42,
+) -> Dict[str, Any]:
+    """
+    Select optimal post-PCA rank `r <= 10` and `PC6..PC_r` shrinkage strictly inside `CAL`
+    via K-fold (or LOO when `S_cal <= 10`) cross-validation on 1 Mb autosome bin pairing.
+    """
+    r_list = [int(r) for r in r_candidates]
+    s_list = [float(s) for s in shrink_candidates]
+    if not r_list:
+        raise ValueError("r_candidates must be non-empty")
+    if max(r_list) > 10 or min(r_list) < 1:
+        raise ValueError(f"r_candidates must satisfy 1 <= r <= 10, got {r_list}")
+    if not s_list:
+        raise ValueError("shrink_candidates must be non-empty")
+
+    cal_arr = np.asarray(cal_bins_100kb, dtype=np.float64)
+    if cal_arr.ndim != 2:
+        raise ValueError(f"Expected 2D cal_bins_100kb, got shape {cal_arr.shape}")
+    S_cal = int(cal_arr.shape[0])
+    if S_cal < 3:
+        raise ValueError(f"Need at least 3 calibration samples for CV, got {S_cal}")
+
+    bin_size = 100_000
+    all_slices: Dict[str, Tuple[int, int]] = {}
+    off_all = 0
+    auto_names = [str(i) for i in range(1, 23) if genome.has_contig(str(i))]
+    if "21" not in auto_names:
+        raise ValueError("Chromosome '21' is required in genome for select_post_pca_rank_cv")
+    for cname, clen in zip(genome.names, genome.lengths):
+        nb = (int(clen) + bin_size - 1) // bin_size
+        all_slices[str(cname)] = (off_all, off_all + nb)
+        off_all += nb
+
+    auto_slices_100k: Dict[str, Tuple[int, int]] = {}
+    off_auto = 0
+    for cname in auto_names:
+        nb = (int(genome.contig_length(cname)) + bin_size - 1) // bin_size
+        auto_slices_100k[cname] = (off_auto, off_auto + nb)
+        off_auto += nb
+
+    if cal_arr.shape[1] == off_all:
+        src_slices = all_slices
+    elif cal_arr.shape[1] == off_auto:
+        src_slices = auto_slices_100k
+    else:
+        raise ValueError(
+            f"cal_bins_100kb width {cal_arr.shape[1]} matches neither full genome ({off_all}) nor autosomes ({off_auto})"
+        )
+
+    parts_1mb: List[np.ndarray] = []
+    owners_1mb: List[str] = []
+    for cname in auto_names:
+        a, b = src_slices[cname]
+        sub = cal_arr[:, a:b]
+        nb = b - a
+        for j0 in range(0, nb, 10):
+            j1 = min(nb, j0 + 10)
+            parts_1mb.append(sub[:, j0:j1].sum(axis=1, keepdims=True))
+            owners_1mb.append(cname)
+
+    mat_1mb = np.hstack(parts_1mb)
+    t_all = mat_1mb / np.maximum(mat_1mb.sum(axis=1, keepdims=True), 1.0)
+    mp_all = t_all.mean(axis=0)
+    pos_mp = mp_all[mp_all > 0.0]
+    med_mp = float(np.median(pos_mp)) if len(pos_mp) > 0 else 0.0
+    good = mp_all > (0.05 * med_mp) if med_mp > 0.0 else (mp_all > 0.0)
+    if not good.any():
+        raise ValueError("No valid 1 Mb autosome bins with positive counts")
+
+    mat_g = mat_1mb[:, good]
+    t_g = t_all[:, good]
+    owners_g = np.array([owners_1mb[i] for i in range(len(owners_1mb)) if good[i]])
+    present_chrs = [c for c in auto_names if np.any(owners_g == c)]
+    if "21" not in present_chrs or len(present_chrs) < 2:
+        raise ValueError("Need chr21 and at least one other autosome with valid 1 Mb bins")
+
+    idx_by_chr = {c: np.nonzero(owners_g == c)[0] for c in present_chrs}
+    other_by_chr = {c: np.nonzero(owners_g != c)[0] for c in present_chrs}
+    M = int(t_g.shape[1])
+
+    eff_folds = S_cal if S_cal <= 10 else min(int(n_folds), S_cal)
+    rng = np.random.default_rng(seed)
+    folds = np.array_split(rng.permutation(S_cal), eff_folds)
+
+    # Precompute fold SVDs and held-out post-PCA5 residuals once
+    fold_cache: List[Dict[str, Any]] = []
+    for va_idx in folds:
+        if len(va_idx) == 0:
+            continue
+        tr_mask = np.ones(S_cal, dtype=bool)
+        tr_mask[va_idx] = False
+        tr_idx = np.nonzero(tr_mask)[0]
+        S_tr = len(tr_idx)
+        t_tr = t_g[tr_idx]
+        t_va = t_g[va_idx]
+        mu_tr = np.maximum(t_tr.mean(axis=0), 1e-12)
+        dP_tr = t_tr - mu_tr[None, :]
+        _, sv_tr, Vt_tr = np.linalg.svd(dP_tr, full_matrices=False)
+        mean_D_tr = max(float(mat_g[tr_idx].sum(axis=1).mean()), 1.0)
+        noise_eig = float(np.sum(mu_tr / mean_D_tr)) / float(max(1, S_tr - 1))
+        eigs_tr = (sv_tr ** 2) / float(max(1, S_tr - 1))
+        bio_vars = np.maximum(0.0, eigs_tr - noise_eig)
+
+        k5 = min(5, Vt_tr.shape[0])
+        V5 = Vt_tr[:k5]
+        r_tr = (dP_tr - (dP_tr @ V5.T) @ V5) / mu_tr[None, :]
+        dP_va = t_va - mu_tr[None, :]
+        r_va = (dP_va - (dP_va @ V5.T) @ V5) / mu_tr[None, :]
+        fold_cache.append(
+            {
+                "va_idx": va_idx,
+                "mu_tr": mu_tr,
+                "Vt_tr": Vt_tr,
+                "bio_vars": bio_vars,
+                "r_tr": r_tr,
+                "r_va": r_va,
+            }
+        )
+
+    cv_grid: List[Dict[str, Any]] = []
+    best_entry: Optional[Dict[str, Any]] = None
+
+    for r in sorted(set(r_list)):
+        for sh in sorted(set(s_list)):
+            sh_c = float(np.clip(sh, 0.0, 1.0))
+            oof_err = np.zeros((S_cal, M), dtype=np.float64)
+            for fc in fold_cache:
+                va_idx = fc["va_idx"]
+                mu_tr = fc["mu_tr"]
+                Vt_tr = fc["Vt_tr"]
+                bio_vars = fc["bio_vars"]
+                r_tr = fc["r_tr"]
+                r_va = fc["r_va"]
+
+                k_r = min(r, Vt_tr.shape[0])
+                if k_r <= 5 or sh_c <= 0.0:
+                    oof_err[va_idx] = r_va
+                    continue
+
+                V_post = Vt_tr[5:k_r]
+                var_post = bio_vars[5:k_r] * sh_c
+                L = (np.sqrt(var_post)[:, None] * V_post) / mu_tr[None, :]
+                C_post = L.T @ L
+
+                pred_va = np.zeros_like(r_va)
+                for c in present_chrs:
+                    ic = idx_by_chr[c]
+                    io = other_by_chr[c]
+                    k_top = min(100, max(3, len(io) // 10))
+                    k_top = min(k_top, len(io))
+                    sub_C = C_post[np.ix_(ic, io)]
+                    if k_top < len(io):
+                        top_loc = np.argpartition(-sub_C, k_top - 1, axis=1)[:, :k_top]
+                    else:
+                        top_loc = np.broadcast_to(np.arange(len(io))[None, :], (len(ic), len(io)))
+                    top_glob = io[top_loc]
+                    top_cov = np.take_along_axis(sub_C, top_loc, axis=1)
+                    w_pos = np.maximum(top_cov, 0.0)
+                    w_sum = w_pos.sum(axis=1, keepdims=True)
+                    w_norm = np.where(w_sum > 0.0, w_pos / np.maximum(w_sum, 1e-12), 0.0)
+                    m_tr = np.einsum("snk,nk->sn", r_tr[:, top_glob], w_norm)
+                    m_va = np.einsum("snk,nk->sn", r_va[:, top_glob], w_norm)
+                    cov_pair = (top_cov * w_norm).sum(axis=1)
+                    var_partner = np.maximum(np.var(m_tr, axis=0, ddof=1), 1e-12)
+                    alpha = np.where(w_sum[:, 0] > 0.0, np.clip(cov_pair / var_partner, 0.0, 1.0), 0.0)
+                    pred_va[:, ic] = m_va * alpha[None, :]
+
+                oof_err[va_idx] = r_va - pred_va
+
+            chr21_means = oof_err[:, idx_by_chr["21"]].mean(axis=1)
+            chr21_sd = float(np.std(chr21_means, ddof=1))
+            per_chr_mse = [float(np.mean(oof_err[:, idx_by_chr[c]] ** 2)) for c in present_chrs]
+            wg_mse = float(np.median(per_chr_mse))
+            entry = {
+                "r": int(r),
+                "shrink": float(sh_c),
+                "wg_pairing_mse": wg_mse,
+                "chr21_ratio_mean_sd": chr21_sd,
+            }
+            cv_grid.append(entry)
+            if best_entry is None or (
+                entry["wg_pairing_mse"],
+                entry["chr21_ratio_mean_sd"],
+                entry["r"],
+            ) < (
+                best_entry["wg_pairing_mse"],
+                best_entry["chr21_ratio_mean_sd"],
+                best_entry["r"],
+            ):
+                best_entry = entry
+
+    assert best_entry is not None
+    return {
+        "best_r": int(best_entry["r"]),
+        "best_shrink": float(best_entry["shrink"]),
+        "cv_grid": cv_grid,
+        "n_folds": int(len(fold_cache)),
+        "s_cal": int(S_cal),
+    }
+
+
+def _balance_rows_across_chroms(
+    by_chrom: Dict[str, List[np.ndarray]],
+    n_target: int,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Balance sampled sequence rows proportionally across represented chromosomes."""
+    contigs = sorted(by_chrom.keys())
+    if not contigs or n_target <= 0:
+        return np.zeros((0, 0), dtype=np.uint8)
+    counts = np.array([max(1, len(by_chrom[c])) for c in contigs], dtype=np.float64)
+    raw_alloc = counts / float(counts.sum()) * float(n_target)
+    alloc = np.floor(raw_alloc).astype(np.int64)
+    if n_target >= len(contigs):
+        alloc = np.maximum(alloc, 1)
+    diff = int(n_target - alloc.sum())
+    if diff > 0:
+        order = np.argsort(-(raw_alloc - alloc))
+        for i in range(diff):
+            alloc[order[i % len(contigs)]] += 1
+    elif diff < 0:
+        min_keep = 1 if n_target >= len(contigs) else 0
+        for _ in range(-diff):
+            elig = np.nonzero(alloc > min_keep)[0]
+            if len(elig) == 0:
+                elig = np.nonzero(alloc > 0)[0]
+            alloc[elig[int(np.argmax(alloc[elig]))]] -= 1
+    parts: List[np.ndarray] = []
+    for c, n_c in zip(contigs, alloc):
+        if n_c <= 0:
+            continue
+        rows = by_chrom[c]
+        idx = rng.choice(len(rows), size=int(n_c), replace=(len(rows) < int(n_c)))
+        parts.append(np.stack([rows[int(i)] for i in idx], axis=0).astype(np.uint8))
+    if not parts:
+        return np.zeros((0, 0), dtype=np.uint8)
+    out = np.vstack(parts)
+    if len(out) > 1:
+        out = out[rng.permutation(len(out))]
+    return out
+
+
+def build_grch38_low_mapq_pool(
+    fasta_path: Union[str, Path],
+    bwa_bin: Union[str, Path] = "bwa-mem2",
+    read_length: int = 75,
+    n_pool: int = 2048,
+    frag_len: int = 350,
+    seed: int = 42,
+    threads: int = 16,
+    bwa_index_prefix: Optional[Union[str, Path]] = None,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Build a public GRCh38-only pool of `frag_len`-bp windows whose `read_length`-bp reads
+    align with `MAPQ == 0` on canonical chromosomes `1..22, X, Y` (never `KI/GL`, never unmapped).
+    Returns `(low_mapq_pool [uint8, N x frag_len], low_mapq_weights [float64, N])`.
+    """
+    p = Path(fasta_path)
+    idx_prefix = Path(bwa_index_prefix) if bwa_index_prefix is not None else p
+    opener = gzip.open if p.suffix == ".gz" else open
+    rng = np.random.default_rng(seed)
+    canonical_set = {str(i) for i in range(1, 23)} | {"X", "Y"}
+    rl = max(15, int(read_length))
+    fl = max(rl, int(frag_len))
+    n_cand_per_contig = max(512, (int(n_pool) * 12) // len(canonical_set))
+
+    cand_windows: List[np.ndarray] = []
+    cur_name: Optional[str] = None
+    cur_buf: List[bytes] = []
+
+    def _flush_contig() -> None:
+        if cur_name is None:
+            return
+        norm = normalize_contig_name(cur_name)
+        if norm not in canonical_set:
+            return
+        raw = b"".join(cur_buf)
+        if len(raw) < fl:
+            return
+        arr = _ASCII_TO_CODE[np.frombuffer(raw, dtype=np.uint8)]
+        is_n = arr >= 4
+        cs = np.empty(len(arr) + 1, dtype=np.int32)
+        cs[0] = 0
+        np.cumsum(is_n, out=cs[1:])
+        n_free_mask = (cs[fl:] - cs[:-fl]) == 0
+
+        # Prioritize pericentromeric / telomeric / low-uniqueness flanks + uniform background
+        padded = np.concatenate(([False], is_n, [False]))
+        diffs = np.diff(padded.astype(np.int8))
+        g_starts = np.nonzero(diffs == 1)[0]
+        g_ends = np.nonzero(diffs == -1)[0]
+        big = np.nonzero((g_ends - g_starts) >= 50_000)[0]
+        flank_mask = np.zeros(len(n_free_mask), dtype=bool)
+        max_start = len(n_free_mask)
+        tel_bp = min(2_000_000, max_start)
+        flank_mask[:tel_bp] = True
+        flank_mask[max(0, max_start - tel_bp) :] = True
+        for gi in big:
+            gs, ge = int(g_starts[gi]), int(g_ends[gi])
+            l0, l1 = max(0, gs - 5_000_000), min(max_start, gs - fl + 1)
+            if l1 > l0:
+                flank_mask[l0:l1] = True
+            r0, r1 = max(0, ge), min(max_start, ge + 5_000_000 - fl + 1)
+            if r1 > r0:
+                flank_mask[r0:r1] = True
+
+        flank_starts = np.nonzero(n_free_mask & flank_mask)[0]
+        bg_starts = np.nonzero(n_free_mask)[0]
+        n_flank = int(round(n_cand_per_contig * 0.65))
+        n_bg = max(0, n_cand_per_contig - n_flank)
+        picked: List[np.ndarray] = []
+        if len(flank_starts) > 0:
+            take = min(len(flank_starts), n_flank)
+            picked.append(rng.choice(flank_starts, size=take, replace=False))
+        if len(bg_starts) > 0:
+            take = min(len(bg_starts), n_bg + max(0, n_flank - (len(flank_starts) if len(flank_starts) > 0 else 0)))
+            picked.append(rng.choice(bg_starts, size=take, replace=False))
+        if not picked:
+            return
+        chosen = np.unique(np.concatenate(picked))
+        for s in chosen:
+            cand_windows.append(arr[int(s) : int(s) + fl].copy())
+
+    with opener(p, "rb") as fh:
+        for line in fh:
+            if not line:
+                continue
+            if line[0] == 62:
+                _flush_contig()
+                cur_name = line[1:].split()[0].decode("ascii", errors="ignore")
+                cur_buf = []
+            else:
+                cur_buf.append(line.strip())
+    _flush_contig()
+
+    if not cand_windows:
+        return np.zeros((0, fl), dtype=np.uint8), np.zeros(0, dtype=np.float64)
+
+    kept_by_chrom: Dict[str, List[np.ndarray]] = {}
+    q_line = "I" * rl
+    with tempfile.TemporaryDirectory(prefix="cfdna_low_mapq_") as tmpdir:
+        fq_path = Path(tmpdir) / "cands.fastq"
+        with open(fq_path, "w", encoding="ascii") as f_fq:
+            for idx, win in enumerate(cand_windows):
+                seq_str = CODE_TO_ASCII[win[:rl]].tobytes().decode("ascii")
+                f_fq.write(f"@{idx}\n{seq_str}\n+\n{q_line}\n")
+
+        cmd = [str(bwa_bin), "mem", "-t", str(max(1, int(threads))), str(idx_prefix), str(fq_path)]
+        proc = subprocess.run(cmd, check=True, capture_output=True, text=True)
+        for line in proc.stdout.splitlines():
+            if not line or line[0] == "@":
+                continue
+            fields = line.split("\t")
+            if len(fields) < 5:
+                continue
+            flag = int(fields[1])
+            if (flag & 0x904) != 0:
+                continue
+            mapq = int(fields[4])
+            if mapq != 0:
+                continue
+            rname = normalize_contig_name(fields[2])
+            if rname not in canonical_set:
+                continue
+            qidx = int(fields[0])
+            if 0 <= qidx < len(cand_windows):
+                kept_by_chrom.setdefault(rname, []).append(cand_windows[qidx])
+
+    if not kept_by_chrom:
+        return np.zeros((0, fl), dtype=np.uint8), np.zeros(0, dtype=np.float64)
+
+    pool = _balance_rows_across_chroms(kept_by_chrom, int(n_pool), rng)
+    if len(pool) == 0:
+        return np.zeros((0, fl), dtype=np.uint8), np.zeros(0, dtype=np.float64)
+    weights = np.full(len(pool), 1.0 / float(len(pool)), dtype=np.float64)
+    return pool, weights
+
+
+def _scan_bam_pileup_excess(args: Tuple[str, Tuple[str, ...], Tuple[int, ...], Tuple[int, ...], int, int]) -> np.ndarray:
+    """Worker helper to count raw vs unique primary MAPQ>=1 read starts per 100kb autosome bin."""
+    import pysam
+
+    bam_path_str, auto_names, auto_lengths, auto_bin_offsets, n_auto_bins, bin_size = args
+    name_to_ci = {cn: idx for idx, cn in enumerate(auto_names)}
+    raw_counts = np.zeros(n_auto_bins, dtype=np.int64)
+    seen_starts: Dict[int, set[int]] = {}
+
+    with pysam.AlignmentFile(bam_path_str, "rb") as bam:
+        tid_to_ci: Dict[int, int] = {}
+        for tid, rname in enumerate(bam.references):
+            norm = normalize_contig_name(rname)
+            if norm in name_to_ci:
+                tid_to_ci[tid] = name_to_ci[norm]
+        for read in bam.fetch(until_eof=True):
+            if read.is_unmapped or read.is_secondary or read.is_supplementary or read.mapping_quality < 1:
+                continue
+            ci = tid_to_ci.get(read.reference_id)
+            if ci is None:
+                continue
+            pos = int(read.reference_start)
+            if pos < 0 or pos >= auto_lengths[ci]:
+                continue
+            b_glob = auto_bin_offsets[ci] + (pos // bin_size)
+            raw_counts[b_glob] += 1
+            s_set = seen_starts.get(b_glob)
+            if s_set is None:
+                seen_starts[b_glob] = {pos}
+            else:
+                s_set.add(pos)
+
+    uniq_counts = np.zeros(n_auto_bins, dtype=np.int64)
+    for b_glob, s_set in seen_starts.items():
+        uniq_counts[b_glob] = len(s_set)
+    total_primary = max(1, int(raw_counts.sum()))
+    return np.maximum(0, raw_counts - uniq_counts).astype(np.float64) / float(total_primary)
+
+
+def fit_pileup_hotspots(
+    cal_bam_paths: Sequence[Union[str, Path]],
+    genome: PackedGenome,
+    profile: FragmentomicsProfile,
+    max_hotspot_bins: int = 64,
+    starts_per_bin: int = 16,
+    min_excess_fold: float = 10.0,
+    seed: int = 42,
+    bin_size: int = 100_000,
+    workers: int = 8,
+) -> Tuple[FragmentomicsProfile, Dict[str, Any]]:
+    """
+    Identify data-driven 100 kb duplicate-pileup hotspot bins from calibration BAMs (`MAPQ >= 1`)
+    and sample deterministic public GRCh38 start coordinates (`pileup_starts`, `pileup_weights`, `pileup_rate`).
+    """
+    bam_list = [str(p) for p in cal_bam_paths]
+    auto_names = tuple(str(i) for i in range(1, 23) if genome.has_contig(str(i)))
+    auto_lengths = tuple(int(genome.contig_length(cn)) for cn in auto_names)
+    bins_per = [(clen + bin_size - 1) // bin_size for clen in auto_lengths]
+    auto_bin_offsets_list: List[int] = []
+    off = 0
+    for nb in bins_per:
+        auto_bin_offsets_list.append(off)
+        off += nb
+    auto_bin_offsets = tuple(auto_bin_offsets_list)
+    n_auto_bins = off
+
+    if not bam_list or n_auto_bins == 0:
+        profile.pileup_starts = np.zeros(0, dtype=np.int64)
+        profile.pileup_weights = np.zeros(0, dtype=np.float64)
+        profile.pileup_rate = 0.0
+        return profile, {
+            "per_sample_pileup_rate": [0.0 for _ in bam_list],
+            "n_hotspot_bins": 0,
+            "total_pileup_rate": 0.0,
+            "top5_hotspot_bins": [],
+        }
+
+    tasks = [
+        (bp, auto_names, auto_lengths, auto_bin_offsets, n_auto_bins, bin_size)
+        for bp in bam_list
+    ]
+    if workers > 1 and len(tasks) >= 4:
+        with ProcessPoolExecutor(max_workers=min(int(workers), len(tasks))) as ex:
+            ex_rows = list(ex.map(_scan_bam_pileup_excess, tasks))
+    else:
+        ex_rows = [_scan_bam_pileup_excess(t) for t in tasks]
+
+    ex_mat = np.stack(ex_rows, axis=0)
+    mean_ex = ex_mat.mean(axis=0)
+    nz = mean_ex[mean_ex > 0.0]
+    if len(nz) == 0:
+        profile.pileup_starts = np.zeros(0, dtype=np.int64)
+        profile.pileup_weights = np.zeros(0, dtype=np.float64)
+        profile.pileup_rate = 0.0
+        return profile, {
+            "per_sample_pileup_rate": [0.0 for _ in bam_list],
+            "n_hotspot_bins": 0,
+            "total_pileup_rate": 0.0,
+            "top5_hotspot_bins": [],
+        }
+
+    med_nz = float(np.median(nz))
+    thresh = float(min_excess_fold) * med_nz
+    cand_bins = np.nonzero(mean_ex > thresh)[0]
+    if len(cand_bins) == 0:
+        profile.pileup_starts = np.zeros(0, dtype=np.int64)
+        profile.pileup_weights = np.zeros(0, dtype=np.float64)
+        profile.pileup_rate = 0.0
+        return profile, {
+            "per_sample_pileup_rate": [0.0 for _ in bam_list],
+            "n_hotspot_bins": 0,
+            "total_pileup_rate": 0.0,
+            "top5_hotspot_bins": [],
+        }
+
+    order = cand_bins[np.argsort(-mean_ex[cand_bins])]
+    selected_bins = order[: max(1, int(max_hotspot_bins))]
+
+    # Map global auto bin index -> (cname, local_bin_idx)
+    offsets_arr = np.asarray(auto_bin_offsets, dtype=np.int64)
+    rng = np.random.default_rng(seed)
+    start_parts: List[int] = []
+    weight_parts: List[float] = []
+    top5: List[Dict[str, Any]] = []
+
+    for rank_i, b_glob in enumerate(selected_bins):
+        ci = int(np.searchsorted(offsets_arr, b_glob, side="right") - 1)
+        cname = auto_names[ci]
+        b_loc = int(b_glob - auto_bin_offsets[ci])
+        clen = auto_lengths[ci]
+        c_off = int(genome.contig_offset(cname))
+        loc0 = b_loc * bin_size
+        loc1 = min(clen, loc0 + bin_size)
+        g0 = c_off + loc0
+        g1 = c_off + loc1
+        bin_codes = genome.codes[g0:g1]
+        safe_end = max(0, clen - loc0 - 200)
+        valid_local = np.nonzero((bin_codes < 4) & (np.arange(len(bin_codes)) < safe_end))[0]
+        if len(valid_local) == 0:
+            valid_local = np.nonzero(bin_codes < 4)[0]
+        if len(valid_local) == 0:
+            valid_local = np.arange(len(bin_codes), dtype=np.int64)
+        k_s = max(1, int(starts_per_bin))
+        chosen_loc = rng.choice(valid_local, size=k_s, replace=(len(valid_local) < k_s))
+        w_each = float(mean_ex[b_glob]) / float(k_s)
+        for lc in chosen_loc:
+            start_parts.append(int(g0 + int(lc)))
+            weight_parts.append(w_each)
+        if rank_i < 5:
+            top5.append({"chrom": cname, "bin_idx": b_loc, "mean_excess": float(mean_ex[b_glob])})
+
+    p_starts = np.asarray(start_parts, dtype=np.int64)
+    p_weights = np.asarray(weight_parts, dtype=np.float64)
+    w_sum = float(p_weights.sum())
+    if w_sum > 0.0:
+        p_weights /= w_sum
+
+    per_sample_rate = [float(ex_mat[s, selected_bins].sum()) for s in range(len(bam_list))]
+    total_rate = float(np.mean(per_sample_rate))
+
+    profile.pileup_starts = p_starts
+    profile.pileup_weights = p_weights
+    profile.pileup_rate = total_rate
+
+    diag: Dict[str, Any] = {
+        "per_sample_pileup_rate": per_sample_rate,
+        "n_hotspot_bins": int(len(selected_bins)),
+        "total_pileup_rate": total_rate,
+        "top5_hotspot_bins": top5,
     }
     return profile, diag
 
@@ -1327,6 +2083,9 @@ def fit_qc_latents(
         "unmapped_rate",
         "softclip_3p_rate",
         "repeat_pool_rate",
+        "low_mapq_rate",
+        "pileup_rate",
+        "polyg_rate",
         "err_scale_r1",
         "err_scale_r2",
         "seq_indel_rate",
@@ -1418,6 +2177,9 @@ def fit_closed_loop_pipeline_theta(
     n_steps: int = 10,
     seed: int = 42,
     symmetric_ends: Optional[bool] = None,
+    n_axes: int = 3,
+    latent_shrinkage: float = 0.0,
+    max_theta_norm: float = 2.0,
 ) -> Tuple[FragmentomicsProfile, Dict[str, Any]]:
     """
     Closed-loop stochastic approximation / Fisher-Newton calibration of `theta` using
@@ -1475,7 +2237,13 @@ def fit_closed_loop_pipeline_theta(
         )
         iterations[-1]["fit_max_moment_error"] = float(info.get("max_moment_error", 0.0))
         if cal_features is not None and len(cal_features) >= 3:
-            calibrator.fit_cohort_latents(cal_features, prof, n_axes=3)
+            calibrator.fit_cohort_latents(
+                cal_features,
+                prof,
+                n_axes=int(n_axes),
+                max_theta_norm=float(max_theta_norm),
+                shrinkage=float(latent_shrinkage),
+            )
 
     _eval_and_track(int(n_iters))
 

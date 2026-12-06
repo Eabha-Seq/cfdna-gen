@@ -205,16 +205,21 @@ def test_low_mapq_and_pileup_roundtrip_and_cpu_cuda_generation(tmp_path: Path):
     assert np.array_equal(loaded.pileup_starts, prof.pileup_starts)
     assert np.allclose(loaded.pileup_weights, prof.pileup_weights)
 
-    def _count_pileups(truth_gz: Path) -> int:
-        hits = 0
+    def _count_pileups(truth_gz: Path) -> tuple[int, int]:
+        fwd_hits = 0
+        rev_hits = 0
         with gzip.open(truth_gz, "rt", encoding="ascii") as fh:
             next(fh)
             for line in fh:
                 parts = line.rstrip("\n").split("\t")
-                chrom, pos0 = parts[1], int(parts[2])
-                if (chrom == "1" and pos0 == 50_000) or (chrom == "21" and pos0 == 80_000):
-                    hits += 1
-        return hits
+                chrom, pos0, flen, strand = parts[1], int(parts[2]), int(parts[3]), parts[4]
+                read_start = pos0 if strand == "+" else (pos0 + flen - 75)
+                if (chrom == "1" and read_start == 50_000) or (chrom == "21" and read_start == 80_000):
+                    if strand == "+":
+                        fwd_hits += 1
+                    else:
+                        rev_hits += 1
+        return fwd_hits, rev_hits
 
     # CPU generation (both single-process & multi-process paths)
     eng_cpu = FastCfDNAEngine(genome=genome, profile=loaded, backend="cpu")
@@ -229,7 +234,8 @@ def test_low_mapq_and_pileup_roundtrip_and_cpu_cuda_generation(tmp_path: Path):
     )
     assert res_cpu.r1_path.exists()
     assert res_cpu.truth_path is not None
-    assert _count_pileups(res_cpu.truth_path) >= 80
+    fwd_c, rev_c = _count_pileups(res_cpu.truth_path)
+    assert fwd_c >= 40 and rev_c >= 40 and (fwd_c + rev_c) >= 110
     assert res_cpu.stats["sampled_qc_latents"]["low_mapq_rate"] == pytest.approx(0.08)
     assert res_cpu.stats["sampled_qc_latents"]["pileup_rate"] == pytest.approx(0.06)
 
@@ -260,7 +266,8 @@ def test_low_mapq_and_pileup_roundtrip_and_cpu_cuda_generation(tmp_path: Path):
         )
         assert res_gpu.r1_path.exists()
         assert res_gpu.truth_path is not None
-        assert _count_pileups(res_gpu.truth_path) >= 80
+        fwd_g, rev_g = _count_pileups(res_gpu.truth_path)
+        assert fwd_g >= 40 and rev_g >= 40 and (fwd_g + rev_g) >= 110
         c_rich_gpu = 0
         with gzip.open(res_gpu.r1_path, "rt", encoding="ascii") as fh:
             while True:

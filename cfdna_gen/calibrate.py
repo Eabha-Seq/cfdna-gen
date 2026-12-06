@@ -1055,7 +1055,7 @@ def fit_clinical_bin_coverage(
         mean_D = max(float(real_mat[:, auto_idx].sum(axis=1).mean()), 1.0)
         pois_var_bin = 1.0 / np.maximum(mean_p * mean_D, 1.0)
 
-        n_post_pcs = max(0, len(basis_rows) - 5)
+        n_post_pcs = max(0, len(basis_rows) - k_pca)
         L_chr = np.zeros((n_post_pcs, 22), dtype=np.float64)
 
         for cname, (b0, b1) in auto_offsets.items():
@@ -1072,7 +1072,7 @@ def fit_clinical_bin_coverage(
                 )
                 for j_p in range(n_post_pcs):
                     L_chr[j_p, ci] = float(
-                        std_vals[5 + j_p] * np.sum(basis_rows[5 + j_p][b0:b1][g_c]) / mp_c_sum
+                        std_vals[k_pca + j_p] * np.sum(basis_rows[k_pca + j_p][b0:b1][g_c]) / mp_c_sum
                     )
             else:
                 cm = r_log[:, b0:b1][:, g_c].mean(axis=1)
@@ -1107,11 +1107,11 @@ def fit_clinical_bin_coverage(
                 pois_blk = 1.0 / max(mp_blk_sum * mean_D, 1.0)
                 var_pc6_blk = 0.0
                 for j_p in range(n_post_pcs):
-                    b_slice = basis_rows[5 + j_p][b0 + j0 : b0 + j1]
-                    load_blk = float(std_vals[5 + j_p] * np.sum(b_slice[g_blk]) / mp_blk_sum)
+                    b_slice = basis_rows[k_pca + j_p][b0 + j0 : b0 + j1]
+                    load_blk = float(std_vals[k_pca + j_p] * np.sum(b_slice[g_blk]) / mp_blk_sum)
                     var_pc6_blk += (load_blk - L_chr[j_p, ci]) ** 2
                     mp_slice = np.maximum(mean_p[b0 + j0 : b0 + j1], 1e-12)
-                    diff_b = np.where(g_blk, std_vals[5 + j_p] * b_slice / mp_slice - load_blk, 0.0)
+                    diff_b = np.where(g_blk, std_vals[k_pca + j_p] * b_slice / mp_slice - load_blk, 0.0)
                     var_pc6_fine[b0 + j0 : b0 + j1] += diff_b ** 2
                 blk_ex_vars.append(max(0.0, var_blk - pois_blk - var_pc6_blk))
                 blk_gcs.append(float((mp_blk * biophys["gc"][b0 + j0 : b0 + j1]).sum() / mp_blk_sum))
@@ -1646,12 +1646,18 @@ def build_grch38_low_mapq_pool(
 
     kept_by_chrom: Dict[str, List[np.ndarray]] = {}
     q_line = "I" * rl
+    # Validate start, midpoint, and end slices of each frag_len window so random offsets stay MAPQ==0
+    check_offsets = sorted({0, max(0, (fl - rl) // 2), max(0, fl - rl)})
+    n_req = len(check_offsets)
+    pass_counts = np.zeros(len(cand_windows), dtype=np.int32)
+    pass_chrom: Dict[int, str] = {}
     with tempfile.TemporaryDirectory(prefix="cfdna_low_mapq_") as tmpdir:
         fq_path = Path(tmpdir) / "cands.fastq"
         with open(fq_path, "w", encoding="ascii") as f_fq:
             for idx, win in enumerate(cand_windows):
-                seq_str = CODE_TO_ASCII[win[:rl]].tobytes().decode("ascii")
-                f_fq.write(f"@{idx}\n{seq_str}\n+\n{q_line}\n")
+                for s_i, off in enumerate(check_offsets):
+                    seq_str = CODE_TO_ASCII[win[off : off + rl]].tobytes().decode("ascii")
+                    f_fq.write(f"@{idx}_{s_i}\n{seq_str}\n+\n{q_line}\n")
 
         cmd = [str(bwa_bin), "mem", "-t", str(max(1, int(threads))), str(idx_prefix), str(fq_path)]
         proc = subprocess.run(cmd, check=True, capture_output=True, text=True)
@@ -1670,9 +1676,15 @@ def build_grch38_low_mapq_pool(
             rname = normalize_contig_name(fields[2])
             if rname not in canonical_set:
                 continue
-            qidx = int(fields[0])
+            qname = fields[0]
+            qidx = int(qname.split("_", 1)[0])
             if 0 <= qidx < len(cand_windows):
-                kept_by_chrom.setdefault(rname, []).append(cand_windows[qidx])
+                pass_counts[qidx] += 1
+                pass_chrom.setdefault(qidx, rname)
+
+    for qidx in np.nonzero(pass_counts >= n_req)[0]:
+        qi = int(qidx)
+        kept_by_chrom.setdefault(pass_chrom[qi], []).append(cand_windows[qi])
 
     if not kept_by_chrom:
         return np.zeros((0, fl), dtype=np.uint8), np.zeros(0, dtype=np.float64)
@@ -1733,6 +1745,10 @@ def fit_pileup_hotspots(
     seed: int = 42,
     bin_size: int = 100_000,
     workers: int = 8,
+    bwa_bin: Optional[Union[str, Path]] = None,
+    bwa_index_prefix: Optional[Union[str, Path]] = None,
+    read_length: int = 75,
+    threads: int = 16,
 ) -> Tuple[FragmentomicsProfile, Dict[str, Any]]:
     """
     Identify data-driven 100 kb duplicate-pileup hotspot bins from calibration BAMs (`MAPQ >= 1`)
@@ -1808,7 +1824,12 @@ def fit_pileup_hotspots(
     start_parts: List[int] = []
     weight_parts: List[float] = []
     top5: List[Dict[str, Any]] = []
+    k_s = max(1, int(starts_per_bin))
+    rl_p = max(15, int(read_length))
 
+    # Optional aligner filter: ensure public GRCh38 pileup starts map back with MAPQ>=1 (prefer MAPQ>=30)
+    use_bwa_filter = bwa_bin is not None and bwa_index_prefix is not None
+    bin_meta: List[Tuple[int, str, int, int, np.ndarray]] = []
     for rank_i, b_glob in enumerate(selected_bins):
         ci = int(np.searchsorted(offsets_arr, b_glob, side="right") - 1)
         cname = auto_names[ci]
@@ -1820,20 +1841,105 @@ def fit_pileup_hotspots(
         g0 = c_off + loc0
         g1 = c_off + loc1
         bin_codes = genome.codes[g0:g1]
-        safe_end = max(0, clen - loc0 - 200)
+        safe_end = max(0, clen - loc0 - max(200, rl_p))
         valid_local = np.nonzero((bin_codes < 4) & (np.arange(len(bin_codes)) < safe_end))[0]
         if len(valid_local) == 0:
             valid_local = np.nonzero(bin_codes < 4)[0]
         if len(valid_local) == 0:
             valid_local = np.arange(len(bin_codes), dtype=np.int64)
-        k_s = max(1, int(starts_per_bin))
-        chosen_loc = rng.choice(valid_local, size=k_s, replace=(len(valid_local) < k_s))
-        w_each = float(mean_ex[b_glob]) / float(k_s)
-        for lc in chosen_loc:
-            start_parts.append(int(g0 + int(lc)))
-            weight_parts.append(w_each)
+        n_cand = max(k_s * 12, 96) if use_bwa_filter else k_s
+        chosen_loc = rng.choice(valid_local, size=min(len(valid_local), n_cand) if use_bwa_filter else k_s, replace=(len(valid_local) < k_s))
+        bin_meta.append((int(b_glob), cname, b_loc, g0, chosen_loc.astype(np.int64)))
         if rank_i < 5:
             top5.append({"chrom": cname, "bin_idx": b_loc, "mean_excess": float(mean_ex[b_glob])})
+
+    if use_bwa_filter:
+        q_line = "I" * rl_p
+        cand_map: Dict[int, Tuple[int, int, str]] = {}
+        mq_high_by_bin: Dict[int, List[int]] = {}
+        mq_pos_by_bin: Dict[int, List[int]] = {}
+        with tempfile.TemporaryDirectory(prefix="cfdna_pileup_mq_") as tmpdir:
+            fq_path = Path(tmpdir) / "pileup_cands.fastq"
+            q_id = 0
+            with open(fq_path, "w", encoding="ascii") as f_fq:
+                for bm_i, (_, cname, _, g0, cand_locs) in enumerate(bin_meta):
+                    for lc in cand_locs:
+                        gp = int(g0 + int(lc))
+                        if gp + rl_p > len(genome.codes):
+                            continue
+                        seq_codes = genome.codes[gp : gp + rl_p]
+                        if np.any(seq_codes >= 4):
+                            continue
+                        seq_str = CODE_TO_ASCII[seq_codes].tobytes().decode("ascii")
+                        f_fq.write(f"@{q_id}\n{seq_str}\n+\n{q_line}\n")
+                        cand_map[q_id] = (bm_i, gp, cname)
+                        q_id += 1
+            if q_id > 0:
+                cmd = [
+                    str(bwa_bin),
+                    "mem",
+                    "-t",
+                    str(max(1, int(threads))),
+                    str(bwa_index_prefix),
+                    str(fq_path),
+                ]
+                proc = subprocess.run(cmd, check=True, capture_output=True, text=True)
+                for line in proc.stdout.splitlines():
+                    if not line or line[0] == "@":
+                        continue
+                    fields = line.split("\t")
+                    if len(fields) < 5:
+                        continue
+                    flag = int(fields[1])
+                    if (flag & 0x904) != 0:
+                        continue
+                    mq = int(fields[4])
+                    if mq < 1:
+                        continue
+                    qi = int(fields[0])
+                    entry = cand_map.get(qi)
+                    if entry is None:
+                        continue
+                    bm_i, gp, exp_chr = entry
+                    if normalize_contig_name(fields[2]) != exp_chr:
+                        continue
+                    if mq >= 30:
+                        mq_high_by_bin.setdefault(bm_i, []).append(gp)
+                    else:
+                        mq_pos_by_bin.setdefault(bm_i, []).append(gp)
+
+        for bm_i, (b_glob, _, _, g0, cand_locs) in enumerate(bin_meta):
+            hi = mq_high_by_bin.get(bm_i, [])
+            lo = mq_pos_by_bin.get(bm_i, [])
+            # Prefer a realistic mix of MAPQ>=30 (~70%) and MAPQ 1..29 (~30%) if available
+            picked_gps: List[int] = []
+            if hi and lo:
+                n_hi = min(len(hi), max(1, int(round(0.7 * k_s))))
+                n_lo = min(len(lo), k_s - n_hi)
+                picked_gps.extend(int(x) for x in rng.choice(hi, size=n_hi, replace=False))
+                if n_lo > 0:
+                    picked_gps.extend(int(x) for x in rng.choice(lo, size=n_lo, replace=False))
+                rem = k_s - len(picked_gps)
+                if rem > 0:
+                    pool_all = hi + lo
+                    picked_gps.extend(int(x) for x in rng.choice(pool_all, size=rem, replace=(len(pool_all) < rem)))
+            elif hi:
+                picked_gps.extend(int(x) for x in rng.choice(hi, size=k_s, replace=(len(hi) < k_s)))
+            elif lo:
+                picked_gps.extend(int(x) for x in rng.choice(lo, size=k_s, replace=(len(lo) < k_s)))
+            else:
+                fb = rng.choice(cand_locs, size=k_s, replace=(len(cand_locs) < k_s))
+                picked_gps.extend(int(g0 + int(lc)) for lc in fb)
+            w_each = float(mean_ex[b_glob]) / float(len(picked_gps))
+            for gp in picked_gps:
+                start_parts.append(gp)
+                weight_parts.append(w_each)
+    else:
+        for b_glob, _, _, g0, chosen_loc in bin_meta:
+            w_each = float(mean_ex[b_glob]) / float(len(chosen_loc))
+            for lc in chosen_loc:
+                start_parts.append(int(g0 + int(lc)))
+                weight_parts.append(w_each)
 
     p_starts = np.asarray(start_parts, dtype=np.int64)
     p_weights = np.asarray(weight_parts, dtype=np.float64)

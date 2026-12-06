@@ -556,7 +556,7 @@ def _cpu_worker_render_and_gz(task):
         cfg.get("low_mapq_pool"),
         cfg.get("low_mapq_weights"),
         float(cfg.get("low_mapq_rate", 0.0)),
-        sat_div,
+        0.0,
         rng,
         exclude_mask=rep_m,
     )
@@ -1092,8 +1092,15 @@ class FastCfDNAEngine:
                 cidx_p, _ = self.genome.locate(ps_drawn)
                 c_off = self.genome.offsets[cidx_p]
                 c_end = self.genome.ends[cidx_p]
-                max_ps = np.maximum(c_off, c_end - fl[idx_pm])
-                gpos[idx_pm] = np.minimum(np.maximum(ps_drawn, c_off), max_ps)
+                fl_pm = fl[idx_pm]
+                if not self.profile.paired:
+                    rl_p = int(self.profile.read_length)
+                    # Align both forward and reverse SE pileup reads to the exact BAM start ps_drawn
+                    ps_target = np.where(st[idx_pm], ps_drawn, ps_drawn - np.maximum(0, fl_pm - rl_p))
+                else:
+                    ps_target = ps_drawn
+                max_ps = np.maximum(c_off, c_end - fl_pm)
+                gpos[idx_pm] = np.minimum(np.maximum(ps_target, c_off), max_ps)
 
         for es in contributor.epigenetic_shifts:
             if es.length_shift_bp != 0.0 and self.genome.has_contig(es.chrom) and 0 <= es.start < self.genome.contig_length(es.chrom):
@@ -1408,8 +1415,16 @@ class FastCfDNAEngine:
                 )
                 c_off = offs_t[cidx_p]
                 c_end = ends_t[cidx_p]
-                max_ps = torch.maximum(c_off, c_end - fl[idx_pm])
-                gpos[idx_pm] = torch.minimum(torch.maximum(ps_drawn, c_off), max_ps)
+                fl_pm = fl[idx_pm]
+                if not self.profile.paired:
+                    rl_p = int(self.profile.read_length)
+                    ps_target = torch.where(
+                        st[idx_pm], ps_drawn, ps_drawn - (fl_pm - rl_p).clamp(min=0)
+                    )
+                else:
+                    ps_target = ps_drawn
+                max_ps = torch.maximum(c_off, c_end - fl_pm)
+                gpos[idx_pm] = torch.minimum(torch.maximum(ps_target, c_off), max_ps)
 
         for es in contributor.epigenetic_shifts:
             if es.length_shift_bp != 0.0 and self.genome.has_contig(es.chrom) and 0 <= es.start < self.genome.contig_length(es.chrom):
@@ -1783,7 +1798,9 @@ class FastCfDNAEngine:
                 r2 = torch.where(st.unsqueeze(1), right, left) if paired else None
 
                 # Pericentromeric / KI/GL repeat pool + GRCh38 MAPQ==0 pool injection (right before indels)
-                def _apply_pool_gpu(r1_t, r2_t, pool_gpu, cdf_gpu, rate: float, exclude_mask=None):
+                def _apply_pool_gpu(
+                    r1_t, r2_t, pool_gpu, cdf_gpu, rate: float, div_rate: float = 0.0, exclude_mask=None
+                ):
                     if pool_gpu is None or rate <= 0.0:
                         return r1_t, r2_t, None
                     mask = torch.rand(n, device=device, generator=gen) < rate
@@ -1823,9 +1840,9 @@ class FastCfDNAEngine:
                         r1_rep = torch.where(st_r.unsqueeze(1), left_r, right_r)
                         r2_rep = None
 
-                    if sat_div_rate > 0.0:
+                    if div_rate > 0.0:
                         def _diverge_gpu(seq_r):
-                            dm = (torch.rand((k_r, rl), device=device, generator=gen) < sat_div_rate) & (seq_r < 4)
+                            dm = (torch.rand((k_r, rl), device=device, generator=gen) < div_rate) & (seq_r < 4)
                             if dm.any():
                                 ud = torch.rand((k_r, rl), device=device, generator=gen)
                                 sl = seq_r.long()
@@ -1846,9 +1863,11 @@ class FastCfDNAEngine:
                         r2_t[idx_r] = r2_rep
                     return r1_t, r2_t, mask
 
-                r1, r2, rep_m = _apply_pool_gpu(r1, r2, rep_pool_gpu, rep_cdf_gpu, rep_rate)
+                r1, r2, rep_m = _apply_pool_gpu(
+                    r1, r2, rep_pool_gpu, rep_cdf_gpu, rep_rate, div_rate=sat_div_rate
+                )
                 r1, r2, _ = _apply_pool_gpu(
-                    r1, r2, low_mapq_pool_gpu, low_mapq_cdf_gpu, low_mapq_rate, exclude_mask=rep_m
+                    r1, r2, low_mapq_pool_gpu, low_mapq_cdf_gpu, low_mapq_rate, div_rate=0.0, exclude_mask=rep_m
                 )
 
                 # Vectorized GPU 1-2bp indels (interior [6, rl-4) to preserve 5' end4 cleavage motif)

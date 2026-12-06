@@ -1,0 +1,2479 @@
+{
+  "version": "v2.5_nextseq100_structural_prereg",
+  "status": "LOCKED_PRE_EXECUTION",
+  "timestamp_utc": "2026-12-06T14:41:42.881767+00:00",
+  "baseline_commit": "6077343",
+  "target_branch": "v2",
+  "audit_log_relpath": "docs/v25/calibration_audit.jsonl",
+  "selected_170_relpath": "docs/v25/selected_170.json",
+  "promotion_policy": {
+    "max_promotion_attempts_on_eval": 1,
+    "rerun_after_failure_policy": "ANY_RERUN_MUST_BE_LABELLED_POST_HOC_AND_CANNOT_COUNT_AS_PREREGISTERED_PASS",
+    "harness_prepare_run_required": true,
+    "delete_bams_after_outputs_required": true,
+    "promotion_requires_full_alignment": true,
+    "fast_path_dev_only": true
+  },
+  "governance_and_licensing": {
+    "prjna400134_usage": "INTERNAL_RESEARCH_ONLY_PENDING_COMMERCIAL_LICENSE_REVIEW",
+    "tartu_ega_status": "COMPLETELY_UNTOUCHED_FINAL_EXTERNAL_TEST",
+    "prjna215135_status": "FROZEN_NON_REGRESSION_CHECK_ONLY_NOT_GENERALIZATION_EVIDENCE"
+  },
+  "real_ref_30_comparator_definition": "REAL_REF_30 is built from the 30 clean euploid PRJNA400134 samples (15F/15M, strictly disjoint from CAL_30 and EVAL_100) using the exact same WisecondorX newref caller, bin sizes (1 Mb and 100 kb), --yfrac 0.000509, normalization, and WisecondorX predict wrapper, and scores the exact same EVAL_97 (and EVAL_100 / n=50 T21 spike-in) samples as SYNTH_V25_NEXTSEQ100.",
+  "depth_selection_and_rehearsal": {
+    "bioproject": "PRJNA400134",
+    "platform": "Illumina NextSeq 500 SE75",
+    "total_project_runs": 3405,
+    "eligible_runs_ge_8m": 355,
+    "depth_selection_top_pct": 10.43,
+    "selection_seed": 2500,
+    "n_staged": 170,
+    "staged_read_length_bp": 75,
+    "staged_mapped_reads_min_med_max": [
+      7981986,
+      10093003,
+      34519478
+    ],
+    "staged_wx_auto_min_med_max": [
+      6577052,
+      8397154,
+      28324771
+    ],
+    "staged_coverage_x_approx": "0.20x-0.38x typical (median 0.25x, max 0.86x)",
+    "rehearsal_note": "8-15M x 75bp (0.20x-0.38x) closely rehearses Tartu EGA (85bp, ~0.32x)",
+    "depth_enrichment_check": {
+      "n_screen_pos_ge4": 3,
+      "n_screen_neg_ge4": 167,
+      "screen_pos_rate_ge4_pct": 1.76,
+      "screen_pos_rate_ge3_5_pct": 1.76,
+      "expected_clinical_baseline_pct": "1.0-2.0%",
+      "median_bam_mapped_pos": 8469757,
+      "median_bam_mapped_neg": 10177175,
+      "mean_bam_mapped_pos": 8724178,
+      "mean_bam_mapped_neg": 11702405,
+      "mann_whitney_u": 123.0,
+      "mann_whitney_p_two_sided": 0.13977,
+      "mann_whitney_p_greater": 0.93176
+    }
+  },
+  "unlabelled_cohort_and_presplit_screen": {
+    "clinical_outcomes_available": false,
+    "fetal_fraction_labels_available": false,
+    "fetal_sex_labels_available": false,
+    "t21_sensitivity_mode": "INJECTION_ONLY_ON_PRJNA400134_NO_CLINICAL_OUTCOMES",
+    "t18_t13_clinical_status": "UNTESTED",
+    "screen_cutoff_chosen_after_inspecting_blind_tail": true,
+    "screen_cutoff_disclosure": "The |Z_rob| >= 4.0 cutoff was chosen after inspecting the blind n=170 tail distribution (gap between #3 at 4.060 and #4 at 3.486). It was applied without knowing splits, and |Z_rob| >= 4.0 and >= 3.5 flag the exact same 3 samples (all on chrX). Because the primary euploid FPR metric counts autosomes only (97 x 22 = 2,134 non-independent calls), filtered EVAL_97 is the headline and unfiltered EVAL_100 (100 x 22 = 2,200 calls) is reported alongside it.",
+    "screen_method": "Independent non-WisecondorX 100kb MAPQ>=20 start-deduped read counts on GRCh38; callable bins (non_n>=0.90, 0.30<=gc<=0.62, median>=50, n=27,942); within-sample degree-3 polynomial GC normalization fitted on autosomes 1..22 excluding chr13/18/21; robust MAD Z-score across all n=170 blind to splits (chrX stratified by bimodal y_frac=0.000509).",
+    "screen_chroms": [
+      "chr13",
+      "chr18",
+      "chr21",
+      "chrX"
+    ],
+    "screen_cutoff_abs_z_rob": 4.0,
+    "n_screen_pos_total_170": 3,
+    "screen_pos_rate_pct": 1.76
+  },
+  "model_constraints": {
+    "n_synth_locked": 100,
+    "n_ref_synth_locked": 100,
+    "post_pca_rank_r_max": 10,
+    "post_pca_rank_selection": "STRICTLY_INTERNAL_CV_LOO_WITHIN_CAL_30_ONLY",
+    "post_pca_shrinkage_selection": "STRICTLY_INTERNAL_CV_LOO_WITHIN_CAL_30_ONLY",
+    "eval_100_untouched_by_generator_until_promotion": true,
+    "yfrac_cutoff_nextseq": 0.000509
+  },
+  "empirical_500split_real_vs_real_null_nextseq130": {
+    "cohort": "REAL_REF_30 + EVAL_100 (n=130)",
+    "eval_100_disclosure": "The empirical 500-split real-vs-real null bands drew on EVAL_100's real BAM/WX feature matrices alongside REAL_REF_30. No synthetic data, generator parameters, or calibration outputs have been compared against EVAL_100, and no EVAL_100 feature means were inspected.",
+    "n_splits": 500,
+    "cv_splits": 5,
+    "geometry_30_vs_100": {
+      "auto22_wx": {
+        "n_features": 22,
+        "lr": {
+          "null_mean": 0.4911,
+          "null_sd": 0.0832,
+          "null_p2_5": 0.3159,
+          "null_p95": 0.6287,
+          "null_p97_5": 0.6484
+        },
+        "rf": {
+          "null_mean": 0.4908,
+          "null_sd": 0.0752,
+          "null_p2_5": 0.3316,
+          "null_p95": 0.6068,
+          "null_p97_5": 0.6279
+        }
+      },
+      "auto22_m1": {
+        "n_features": 22,
+        "lr": {
+          "null_mean": 0.4909,
+          "null_sd": 0.0806,
+          "null_p2_5": 0.3336,
+          "null_p95": 0.6227,
+          "null_p97_5": 0.6391
+        },
+        "rf": {
+          "null_mean": 0.4919,
+          "null_sd": 0.0737,
+          "null_p2_5": 0.3489,
+          "null_p95": 0.6134,
+          "null_p97_5": 0.631
+        }
+      },
+      "auto22_m30": {
+        "n_features": 22,
+        "lr": {
+          "null_mean": 0.4929,
+          "null_sd": 0.0835,
+          "null_p2_5": 0.3162,
+          "null_p95": 0.626,
+          "null_p97_5": 0.6509
+        },
+        "rf": {
+          "null_mean": 0.4914,
+          "null_sd": 0.0774,
+          "null_p2_5": 0.3354,
+          "null_p95": 0.6115,
+          "null_p97_5": 0.6404
+        }
+      },
+      "qc": {
+        "n_features": 8,
+        "lr": {
+          "null_mean": 0.4922,
+          "null_sd": 0.082,
+          "null_p2_5": 0.3338,
+          "null_p95": 0.6294,
+          "null_p97_5": 0.6452
+        },
+        "rf": {
+          "null_mean": 0.4962,
+          "null_sd": 0.0819,
+          "null_p2_5": 0.3457,
+          "null_p95": 0.6347,
+          "null_p97_5": 0.6693
+        }
+      },
+      "qc_with_depth": {
+        "n_features": 9,
+        "lr": {
+          "null_mean": 0.4928,
+          "null_sd": 0.0827,
+          "null_p2_5": 0.3382,
+          "null_p95": 0.6367,
+          "null_p97_5": 0.6549
+        },
+        "rf": {
+          "null_mean": 0.499,
+          "null_sd": 0.082,
+          "null_p2_5": 0.3453,
+          "null_p95": 0.6338,
+          "null_p97_5": 0.6599
+        }
+      },
+      "end4": {
+        "n_features": 256,
+        "lr": {
+          "null_mean": 0.5013,
+          "null_sd": 0.082,
+          "null_p2_5": 0.349,
+          "null_p95": 0.6421,
+          "null_p97_5": 0.662
+        },
+        "rf": {
+          "null_mean": 0.4959,
+          "null_sd": 0.0771,
+          "null_p2_5": 0.3384,
+          "null_p95": 0.6147,
+          "null_p97_5": 0.6403
+        }
+      },
+      "kmer4": {
+        "n_features": 256,
+        "lr": {
+          "null_mean": 0.496,
+          "null_sd": 0.0781,
+          "null_p2_5": 0.34,
+          "null_p95": 0.6224,
+          "null_p97_5": 0.6486
+        },
+        "rf": {
+          "null_mean": 0.4886,
+          "null_sd": 0.0788,
+          "null_p2_5": 0.325,
+          "null_p95": 0.612,
+          "null_p97_5": 0.6371
+        }
+      },
+      "full862": {
+        "n_features": 862,
+        "lr": {
+          "null_mean": 0.4978,
+          "null_sd": 0.0801,
+          "null_p2_5": 0.3558,
+          "null_p95": 0.6372,
+          "null_p97_5": 0.6639
+        },
+        "rf": {
+          "null_mean": 0.4912,
+          "null_sd": 0.0738,
+          "null_p2_5": 0.3371,
+          "null_p95": 0.607,
+          "null_p97_5": 0.6317
+        }
+      }
+    },
+    "geometry_65_vs_65": {
+      "auto22_wx": {
+        "n_features": 22,
+        "lr": {
+          "null_mean": 0.4991,
+          "null_sd": 0.0698,
+          "null_p2_5": 0.361,
+          "null_p95": 0.6102,
+          "null_p97_5": 0.6382
+        },
+        "rf": {
+          "null_mean": 0.4905,
+          "null_sd": 0.0685,
+          "null_p2_5": 0.3562,
+          "null_p95": 0.5966,
+          "null_p97_5": 0.6253
+        }
+      },
+      "auto22_m1": {
+        "n_features": 22,
+        "lr": {
+          "null_mean": 0.4968,
+          "null_sd": 0.068,
+          "null_p2_5": 0.3519,
+          "null_p95": 0.6057,
+          "null_p97_5": 0.624
+        },
+        "rf": {
+          "null_mean": 0.4942,
+          "null_sd": 0.0695,
+          "null_p2_5": 0.3624,
+          "null_p95": 0.6112,
+          "null_p97_5": 0.6299
+        }
+      },
+      "auto22_m30": {
+        "n_features": 22,
+        "lr": {
+          "null_mean": 0.4951,
+          "null_sd": 0.071,
+          "null_p2_5": 0.3571,
+          "null_p95": 0.6133,
+          "null_p97_5": 0.632
+        },
+        "rf": {
+          "null_mean": 0.4923,
+          "null_sd": 0.0704,
+          "null_p2_5": 0.3562,
+          "null_p95": 0.6038,
+          "null_p97_5": 0.6246
+        }
+      },
+      "qc": {
+        "n_features": 8,
+        "lr": {
+          "null_mean": 0.4967,
+          "null_sd": 0.0696,
+          "null_p2_5": 0.3569,
+          "null_p95": 0.6076,
+          "null_p97_5": 0.6244
+        },
+        "rf": {
+          "null_mean": 0.4983,
+          "null_sd": 0.0711,
+          "null_p2_5": 0.3596,
+          "null_p95": 0.6079,
+          "null_p97_5": 0.6405
+        }
+      },
+      "qc_with_depth": {
+        "n_features": 9,
+        "lr": {
+          "null_mean": 0.4945,
+          "null_sd": 0.0685,
+          "null_p2_5": 0.3536,
+          "null_p95": 0.6062,
+          "null_p97_5": 0.622
+        },
+        "rf": {
+          "null_mean": 0.4981,
+          "null_sd": 0.0698,
+          "null_p2_5": 0.3636,
+          "null_p95": 0.6096,
+          "null_p97_5": 0.6288
+        }
+      },
+      "end4": {
+        "n_features": 256,
+        "lr": {
+          "null_mean": 0.502,
+          "null_sd": 0.0634,
+          "null_p2_5": 0.3823,
+          "null_p95": 0.6114,
+          "null_p97_5": 0.6196
+        },
+        "rf": {
+          "null_mean": 0.5054,
+          "null_sd": 0.063,
+          "null_p2_5": 0.3865,
+          "null_p95": 0.6056,
+          "null_p97_5": 0.6315
+        }
+      },
+      "kmer4": {
+        "n_features": 256,
+        "lr": {
+          "null_mean": 0.5007,
+          "null_sd": 0.068,
+          "null_p2_5": 0.3718,
+          "null_p95": 0.6081,
+          "null_p97_5": 0.6413
+        },
+        "rf": {
+          "null_mean": 0.5013,
+          "null_sd": 0.0681,
+          "null_p2_5": 0.3604,
+          "null_p95": 0.6097,
+          "null_p97_5": 0.6226
+        }
+      },
+      "full862": {
+        "n_features": 862,
+        "lr": {
+          "null_mean": 0.4968,
+          "null_sd": 0.0652,
+          "null_p2_5": 0.3671,
+          "null_p95": 0.6026,
+          "null_p97_5": 0.624
+        },
+        "rf": {
+          "null_mean": 0.504,
+          "null_sd": 0.0631,
+          "null_p2_5": 0.3789,
+          "null_p95": 0.6078,
+          "null_p97_5": 0.6182
+        }
+      }
+    },
+    "per_block_detectable_auc": {
+      "auto22_wx": {
+        "emp_30v100_lr_p95": 0.6287,
+        "emp_30v100_lr_p97_5": 0.6484,
+        "emp_65v65_lr_p95": 0.6102,
+        "emp_65v65_lr_p97_5": 0.6382,
+        "emp_65v65_rf_p95": 0.5966,
+        "emp_65v65_rf_p97_5": 0.6253,
+        "analytic_97v100_se_at_050": 0.0412,
+        "analytic_97v100_mde_80pct_1sided": 0.602,
+        "analytic_97v100_mde_80pct_2sided": 0.615
+      },
+      "auto22_m1": {
+        "emp_30v100_lr_p95": 0.6227,
+        "emp_30v100_lr_p97_5": 0.6391,
+        "emp_65v65_lr_p95": 0.6057,
+        "emp_65v65_lr_p97_5": 0.624,
+        "emp_65v65_rf_p95": 0.6112,
+        "emp_65v65_rf_p97_5": 0.6299,
+        "analytic_97v100_se_at_050": 0.0412,
+        "analytic_97v100_mde_80pct_1sided": 0.602,
+        "analytic_97v100_mde_80pct_2sided": 0.615
+      },
+      "auto22_m30": {
+        "emp_30v100_lr_p95": 0.626,
+        "emp_30v100_lr_p97_5": 0.6509,
+        "emp_65v65_lr_p95": 0.6133,
+        "emp_65v65_lr_p97_5": 0.632,
+        "emp_65v65_rf_p95": 0.6038,
+        "emp_65v65_rf_p97_5": 0.6246,
+        "analytic_97v100_se_at_050": 0.0412,
+        "analytic_97v100_mde_80pct_1sided": 0.602,
+        "analytic_97v100_mde_80pct_2sided": 0.615
+      },
+      "qc": {
+        "emp_30v100_lr_p95": 0.6294,
+        "emp_30v100_lr_p97_5": 0.6452,
+        "emp_65v65_lr_p95": 0.6076,
+        "emp_65v65_lr_p97_5": 0.6244,
+        "emp_65v65_rf_p95": 0.6079,
+        "emp_65v65_rf_p97_5": 0.6405,
+        "analytic_97v100_se_at_050": 0.0412,
+        "analytic_97v100_mde_80pct_1sided": 0.602,
+        "analytic_97v100_mde_80pct_2sided": 0.615
+      },
+      "qc_with_depth": {
+        "emp_30v100_lr_p95": 0.6367,
+        "emp_30v100_lr_p97_5": 0.6549,
+        "emp_65v65_lr_p95": 0.6062,
+        "emp_65v65_lr_p97_5": 0.622,
+        "emp_65v65_rf_p95": 0.6096,
+        "emp_65v65_rf_p97_5": 0.6288,
+        "analytic_97v100_se_at_050": 0.0412,
+        "analytic_97v100_mde_80pct_1sided": 0.602,
+        "analytic_97v100_mde_80pct_2sided": 0.615
+      },
+      "end4": {
+        "emp_30v100_lr_p95": 0.6421,
+        "emp_30v100_lr_p97_5": 0.662,
+        "emp_65v65_lr_p95": 0.6114,
+        "emp_65v65_lr_p97_5": 0.6196,
+        "emp_65v65_rf_p95": 0.6056,
+        "emp_65v65_rf_p97_5": 0.6315,
+        "analytic_97v100_se_at_050": 0.0412,
+        "analytic_97v100_mde_80pct_1sided": 0.602,
+        "analytic_97v100_mde_80pct_2sided": 0.615
+      },
+      "kmer4": {
+        "emp_30v100_lr_p95": 0.6224,
+        "emp_30v100_lr_p97_5": 0.6486,
+        "emp_65v65_lr_p95": 0.6081,
+        "emp_65v65_lr_p97_5": 0.6413,
+        "emp_65v65_rf_p95": 0.6097,
+        "emp_65v65_rf_p97_5": 0.6226,
+        "analytic_97v100_se_at_050": 0.0412,
+        "analytic_97v100_mde_80pct_1sided": 0.602,
+        "analytic_97v100_mde_80pct_2sided": 0.615
+      },
+      "full862": {
+        "emp_30v100_lr_p95": 0.6372,
+        "emp_30v100_lr_p97_5": 0.6639,
+        "emp_65v65_lr_p95": 0.6026,
+        "emp_65v65_lr_p97_5": 0.624,
+        "emp_65v65_rf_p95": 0.6078,
+        "emp_65v65_rf_p97_5": 0.6182,
+        "analytic_97v100_se_at_050": 0.0412,
+        "analytic_97v100_mde_80pct_1sided": 0.602,
+        "analytic_97v100_mde_80pct_2sided": 0.615
+      }
+    }
+  },
+  "dup32_metric_definition": "dup32_500k and dup32_200k_gw measure the exact-prefix 32-mer sequence collision rate (fraction of reads sharing an identical first-32-bp prefix) on genome-wide strided subsamples of 500,000 and 200,000 reads; dup32 <= 10% requires |mean_synth - mean_eval| / mean_eval <= 0.10 for both subsample budgets.",
+  "splits": {
+    "PRJNA400134_NEXTSEQ": {
+      "seed": 2501,
+      "disjointness_verified_by_sample_ids": true,
+      "counts": {
+        "seed": 2501,
+        "disjointness_verified": true,
+        "REAL_REF_30": {
+          "n": 30,
+          "n_F": 15,
+          "n_M": 15,
+          "n_screen_pos_ge4": 0,
+          "n_screen_pos_ge3_5": 0
+        },
+        "CAL_30": {
+          "n": 30,
+          "n_F": 15,
+          "n_M": 15,
+          "n_screen_pos_ge4": 0,
+          "n_screen_pos_ge3_5": 0
+        },
+        "EVAL_100": {
+          "n": 100,
+          "n_F": 50,
+          "n_M": 50,
+          "n_screen_pos_ge4": 3,
+          "n_screen_pos_ge3_5": 3
+        },
+        "unused_reserve": {
+          "n": 10,
+          "n_F": 4,
+          "n_M": 6,
+          "n_screen_pos_ge4": 0,
+          "n_screen_pos_ge3_5": 0
+        },
+        "remaining_70_screen_pos_dropped": []
+      },
+      "eval_97_screen_neg_sample_accessions": [
+        "SAMN07558838",
+        "SAMN07558839",
+        "SAMN07559017",
+        "SAMN07559021",
+        "SAMN07558922",
+        "SAMN07558924",
+        "SAMN07558868",
+        "SAMN07558871",
+        "SAMN07558875",
+        "SAMN07558799",
+        "SAMN07558852",
+        "SAMN07558991",
+        "SAMN07558763",
+        "SAMN07558757",
+        "SAMN07558808",
+        "SAMN07558718",
+        "SAMN07558719",
+        "SAMN07558722",
+        "SAMN07558723",
+        "SAMN07558880",
+        "SAMN07559039",
+        "SAMN07559043",
+        "SAMN07558980",
+        "SAMN07558866",
+        "SAMN07559045",
+        "SAMN07558755",
+        "SAMN07558753",
+        "SAMN07558747",
+        "SAMN07558918",
+        "SAMN07559098",
+        "SAMN07559102",
+        "SAMN07558784",
+        "SAMN07558826",
+        "SAMN07558822",
+        "SAMN07558821",
+        "SAMN07558820",
+        "SAMN07558819",
+        "SAMN07558818",
+        "SAMN07558786",
+        "SAMN07558785",
+        "SAMN07558766",
+        "SAMN07558765",
+        "SAMN07558762",
+        "SAMN07558761",
+        "SAMN07558901",
+        "SAMN07558906",
+        "SAMN07558710",
+        "SAMN07558707",
+        "SAMN07558744",
+        "SAMN07558737",
+        "SAMN07559129",
+        "SAMN07559148",
+        "SAMN07558835",
+        "SAMN07558836",
+        "SAMN07559009",
+        "SAMN07559008",
+        "SAMN07558929",
+        "SAMN07558706",
+        "SAMN07559091",
+        "SAMN07559095",
+        "SAMN07558771",
+        "SAMN07558772",
+        "SAMN07558767",
+        "SAMN07558769",
+        "SAMN07558770",
+        "SAMN07558796",
+        "SAMN07558788",
+        "SAMN07558793",
+        "SAMN07558782",
+        "SAMN07558890",
+        "SAMN07558964",
+        "SAMN07558729",
+        "SAMN07566453",
+        "SAMN07566558",
+        "SAMN07566578",
+        "SAMN07566433",
+        "SAMN07566180",
+        "SAMN07566149",
+        "SAMN07566193",
+        "SAMN07566190",
+        "SAMN07566191",
+        "SAMN07566277",
+        "SAMN07566532",
+        "SAMN07566164",
+        "SAMN07566155",
+        "SAMN07580292",
+        "SAMN07580691",
+        "SAMN07580688",
+        "SAMN07580329",
+        "SAMN07580421",
+        "SAMN07580644",
+        "SAMN07580266",
+        "SAMN07580314",
+        "SAMN07580334",
+        "SAMN07580375",
+        "SAMN07580288",
+        "SAMN07644166"
+      ],
+      "eval_3_screen_pos_sample_accessions": [
+        "SAMN07558694",
+        "SAMN07559049",
+        "SAMN07558790"
+      ],
+      "eval_50_t21_injection_seed": 2502,
+      "eval_50_t21_injection_sample_accessions": [
+        "SAMN07558706",
+        "SAMN07558710",
+        "SAMN07558722",
+        "SAMN07558723",
+        "SAMN07558755",
+        "SAMN07558761",
+        "SAMN07558762",
+        "SAMN07558763",
+        "SAMN07558765",
+        "SAMN07558766",
+        "SAMN07558769",
+        "SAMN07558771",
+        "SAMN07558772",
+        "SAMN07558784",
+        "SAMN07558785",
+        "SAMN07558786",
+        "SAMN07558788",
+        "SAMN07558793",
+        "SAMN07558796",
+        "SAMN07558799",
+        "SAMN07558808",
+        "SAMN07558820",
+        "SAMN07558821",
+        "SAMN07558836",
+        "SAMN07558838",
+        "SAMN07558839",
+        "SAMN07558866",
+        "SAMN07558868",
+        "SAMN07558871",
+        "SAMN07558875",
+        "SAMN07558880",
+        "SAMN07558890",
+        "SAMN07558918",
+        "SAMN07558922",
+        "SAMN07558929",
+        "SAMN07559008",
+        "SAMN07559021",
+        "SAMN07559039",
+        "SAMN07559102",
+        "SAMN07559148",
+        "SAMN07566149",
+        "SAMN07566190",
+        "SAMN07566277",
+        "SAMN07566578",
+        "SAMN07580292",
+        "SAMN07580334",
+        "SAMN07580375",
+        "SAMN07580644",
+        "SAMN07580688",
+        "SAMN07644166"
+      ],
+      "REAL_REF_30": [
+        {
+          "sample_accession": "SAMN07558923",
+          "accession": "SRR5975065",
+          "run_accession": "SRR5975065",
+          "sample_alias": "nipt_scisoon_0237",
+          "woman_key": "nipt_scisoon_0237",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558876",
+          "accession": "SRR5975077",
+          "run_accession": "SRR5975077",
+          "sample_alias": "nipt_scisoon_0190",
+          "woman_key": "nipt_scisoon_0190",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559081",
+          "accession": "SRR5975157",
+          "run_accession": "SRR5975157",
+          "sample_alias": "nipt_scisoon_0395",
+          "woman_key": "nipt_scisoon_0395",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558721",
+          "accession": "SRR5975189",
+          "run_accession": "SRR5975189",
+          "sample_alias": "nipt_scisoon_0035",
+          "woman_key": "nipt_scisoon_0035",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558882",
+          "accession": "SRR5975198",
+          "run_accession": "SRR5975198",
+          "sample_alias": "nipt_scisoon_0196",
+          "woman_key": "nipt_scisoon_0196",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558883",
+          "accession": "SRR5975201",
+          "run_accession": "SRR5975201",
+          "sample_alias": "nipt_scisoon_0197",
+          "woman_key": "nipt_scisoon_0197",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558749",
+          "accession": "SRR5975276",
+          "run_accession": "SRR5975276",
+          "sample_alias": "nipt_scisoon_0063",
+          "woman_key": "nipt_scisoon_0063",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558832",
+          "accession": "SRR5975294",
+          "run_accession": "SRR5975294",
+          "sample_alias": "nipt_scisoon_0146",
+          "woman_key": "nipt_scisoon_0146",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558780",
+          "accession": "SRR5975299",
+          "run_accession": "SRR5975299",
+          "sample_alias": "nipt_scisoon_0094",
+          "woman_key": "nipt_scisoon_0094",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559176",
+          "accession": "SRR5975315",
+          "run_accession": "SRR5975315",
+          "sample_alias": "nipt_scisoon_0490",
+          "woman_key": "nipt_scisoon_0490",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558696",
+          "accession": "SRR5975405",
+          "run_accession": "SRR5975405",
+          "sample_alias": "nipt_scisoon_0010",
+          "woman_key": "nipt_scisoon_0010",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558695",
+          "accession": "SRR5975406",
+          "run_accession": "SRR5975406",
+          "sample_alias": "nipt_scisoon_0009",
+          "woman_key": "nipt_scisoon_0009",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558932",
+          "accession": "SRR5975425",
+          "run_accession": "SRR5975425",
+          "sample_alias": "nipt_scisoon_0246",
+          "woman_key": "nipt_scisoon_0246",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559094",
+          "accession": "SRR5975443",
+          "run_accession": "SRR5975443",
+          "sample_alias": "nipt_scisoon_0408",
+          "woman_key": "nipt_scisoon_0408",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559089",
+          "accession": "SRR5975448",
+          "run_accession": "SRR5975448",
+          "sample_alias": "nipt_scisoon_0403",
+          "woman_key": "nipt_scisoon_0403",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558776",
+          "accession": "SRR5975456",
+          "run_accession": "SRR5975456",
+          "sample_alias": "nipt_scisoon_0090",
+          "woman_key": "nipt_scisoon_0090",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558933",
+          "accession": "SRR5975468",
+          "run_accession": "SRR5975468",
+          "sample_alias": "nipt_scisoon_0247",
+          "woman_key": "nipt_scisoon_0247",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558789",
+          "accession": "SRR5975469",
+          "run_accession": "SRR5975469",
+          "sample_alias": "nipt_scisoon_0103",
+          "woman_key": "nipt_scisoon_0103",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558957",
+          "accession": "SRR5975503",
+          "run_accession": "SRR5975503",
+          "sample_alias": "nipt_scisoon_0271",
+          "woman_key": "nipt_scisoon_0271",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559067",
+          "accession": "SRR5975529",
+          "run_accession": "SRR5975529",
+          "sample_alias": "nipt_scisoon_0381",
+          "woman_key": "nipt_scisoon_0381",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559068",
+          "accession": "SRR5975530",
+          "run_accession": "SRR5975530",
+          "sample_alias": "nipt_scisoon_0382",
+          "woman_key": "nipt_scisoon_0382",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566437",
+          "accession": "SRR5982522",
+          "run_accession": "SRR5982522",
+          "sample_alias": "nipt_scisoon_0853",
+          "woman_key": "nipt_scisoon_0853",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566234",
+          "accession": "SRR5982707",
+          "run_accession": "SRR5982707",
+          "sample_alias": "nipt_scisoon_0650",
+          "woman_key": "nipt_scisoon_0650",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566175",
+          "accession": "SRR5982758",
+          "run_accession": "SRR5982758",
+          "sample_alias": "nipt_scisoon_0591",
+          "woman_key": "nipt_scisoon_0591",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566514",
+          "accession": "SRR5982840",
+          "run_accession": "SRR5982840",
+          "sample_alias": "nipt_scisoon_0930",
+          "woman_key": "nipt_scisoon_0930",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580676",
+          "accession": "SRR5998047",
+          "run_accession": "SRR5998047",
+          "sample_alias": "nipt_scisoon_1445",
+          "woman_key": "nipt_scisoon_1445",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580464",
+          "accession": "SRR5998095",
+          "run_accession": "SRR5998095",
+          "sample_alias": "nipt_scisoon_1233",
+          "woman_key": "nipt_scisoon_1233",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580311",
+          "accession": "SRR5998160",
+          "run_accession": "SRR5998160",
+          "sample_alias": "nipt_scisoon_1080",
+          "woman_key": "nipt_scisoon_1080",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580320",
+          "accession": "SRR5998243",
+          "run_accession": "SRR5998243",
+          "sample_alias": "nipt_scisoon_1089",
+          "woman_key": "nipt_scisoon_1089",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07603582",
+          "accession": "SRR6002979",
+          "run_accession": "SRR6002979",
+          "sample_alias": "nipt_scisoon_1704",
+          "woman_key": "nipt_scisoon_1704",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        }
+      ],
+      "CAL_30": [
+        {
+          "sample_accession": "SAMN07558837",
+          "accession": "SRR5975046",
+          "run_accession": "SRR5975046",
+          "sample_alias": "nipt_scisoon_0151",
+          "woman_key": "nipt_scisoon_0151",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559034",
+          "accession": "SRR5975081",
+          "run_accession": "SRR5975081",
+          "sample_alias": "nipt_scisoon_0348",
+          "woman_key": "nipt_scisoon_0348",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559027",
+          "accession": "SRR5975082",
+          "run_accession": "SRR5975082",
+          "sample_alias": "nipt_scisoon_0341",
+          "woman_key": "nipt_scisoon_0341",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558797",
+          "accession": "SRR5975093",
+          "run_accession": "SRR5975093",
+          "sample_alias": "nipt_scisoon_0111",
+          "woman_key": "nipt_scisoon_0111",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558801",
+          "accession": "SRR5975097",
+          "run_accession": "SRR5975097",
+          "sample_alias": "nipt_scisoon_0115",
+          "woman_key": "nipt_scisoon_0115",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558804",
+          "accession": "SRR5975098",
+          "run_accession": "SRR5975098",
+          "sample_alias": "nipt_scisoon_0118",
+          "woman_key": "nipt_scisoon_0118",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558998",
+          "accession": "SRR5975100",
+          "run_accession": "SRR5975100",
+          "sample_alias": "nipt_scisoon_0312",
+          "woman_key": "nipt_scisoon_0312",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558997",
+          "accession": "SRR5975101",
+          "run_accession": "SRR5975101",
+          "sample_alias": "nipt_scisoon_0311",
+          "woman_key": "nipt_scisoon_0311",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559079",
+          "accession": "SRR5975159",
+          "run_accession": "SRR5975159",
+          "sample_alias": "nipt_scisoon_0393",
+          "woman_key": "nipt_scisoon_0393",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558914",
+          "accession": "SRR5975174",
+          "run_accession": "SRR5975174",
+          "sample_alias": "nipt_scisoon_0228",
+          "woman_key": "nipt_scisoon_0228",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559002",
+          "accession": "SRR5975254",
+          "run_accession": "SRR5975254",
+          "sample_alias": "nipt_scisoon_0316",
+          "woman_key": "nipt_scisoon_0316",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558754",
+          "accession": "SRR5975273",
+          "run_accession": "SRR5975273",
+          "sample_alias": "nipt_scisoon_0068",
+          "woman_key": "nipt_scisoon_0068",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558917",
+          "accession": "SRR5975280",
+          "run_accession": "SRR5975280",
+          "sample_alias": "nipt_scisoon_0231",
+          "woman_key": "nipt_scisoon_0231",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559097",
+          "accession": "SRR5975285",
+          "run_accession": "SRR5975285",
+          "sample_alias": "nipt_scisoon_0411",
+          "woman_key": "nipt_scisoon_0411",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558834",
+          "accession": "SRR5975287",
+          "run_accession": "SRR5975287",
+          "sample_alias": "nipt_scisoon_0148",
+          "woman_key": "nipt_scisoon_0148",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558783",
+          "accession": "SRR5975304",
+          "run_accession": "SRR5975304",
+          "sample_alias": "nipt_scisoon_0097",
+          "woman_key": "nipt_scisoon_0097",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558904",
+          "accession": "SRR5975336",
+          "run_accession": "SRR5975336",
+          "sample_alias": "nipt_scisoon_0218",
+          "woman_key": "nipt_scisoon_0218",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558740",
+          "accession": "SRR5975375",
+          "run_accession": "SRR5975375",
+          "sample_alias": "nipt_scisoon_0054",
+          "woman_key": "nipt_scisoon_0054",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558787",
+          "accession": "SRR5975471",
+          "run_accession": "SRR5975471",
+          "sample_alias": "nipt_scisoon_0101",
+          "woman_key": "nipt_scisoon_0101",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559063",
+          "accession": "SRR5975494",
+          "run_accession": "SRR5975494",
+          "sample_alias": "nipt_scisoon_0377",
+          "woman_key": "nipt_scisoon_0377",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558728",
+          "accession": "SRR5975510",
+          "run_accession": "SRR5975510",
+          "sample_alias": "nipt_scisoon_0042",
+          "woman_key": "nipt_scisoon_0042",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558736",
+          "accession": "SRR5975518",
+          "run_accession": "SRR5975518",
+          "sample_alias": "nipt_scisoon_0050",
+          "woman_key": "nipt_scisoon_0050",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566120",
+          "accession": "SRR5982491",
+          "run_accession": "SRR5982491",
+          "sample_alias": "nipt_scisoon_0536",
+          "woman_key": "nipt_scisoon_0536",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566440",
+          "accession": "SRR5982525",
+          "run_accession": "SRR5982525",
+          "sample_alias": "nipt_scisoon_0856",
+          "woman_key": "nipt_scisoon_0856",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566455",
+          "accession": "SRR5982801",
+          "run_accession": "SRR5982801",
+          "sample_alias": "nipt_scisoon_0871",
+          "woman_key": "nipt_scisoon_0871",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566163",
+          "accession": "SRR5982896",
+          "run_accession": "SRR5982896",
+          "sample_alias": "nipt_scisoon_0579",
+          "woman_key": "nipt_scisoon_0579",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566156",
+          "accession": "SRR5982899",
+          "run_accession": "SRR5982899",
+          "sample_alias": "nipt_scisoon_0572",
+          "woman_key": "nipt_scisoon_0572",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580344",
+          "accession": "SRR5998137",
+          "run_accession": "SRR5998137",
+          "sample_alias": "nipt_scisoon_1113",
+          "woman_key": "nipt_scisoon_1113",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580379",
+          "accession": "SRR5998321",
+          "run_accession": "SRR5998321",
+          "sample_alias": "nipt_scisoon_1148",
+          "woman_key": "nipt_scisoon_1148",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07603554",
+          "accession": "SRR6003256",
+          "run_accession": "SRR6003256",
+          "sample_alias": "nipt_scisoon_1676",
+          "woman_key": "nipt_scisoon_1676",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        }
+      ],
+      "EVAL_100": [
+        {
+          "sample_accession": "SAMN07558838",
+          "accession": "SRR5975045",
+          "run_accession": "SRR5975045",
+          "sample_alias": "nipt_scisoon_0152",
+          "woman_key": "nipt_scisoon_0152",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558839",
+          "accession": "SRR5975048",
+          "run_accession": "SRR5975048",
+          "sample_alias": "nipt_scisoon_0153",
+          "woman_key": "nipt_scisoon_0153",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559017",
+          "accession": "SRR5975052",
+          "run_accession": "SRR5975052",
+          "sample_alias": "nipt_scisoon_0331",
+          "woman_key": "nipt_scisoon_0331",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559021",
+          "accession": "SRR5975056",
+          "run_accession": "SRR5975056",
+          "sample_alias": "nipt_scisoon_0335",
+          "woman_key": "nipt_scisoon_0335",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558922",
+          "accession": "SRR5975064",
+          "run_accession": "SRR5975064",
+          "sample_alias": "nipt_scisoon_0236",
+          "woman_key": "nipt_scisoon_0236",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558924",
+          "accession": "SRR5975066",
+          "run_accession": "SRR5975066",
+          "sample_alias": "nipt_scisoon_0238",
+          "woman_key": "nipt_scisoon_0238",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558868",
+          "accession": "SRR5975071",
+          "run_accession": "SRR5975071",
+          "sample_alias": "nipt_scisoon_0182",
+          "woman_key": "nipt_scisoon_0182",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558871",
+          "accession": "SRR5975074",
+          "run_accession": "SRR5975074",
+          "sample_alias": "nipt_scisoon_0185",
+          "woman_key": "nipt_scisoon_0185",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558875",
+          "accession": "SRR5975076",
+          "run_accession": "SRR5975076",
+          "sample_alias": "nipt_scisoon_0189",
+          "woman_key": "nipt_scisoon_0189",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558799",
+          "accession": "SRR5975095",
+          "run_accession": "SRR5975095",
+          "sample_alias": "nipt_scisoon_0113",
+          "woman_key": "nipt_scisoon_0113",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558852",
+          "accession": "SRR5975105",
+          "run_accession": "SRR5975105",
+          "sample_alias": "nipt_scisoon_0166",
+          "woman_key": "nipt_scisoon_0166",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558991",
+          "accession": "SRR5975119",
+          "run_accession": "SRR5975119",
+          "sample_alias": "nipt_scisoon_0305",
+          "woman_key": "nipt_scisoon_0305",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558763",
+          "accession": "SRR5975145",
+          "run_accession": "SRR5975145",
+          "sample_alias": "nipt_scisoon_0077",
+          "woman_key": "nipt_scisoon_0077",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558757",
+          "accession": "SRR5975147",
+          "run_accession": "SRR5975147",
+          "sample_alias": "nipt_scisoon_0071",
+          "woman_key": "nipt_scisoon_0071",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558808",
+          "accession": "SRR5975164",
+          "run_accession": "SRR5975164",
+          "sample_alias": "nipt_scisoon_0122",
+          "woman_key": "nipt_scisoon_0122",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558718",
+          "accession": "SRR5975184",
+          "run_accession": "SRR5975184",
+          "sample_alias": "nipt_scisoon_0032",
+          "woman_key": "nipt_scisoon_0032",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558719",
+          "accession": "SRR5975187",
+          "run_accession": "SRR5975187",
+          "sample_alias": "nipt_scisoon_0033",
+          "woman_key": "nipt_scisoon_0033",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558722",
+          "accession": "SRR5975188",
+          "run_accession": "SRR5975188",
+          "sample_alias": "nipt_scisoon_0036",
+          "woman_key": "nipt_scisoon_0036",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558723",
+          "accession": "SRR5975191",
+          "run_accession": "SRR5975191",
+          "sample_alias": "nipt_scisoon_0037",
+          "woman_key": "nipt_scisoon_0037",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558880",
+          "accession": "SRR5975196",
+          "run_accession": "SRR5975196",
+          "sample_alias": "nipt_scisoon_0194",
+          "woman_key": "nipt_scisoon_0194",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559039",
+          "accession": "SRR5975205",
+          "run_accession": "SRR5975205",
+          "sample_alias": "nipt_scisoon_0353",
+          "woman_key": "nipt_scisoon_0353",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559043",
+          "accession": "SRR5975209",
+          "run_accession": "SRR5975209",
+          "sample_alias": "nipt_scisoon_0357",
+          "woman_key": "nipt_scisoon_0357",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558980",
+          "accession": "SRR5975213",
+          "run_accession": "SRR5975213",
+          "sample_alias": "nipt_scisoon_0294",
+          "woman_key": "nipt_scisoon_0294",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558866",
+          "accession": "SRR5975239",
+          "run_accession": "SRR5975239",
+          "sample_alias": "nipt_scisoon_0180",
+          "woman_key": "nipt_scisoon_0180",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559045",
+          "accession": "SRR5975251",
+          "run_accession": "SRR5975251",
+          "sample_alias": "nipt_scisoon_0359",
+          "woman_key": "nipt_scisoon_0359",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558755",
+          "accession": "SRR5975270",
+          "run_accession": "SRR5975270",
+          "sample_alias": "nipt_scisoon_0069",
+          "woman_key": "nipt_scisoon_0069",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558753",
+          "accession": "SRR5975272",
+          "run_accession": "SRR5975272",
+          "sample_alias": "nipt_scisoon_0067",
+          "woman_key": "nipt_scisoon_0067",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558747",
+          "accession": "SRR5975278",
+          "run_accession": "SRR5975278",
+          "sample_alias": "nipt_scisoon_0061",
+          "woman_key": "nipt_scisoon_0061",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558918",
+          "accession": "SRR5975281",
+          "run_accession": "SRR5975281",
+          "sample_alias": "nipt_scisoon_0232",
+          "woman_key": "nipt_scisoon_0232",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559098",
+          "accession": "SRR5975286",
+          "run_accession": "SRR5975286",
+          "sample_alias": "nipt_scisoon_0412",
+          "woman_key": "nipt_scisoon_0412",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559102",
+          "accession": "SRR5975290",
+          "run_accession": "SRR5975290",
+          "sample_alias": "nipt_scisoon_0416",
+          "woman_key": "nipt_scisoon_0416",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558694",
+          "accession": "SRR5975297",
+          "run_accession": "SRR5975297",
+          "sample_alias": "nipt_scisoon_0008",
+          "woman_key": "nipt_scisoon_0008",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_POS",
+          "screen_chrs_ge4": [
+            "chrX"
+          ]
+        },
+        {
+          "sample_accession": "SAMN07558784",
+          "accession": "SRR5975303",
+          "run_accession": "SRR5975303",
+          "sample_alias": "nipt_scisoon_0098",
+          "woman_key": "nipt_scisoon_0098",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558826",
+          "accession": "SRR5975305",
+          "run_accession": "SRR5975305",
+          "sample_alias": "nipt_scisoon_0140",
+          "woman_key": "nipt_scisoon_0140",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558822",
+          "accession": "SRR5975309",
+          "run_accession": "SRR5975309",
+          "sample_alias": "nipt_scisoon_0136",
+          "woman_key": "nipt_scisoon_0136",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558821",
+          "accession": "SRR5975310",
+          "run_accession": "SRR5975310",
+          "sample_alias": "nipt_scisoon_0135",
+          "woman_key": "nipt_scisoon_0135",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558820",
+          "accession": "SRR5975311",
+          "run_accession": "SRR5975311",
+          "sample_alias": "nipt_scisoon_0134",
+          "woman_key": "nipt_scisoon_0134",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558819",
+          "accession": "SRR5975312",
+          "run_accession": "SRR5975312",
+          "sample_alias": "nipt_scisoon_0133",
+          "woman_key": "nipt_scisoon_0133",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558818",
+          "accession": "SRR5975313",
+          "run_accession": "SRR5975313",
+          "sample_alias": "nipt_scisoon_0132",
+          "woman_key": "nipt_scisoon_0132",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558786",
+          "accession": "SRR5975325",
+          "run_accession": "SRR5975325",
+          "sample_alias": "nipt_scisoon_0100",
+          "woman_key": "nipt_scisoon_0100",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558785",
+          "accession": "SRR5975326",
+          "run_accession": "SRR5975326",
+          "sample_alias": "nipt_scisoon_0099",
+          "woman_key": "nipt_scisoon_0099",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558766",
+          "accession": "SRR5975327",
+          "run_accession": "SRR5975327",
+          "sample_alias": "nipt_scisoon_0080",
+          "woman_key": "nipt_scisoon_0080",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558765",
+          "accession": "SRR5975328",
+          "run_accession": "SRR5975328",
+          "sample_alias": "nipt_scisoon_0079",
+          "woman_key": "nipt_scisoon_0079",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558762",
+          "accession": "SRR5975329",
+          "run_accession": "SRR5975329",
+          "sample_alias": "nipt_scisoon_0076",
+          "woman_key": "nipt_scisoon_0076",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558761",
+          "accession": "SRR5975330",
+          "run_accession": "SRR5975330",
+          "sample_alias": "nipt_scisoon_0075",
+          "woman_key": "nipt_scisoon_0075",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558901",
+          "accession": "SRR5975337",
+          "run_accession": "SRR5975337",
+          "sample_alias": "nipt_scisoon_0215",
+          "woman_key": "nipt_scisoon_0215",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558906",
+          "accession": "SRR5975340",
+          "run_accession": "SRR5975340",
+          "sample_alias": "nipt_scisoon_0220",
+          "woman_key": "nipt_scisoon_0220",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558710",
+          "accession": "SRR5975342",
+          "run_accession": "SRR5975342",
+          "sample_alias": "nipt_scisoon_0024",
+          "woman_key": "nipt_scisoon_0024",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558707",
+          "accession": "SRR5975343",
+          "run_accession": "SRR5975343",
+          "sample_alias": "nipt_scisoon_0021",
+          "woman_key": "nipt_scisoon_0021",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559049",
+          "accession": "SRR5975357",
+          "run_accession": "SRR5975357",
+          "sample_alias": "nipt_scisoon_0363",
+          "woman_key": "nipt_scisoon_0363",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_POS",
+          "screen_chrs_ge4": [
+            "chrX"
+          ]
+        },
+        {
+          "sample_accession": "SAMN07558744",
+          "accession": "SRR5975371",
+          "run_accession": "SRR5975371",
+          "sample_alias": "nipt_scisoon_0058",
+          "woman_key": "nipt_scisoon_0058",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558737",
+          "accession": "SRR5975378",
+          "run_accession": "SRR5975378",
+          "sample_alias": "nipt_scisoon_0051",
+          "woman_key": "nipt_scisoon_0051",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559129",
+          "accession": "SRR5975382",
+          "run_accession": "SRR5975382",
+          "sample_alias": "nipt_scisoon_0443",
+          "woman_key": "nipt_scisoon_0443",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559148",
+          "accession": "SRR5975393",
+          "run_accession": "SRR5975393",
+          "sample_alias": "nipt_scisoon_0462",
+          "woman_key": "nipt_scisoon_0462",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558835",
+          "accession": "SRR5975407",
+          "run_accession": "SRR5975407",
+          "sample_alias": "nipt_scisoon_0149",
+          "woman_key": "nipt_scisoon_0149",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558836",
+          "accession": "SRR5975408",
+          "run_accession": "SRR5975408",
+          "sample_alias": "nipt_scisoon_0150",
+          "woman_key": "nipt_scisoon_0150",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559009",
+          "accession": "SRR5975417",
+          "run_accession": "SRR5975417",
+          "sample_alias": "nipt_scisoon_0323",
+          "woman_key": "nipt_scisoon_0323",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559008",
+          "accession": "SRR5975420",
+          "run_accession": "SRR5975420",
+          "sample_alias": "nipt_scisoon_0322",
+          "woman_key": "nipt_scisoon_0322",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558929",
+          "accession": "SRR5975432",
+          "run_accession": "SRR5975432",
+          "sample_alias": "nipt_scisoon_0243",
+          "woman_key": "nipt_scisoon_0243",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558706",
+          "accession": "SRR5975433",
+          "run_accession": "SRR5975433",
+          "sample_alias": "nipt_scisoon_0020",
+          "woman_key": "nipt_scisoon_0020",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559091",
+          "accession": "SRR5975446",
+          "run_accession": "SRR5975446",
+          "sample_alias": "nipt_scisoon_0405",
+          "woman_key": "nipt_scisoon_0405",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559095",
+          "accession": "SRR5975452",
+          "run_accession": "SRR5975452",
+          "sample_alias": "nipt_scisoon_0409",
+          "woman_key": "nipt_scisoon_0409",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558771",
+          "accession": "SRR5975457",
+          "run_accession": "SRR5975457",
+          "sample_alias": "nipt_scisoon_0085",
+          "woman_key": "nipt_scisoon_0085",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558772",
+          "accession": "SRR5975458",
+          "run_accession": "SRR5975458",
+          "sample_alias": "nipt_scisoon_0086",
+          "woman_key": "nipt_scisoon_0086",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558767",
+          "accession": "SRR5975461",
+          "run_accession": "SRR5975461",
+          "sample_alias": "nipt_scisoon_0081",
+          "woman_key": "nipt_scisoon_0081",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558769",
+          "accession": "SRR5975463",
+          "run_accession": "SRR5975463",
+          "sample_alias": "nipt_scisoon_0083",
+          "woman_key": "nipt_scisoon_0083",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558770",
+          "accession": "SRR5975464",
+          "run_accession": "SRR5975464",
+          "sample_alias": "nipt_scisoon_0084",
+          "woman_key": "nipt_scisoon_0084",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558796",
+          "accession": "SRR5975467",
+          "run_accession": "SRR5975467",
+          "sample_alias": "nipt_scisoon_0110",
+          "woman_key": "nipt_scisoon_0110",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558790",
+          "accession": "SRR5975470",
+          "run_accession": "SRR5975470",
+          "sample_alias": "nipt_scisoon_0104",
+          "woman_key": "nipt_scisoon_0104",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_POS",
+          "screen_chrs_ge4": [
+            "chrX"
+          ]
+        },
+        {
+          "sample_accession": "SAMN07558788",
+          "accession": "SRR5975472",
+          "run_accession": "SRR5975472",
+          "sample_alias": "nipt_scisoon_0102",
+          "woman_key": "nipt_scisoon_0102",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558793",
+          "accession": "SRR5975473",
+          "run_accession": "SRR5975473",
+          "sample_alias": "nipt_scisoon_0107",
+          "woman_key": "nipt_scisoon_0107",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558782",
+          "accession": "SRR5975477",
+          "run_accession": "SRR5975477",
+          "sample_alias": "nipt_scisoon_0096",
+          "woman_key": "nipt_scisoon_0096",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558890",
+          "accession": "SRR5975480",
+          "run_accession": "SRR5975480",
+          "sample_alias": "nipt_scisoon_0204",
+          "woman_key": "nipt_scisoon_0204",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558964",
+          "accession": "SRR5975502",
+          "run_accession": "SRR5975502",
+          "sample_alias": "nipt_scisoon_0278",
+          "woman_key": "nipt_scisoon_0278",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558729",
+          "accession": "SRR5975511",
+          "run_accession": "SRR5975511",
+          "sample_alias": "nipt_scisoon_0043",
+          "woman_key": "nipt_scisoon_0043",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566453",
+          "accession": "SRR5982451",
+          "run_accession": "SRR5982451",
+          "sample_alias": "nipt_scisoon_0869",
+          "woman_key": "nipt_scisoon_0869",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566558",
+          "accession": "SRR5982542",
+          "run_accession": "SRR5982542",
+          "sample_alias": "nipt_scisoon_0974",
+          "woman_key": "nipt_scisoon_0974",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566578",
+          "accession": "SRR5982602",
+          "run_accession": "SRR5982602",
+          "sample_alias": "nipt_scisoon_0994",
+          "woman_key": "nipt_scisoon_0994",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566433",
+          "accession": "SRR5982653",
+          "run_accession": "SRR5982653",
+          "sample_alias": "nipt_scisoon_0849",
+          "woman_key": "nipt_scisoon_0849",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566180",
+          "accession": "SRR5982734",
+          "run_accession": "SRR5982734",
+          "sample_alias": "nipt_scisoon_0596",
+          "woman_key": "nipt_scisoon_0596",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566149",
+          "accession": "SRR5982740",
+          "run_accession": "SRR5982740",
+          "sample_alias": "nipt_scisoon_0565",
+          "woman_key": "nipt_scisoon_0565",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566193",
+          "accession": "SRR5982762",
+          "run_accession": "SRR5982762",
+          "sample_alias": "nipt_scisoon_0609",
+          "woman_key": "nipt_scisoon_0609",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566190",
+          "accession": "SRR5982773",
+          "run_accession": "SRR5982773",
+          "sample_alias": "nipt_scisoon_0606",
+          "woman_key": "nipt_scisoon_0606",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566191",
+          "accession": "SRR5982776",
+          "run_accession": "SRR5982776",
+          "sample_alias": "nipt_scisoon_0607",
+          "woman_key": "nipt_scisoon_0607",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566277",
+          "accession": "SRR5982787",
+          "run_accession": "SRR5982787",
+          "sample_alias": "nipt_scisoon_0693",
+          "woman_key": "nipt_scisoon_0693",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566532",
+          "accession": "SRR5982829",
+          "run_accession": "SRR5982829",
+          "sample_alias": "nipt_scisoon_0948",
+          "woman_key": "nipt_scisoon_0948",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566164",
+          "accession": "SRR5982897",
+          "run_accession": "SRR5982897",
+          "sample_alias": "nipt_scisoon_0580",
+          "woman_key": "nipt_scisoon_0580",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566155",
+          "accession": "SRR5982898",
+          "run_accession": "SRR5982898",
+          "sample_alias": "nipt_scisoon_0571",
+          "woman_key": "nipt_scisoon_0571",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580292",
+          "accession": "SRR5997862",
+          "run_accession": "SRR5997862",
+          "sample_alias": "nipt_scisoon_1061",
+          "woman_key": "nipt_scisoon_1061",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580691",
+          "accession": "SRR5997881",
+          "run_accession": "SRR5997881",
+          "sample_alias": "nipt_scisoon_1460",
+          "woman_key": "nipt_scisoon_1460",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580688",
+          "accession": "SRR5997890",
+          "run_accession": "SRR5997890",
+          "sample_alias": "nipt_scisoon_1457",
+          "woman_key": "nipt_scisoon_1457",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580329",
+          "accession": "SRR5997895",
+          "run_accession": "SRR5997895",
+          "sample_alias": "nipt_scisoon_1098",
+          "woman_key": "nipt_scisoon_1098",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580421",
+          "accession": "SRR5997904",
+          "run_accession": "SRR5997904",
+          "sample_alias": "nipt_scisoon_1190",
+          "woman_key": "nipt_scisoon_1190",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580644",
+          "accession": "SRR5997944",
+          "run_accession": "SRR5997944",
+          "sample_alias": "nipt_scisoon_1413",
+          "woman_key": "nipt_scisoon_1413",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580266",
+          "accession": "SRR5997963",
+          "run_accession": "SRR5997963",
+          "sample_alias": "nipt_scisoon_1035",
+          "woman_key": "nipt_scisoon_1035",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580314",
+          "accession": "SRR5998251",
+          "run_accession": "SRR5998251",
+          "sample_alias": "nipt_scisoon_1083",
+          "woman_key": "nipt_scisoon_1083",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580334",
+          "accession": "SRR5998262",
+          "run_accession": "SRR5998262",
+          "sample_alias": "nipt_scisoon_1103",
+          "woman_key": "nipt_scisoon_1103",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580375",
+          "accession": "SRR5998317",
+          "run_accession": "SRR5998317",
+          "sample_alias": "nipt_scisoon_1144",
+          "woman_key": "nipt_scisoon_1144",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580288",
+          "accession": "SRR5998331",
+          "run_accession": "SRR5998331",
+          "sample_alias": "nipt_scisoon_1057",
+          "woman_key": "nipt_scisoon_1057",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07644166",
+          "accession": "SRR6036778",
+          "run_accession": "SRR6036778",
+          "sample_alias": "nipt_scisoon_2774",
+          "woman_key": "nipt_scisoon_2774",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        }
+      ],
+      "unused_reserve": [
+        {
+          "sample_accession": "SAMN07559033",
+          "accession": "SRR5975080",
+          "run_accession": "SRR5975080",
+          "sample_alias": "nipt_scisoon_0347",
+          "woman_key": "nipt_scisoon_0347",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558977",
+          "accession": "SRR5975214",
+          "run_accession": "SRR5975214",
+          "sample_alias": "nipt_scisoon_0291",
+          "woman_key": "nipt_scisoon_0291",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558900",
+          "accession": "SRR5975332",
+          "run_accession": "SRR5975332",
+          "sample_alias": "nipt_scisoon_0214",
+          "woman_key": "nipt_scisoon_0214",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558709",
+          "accession": "SRR5975341",
+          "run_accession": "SRR5975341",
+          "sample_alias": "nipt_scisoon_0023",
+          "woman_key": "nipt_scisoon_0023",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558930",
+          "accession": "SRR5975431",
+          "run_accession": "SRR5975431",
+          "sample_alias": "nipt_scisoon_0244",
+          "woman_key": "nipt_scisoon_0244",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558705",
+          "accession": "SRR5975434",
+          "run_accession": "SRR5975434",
+          "sample_alias": "nipt_scisoon_0019",
+          "woman_key": "nipt_scisoon_0019",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07559096",
+          "accession": "SRR5975451",
+          "run_accession": "SRR5975451",
+          "sample_alias": "nipt_scisoon_0410",
+          "woman_key": "nipt_scisoon_0410",
+          "inferred_sex": "M",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07558893",
+          "accession": "SRR5975485",
+          "run_accession": "SRR5975485",
+          "sample_alias": "nipt_scisoon_0207",
+          "woman_key": "nipt_scisoon_0207",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07566576",
+          "accession": "SRR5982604",
+          "run_accession": "SRR5982604",
+          "sample_alias": "nipt_scisoon_0992",
+          "woman_key": "nipt_scisoon_0992",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        },
+        {
+          "sample_accession": "SAMN07580470",
+          "accession": "SRR5998092",
+          "run_accession": "SRR5998092",
+          "sample_alias": "nipt_scisoon_1239",
+          "woman_key": "nipt_scisoon_1239",
+          "inferred_sex": "F",
+          "screen_flag": "SCREEN_NEG",
+          "screen_chrs_ge4": []
+        }
+      ]
+    },
+    "PRJNA215135_FROZEN_REGRESSION": {
+      "cal_euploids": [
+        "SRR5605776",
+        "SRR5605780",
+        "SRR5605782",
+        "SRR5605784",
+        "SRR5605785",
+        "SRR5605786",
+        "SRR5605787",
+        "SRR5605788"
+      ],
+      "excluded_cal_replicates": [
+        "SRR5605777",
+        "SRR5605781",
+        "SRR5605783"
+      ],
+      "eval_euploids": [
+        "SRR5605791",
+        "SRR5605792",
+        "SRR5605793",
+        "SRR5605794",
+        "SRR5605795",
+        "SRR5605796",
+        "SRR5605797",
+        "SRR5605798",
+        "SRR5605799"
+      ],
+      "eval_t21_unique": [
+        "SRR5605772",
+        "SRR5605774",
+        "SRR5605778",
+        "SRR5605789",
+        "SRR5605790",
+        "SRR5605800"
+      ],
+      "eval_t21_replicates": [
+        "SRR5605773",
+        "SRR5605775",
+        "SRR5605779"
+      ]
+    }
+  },
+  "pass_bars": {
+    "V25_1A_headline_per_patient_fpr_eval97_le": 0.021,
+    "V25_1A_per_patient_fpr_margin_vs_real_ref30_le": 0.02,
+    "V25_1A_per_call_non_independent_fpr_lt": 0.005,
+    "V25_1A_wg_z_sd_range": [
+      0.75,
+      1.35
+    ],
+    "V25_1A_wg_z_abs_mean_le": 0.3,
+    "V25_1A_resolutions": [
+      "1Mb",
+      "100kb"
+    ],
+    "V25_1A_require_unfiltered_eval100_concordance_reported": true,
+    "V25_1A_power_note": "0/100 patients has ~3.70% Wilson / 2.95% exact Clopper-Pearson 95% upper bound (0/97: 3.81% / 3.04%); does NOT certify <1% per-patient FPR.",
+    "V25_1B_FF4": {
+      "fetal_fraction": 0.04,
+      "chr21_dosage_multiplier": 1.02,
+      "n_spiked_eval97_samples": 50,
+      "depth": "native PRJNA400134 depth (median 10.09M mapped / 8.40M WX autosome reads, ~0.25x)",
+      "bin_sizes": [
+        "1Mb",
+        "100kb"
+      ],
+      "specificity_operating_point": "99.0% empirical whole-genome specificity (99th percentile of positive autosome Z across unspiked EVAL_97 = 2,134 calls, computed per panel)",
+      "min_sensitivity": 0.95,
+      "max_shortfall_vs_real_ref30": 0.05
+    },
+    "V25_1B_FF2": {
+      "fetal_fraction": 0.02,
+      "chr21_dosage_multiplier": 1.01,
+      "n_spiked_eval97_samples": 50,
+      "depth": "native PRJNA400134 depth (median 10.09M mapped / 8.40M WX autosome reads, ~0.25x)",
+      "bin_sizes": [
+        "1Mb",
+        "100kb"
+      ],
+      "specificity_operating_point": "99.0% empirical whole-genome specificity (99th percentile of positive autosome Z across unspiked EVAL_97 = 2,134 calls, computed per panel)",
+      "min_sensitivity": 0.6,
+      "max_shortfall_vs_real_ref30": 0.15
+    },
+    "V25_REG_non_regression_only": {
+      "not_generalization_evidence": true,
+      "per_patient_fpr_eq": 0.0,
+      "chr21_eu_abs3_le": 1,
+      "1Mb_null_ratios_median_bin_sd_le": 0.018,
+      "1Mb_eval9_chr21_ratio_mean_sd_le": 0.004,
+      "reported_diagnostic_only_not_pass_bars": [
+        "SRR5605772 empirical EVAL9-calibrated chr21 Z (1Mb & 100kb) and ratio.mean",
+        "16M in-silico FF=2% and FF=4% sensitivity at 99% WG specificity (1Mb & 100kb)"
+      ]
+    },
+    "V25_2A_auto22_wx_and_m1_lr_rf_auc_le": 0.65,
+    "V25_2B_qc_and_qc_depth_lr_rf_auc_le": 0.65,
+    "V25_2B_qc8_median_sd_ratio_vs_eval_range": [
+      0.75,
+      1.35
+    ],
+    "V25_2B_qc8_individual_sd_ratio_vs_eval_range": [
+      0.5,
+      2.0
+    ],
+    "V25_2C_end4_kmer4_full862_lr_rf_auc_le": 0.7,
+    "V25_2C_kmer4_max_abs_d_le": 1.5,
+    "V25_2C_dup32_200k_gw_and_500k_rel_err_le": 0.1,
+    "V25_adversarial_wording_policy": "Passing V25-2A/2B/2C means '5-fold CV AUC at or below the pre-registered bar', NOT 'indistinguishable'.",
+    "V25_DEV_FP_validate_fast_path_on_cal30": true
+  }
+}

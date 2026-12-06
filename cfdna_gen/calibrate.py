@@ -1511,19 +1511,58 @@ def _extract_file_identifiers(path_like: Union[str, Path]) -> Tuple[str, set[str
     return abs_p, ids
 
 
+def repo_relative_path(path: Union[str, Path], repo_root: Union[str, Path]) -> str:
+    """Record a path relative to the repository. Absolute paths outside it are refused."""
+    resolved = Path(path).resolve()
+    root = Path(repo_root).resolve()
+    try:
+        return resolved.relative_to(root).as_posix()
+    except ValueError as exc:
+        raise ValueError(f"refusing to record a path outside the repo: {path}") from exc
+
+
+def dedupe_audit_records(audit_path: Union[str, Path]) -> int:
+    """Keep the last JSONL record for each run_id. Return how many rows were dropped."""
+    ap = Path(audit_path)
+    raw_lines = [line for line in ap.read_text(encoding="utf-8").splitlines() if line.strip()]
+    kept_line: Dict[str, str] = {}
+    order: List[str] = []
+    dropped = 0
+    for line in raw_lines:
+        rec = json.loads(line)
+        run_id = str(rec.get("run_id", ""))
+        if run_id in kept_line:
+            dropped += 1
+        else:
+            order.append(run_id)
+        kept_line[run_id] = line
+    ap.write_text("".join(kept_line[run_id] + "\n" for run_id in order), encoding="utf-8")
+    return dropped
+
+
 def log_calibration_inputs(
     audit_path: Union[str, Path],
     run_id: str,
     files: Sequence[Union[str, Path]],
     extra: Optional[Dict[str, Any]] = None,
+    repo_root: Union[str, Path, None] = None,
 ) -> Dict[str, Any]:
-    """Append an immutable JSONL audit record listing all calibration input files with size & mtime."""
+    """Append one JSONL audit record. ``run_id`` must be new. Paths are repo-relative."""
     ap = Path(audit_path)
     ap.parent.mkdir(parents=True, exist_ok=True)
+    if repo_root is None:
+        raise ValueError("repo_root is required so audit paths stay repo-relative")
+    if ap.exists():
+        for line in ap.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            prior = json.loads(line)
+            if str(prior.get("run_id")) == str(run_id):
+                raise ValueError(f"run_id {run_id} is already in {ap}; each run needs a new run_id")
     entries: List[Dict[str, Any]] = []
     for f in files:
         p = Path(f)
-        abs_p = str(p.resolve())
+        rel = repo_relative_path(p, repo_root)
         if p.exists():
             st = p.stat()
             size_b = int(st.st_size)
@@ -1533,8 +1572,7 @@ def log_calibration_inputs(
             mtime = ""
         entries.append(
             {
-                "path": str(f),
-                "abs_path": abs_p,
+                "path": rel,
                 "size_bytes": size_b,
                 "mtime_utc": mtime,
             }

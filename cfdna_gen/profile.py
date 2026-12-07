@@ -215,6 +215,8 @@ class FragmentomicsProfile:
     # and optional periodic dinucleotide log-weights (L_flank - 1, 16)
     flank_log_weights: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
     flank_dinuc_log_weights: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
+    # M3.3 interior 4-mer log-weights (256,) summed across offsets 7..46 (40 interior sliding 4-mers)
+    interior_kmer4_log_weights: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
     # M2.3c optional public-track NDR depletion (e.g. UCSC cpgIslandExt global [start, end) intervals)
     cgi_intervals_global: np.ndarray = field(default_factory=lambda: np.zeros((0, 2), dtype=np.int64))
     cgi_depletion_weight: float = 1.0
@@ -302,6 +304,7 @@ class FragmentomicsProfile:
     phys_latent_qc_names: List[str] = field(default_factory=list)
     phys_latent_qc_basis: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
     phys_latent_qc_center: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    phys_latent_qc_resid_sd: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
     phys_latent_sat_basis: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
     phys_latent_sat_center: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
     repeat_pool_class_ids: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.uint8))
@@ -589,6 +592,13 @@ class FragmentomicsProfile:
         m_qc = len(self.phys_latent_qc_names)
         if m_qc > 0 and self.phys_latent_qc_basis.shape == (k, m_qc):
             raw_qc = z @ self.phys_latent_qc_basis.astype(np.float64)
+            if (
+                z_override is None
+                and len(self.phys_latent_qc_resid_sd) == m_qc
+                and np.any(self.phys_latent_qc_resid_sd > 0.0)
+            ):
+                eps_qc = np.clip(rng.normal(0.0, 1.0, size=m_qc), -2.5, 2.5)
+                raw_qc = raw_qc + eps_qc * self.phys_latent_qc_resid_sd.astype(np.float64)
             ctr_qc = (
                 self.phys_latent_qc_center.astype(np.float64)
                 if len(self.phys_latent_qc_center) == m_qc
@@ -806,6 +816,7 @@ class FragmentomicsProfile:
             "comp_gc_cpg_weights": np.asarray(self.comp_gc_cpg_weights, dtype=np.float64),
             "flank_log_weights": np.asarray(self.flank_log_weights, dtype=np.float64),
             "flank_dinuc_log_weights": np.asarray(self.flank_dinuc_log_weights, dtype=np.float64),
+            "interior_kmer4_log_weights": np.asarray(self.interior_kmer4_log_weights, dtype=np.float64),
             "cgi_intervals_global": np.asarray(self.cgi_intervals_global, dtype=np.int64),
             "q_mean_r1": self.q_mean_r1.astype(np.float32),
             "q_mean_r2": self.q_mean_r2.astype(np.float32),
@@ -837,6 +848,7 @@ class FragmentomicsProfile:
             "phys_latent_dinuc_center": np.asarray(self.phys_latent_dinuc_center, dtype=np.float32),
             "phys_latent_qc_basis": np.asarray(self.phys_latent_qc_basis, dtype=np.float64),
             "phys_latent_qc_center": np.asarray(self.phys_latent_qc_center, dtype=np.float64),
+            "phys_latent_qc_resid_sd": np.asarray(self.phys_latent_qc_resid_sd, dtype=np.float64),
             "phys_latent_sat_basis": np.asarray(self.phys_latent_sat_basis, dtype=np.float64),
             "phys_latent_sat_center": np.asarray(self.phys_latent_sat_center, dtype=np.float64),
             "repeat_pool_class_ids": np.asarray(self.repeat_pool_class_ids, dtype=np.uint8),
@@ -1018,6 +1030,11 @@ class FragmentomicsProfile:
             if "flank_dinuc_log_weights" in arrs.files
             else np.zeros((0, 0), dtype=np.float64)
         )
+        interior_kmer4_log_weights = (
+            arrs["interior_kmer4_log_weights"].astype(np.float64)
+            if "interior_kmer4_log_weights" in arrs.files
+            else np.zeros(0, dtype=np.float64)
+        )
         cgi_intervals_global = (
             arrs["cgi_intervals_global"].astype(np.int64)
             if "cgi_intervals_global" in arrs.files
@@ -1098,6 +1115,11 @@ class FragmentomicsProfile:
             if "phys_latent_qc_center" in arrs.files
             else np.zeros(0, dtype=np.float64)
         )
+        phys_latent_qc_resid_sd = (
+            arrs["phys_latent_qc_resid_sd"].astype(np.float64)
+            if "phys_latent_qc_resid_sd" in arrs.files
+            else np.zeros(0, dtype=np.float64)
+        )
         phys_latent_sat_basis = (
             arrs["phys_latent_sat_basis"].astype(np.float64)
             if "phys_latent_sat_basis" in arrs.files
@@ -1144,6 +1166,7 @@ class FragmentomicsProfile:
             comp_cpg_max=int(meta.get("comp_cpg_max", 2)),
             flank_log_weights=flank_log_weights,
             flank_dinuc_log_weights=flank_dinuc_log_weights,
+            interior_kmer4_log_weights=interior_kmer4_log_weights,
             cgi_intervals_global=cgi_intervals_global,
             cgi_depletion_weight=float(meta.get("cgi_depletion_weight", 1.0)),
             proposal_block_size=int(meta.get("proposal_block_size", 250)),
@@ -1222,6 +1245,7 @@ class FragmentomicsProfile:
             phys_latent_qc_names=[str(x) for x in meta.get("phys_latent_qc_names", [])],
             phys_latent_qc_basis=phys_latent_qc_basis,
             phys_latent_qc_center=phys_latent_qc_center,
+            phys_latent_qc_resid_sd=phys_latent_qc_resid_sd,
             phys_latent_sat_basis=phys_latent_sat_basis,
             phys_latent_sat_center=phys_latent_sat_center,
             repeat_pool_class_ids=repeat_pool_class_ids,

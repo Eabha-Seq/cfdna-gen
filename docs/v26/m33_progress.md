@@ -47,3 +47,23 @@
   2. **`gc_hist` OOF `0.960`:** Driven purely by `gc_46 (-0.694)` and `gc_47 (-0.496)` (still clamped at `comp_gc_max = 45`) plus `gc_50` under-dispersion (`SD_rat = 0.464`, because `polyg_early_rate` was bottlenecked through shared `K=3..4` factors). Fix: widen `comp_gc_max → 47` + independent orthogonal QC variance for `polyg_early_rate`.
   3. **RF importances across all blocks:** Top splits are zero-mean under-dispersed features (`pb_p7_G/pb_p8_T` `SD_rat = 0.46–0.52` missing a cleavage-adjacent `pos 7..10` flank latent basis; `end4`/`end_dinuc` `SD_rat = 0.47–0.65` from `K=3` fold drops).
 - **Decision:** **KEEP** `polyg_early` infrastructure, wide `comp_gc`, and `dup32` calibration; **REVERT** unpaired MC deconvolution in favor of CRN paired deconvolution; next implement **Exp 2** (exact interior 4-mer sequence model `interior_kmer4_log_weights[256]` + CRN deconvolution + `comp_gc[0..47]` + `pos 7..10` flank latent basis).
+
+---
+
+## Exp 2 — `interior_kmer4` + Paired CRN + Full-Depth Targets + `gc[0..47]` + `qc_resid_sd` (2026-12-07)
+
+**What we tried & why:**
+1. Wired exact 256-dim `interior_kmer4_log_weights` (offsets `7..46`, 64-state Viterbi DP bound + O(1)/bp `float64` prefix-sum `build_genome_block_max` on CPU & GPU, zero-bias parity verified across `B=0` vs `B=64` on CPU & CUDA) into GPU IPF (`fit_joint_end7_comp_flank_table`, `k4_l1 = 0.00023–0.00026`).
+2. Replaced Exp 1's noisy 500k `mat_cal` targets and unpaired 8M MC deconvolution with full-depth (~18M reads/sample) `m2_cal30_audit.npz` targets (`end7_all`, `gc_cpg_all`, `posbase_all`, `kmer4_by_cat`) + exact **Paired CRN** post-acceptance channel deconvolution on 4M base-accepted reads (~400× variance reduction).
+3. Extended `comp_gc` to `[0, 47]` (with genomic-CpG within-row prior for `gc >= 39`), added 5th cleavage-adjacent flank latent basis `exp(-(p-7)/2)`, added exact orthogonal QC residual variance (`qc_resid_names=("polyg_early_rate", "dup_mean")`), and calibrated exact linear SD for `dup_mean`.
+
+**5-fold OOF vs in-sample results (`100 × 2M` latON/fold, `0` unscored reads, `acc = 12.89–13.20%`):**
+- `CG` rel excess: `+0.5413%` (OOF pooled; `+1.1694%` on `full30`), `dup32`: Glass `+0.057`, `SD_rat = 1.099`, `gc_50 SD_rat = 0.765`.
+- `end4`: **OOF LR `0.5390` `[0.4093, 0.6763]`** (in `0.3507`, dLR `+0.1883`), OOF RF `0.8713` `[0.7957, 0.9360]` (in `0.8603`), `G_oof = 0.0383`, `SD = 0.831`.
+- `end_dinuc`: **OOF LR `0.5270` `[0.3796, 0.6687]`** (in `0.3330`, dLR `+0.1940`), OOF RF `0.8387` `[0.7617, 0.9100]` (in `0.7277`), `G_oof = 0.0380`, `SD = 0.881`.
+- `posbase`: OOF LR `0.8157` `[0.7137, 0.9040]` (in `0.5090`, dLR `+0.3067`), **OOF RF `0.7607` `[0.6710, 0.8477]`** (in `0.6163`), `G_oof = 0.0540`, `SD = 1.013`.
+- `gc_hist`: OOF LR `0.8353` `[0.7440, 0.9100]` (in `0.6510`, dLR `+0.1843`), OOF RF `0.8307` `[0.7370, 0.9073]` (in `0.7617`), `G_oof = 0.0743`, `SD = 1.000`.
+- `kmer4`: OOF LR `0.9547` `[0.9120, 0.9860]` (in `0.8117`, dLR `+0.1430`), OOF RF `0.9457` `[0.9010, 0.9790]` (in `0.8763`), `G_oof = 0.0676`, `SD = 0.967`.
+- `full862`: OOF LR `0.9523` `[0.8980, 0.9903]` (in **`0.6503`**, dLR `+0.3020`), OOF RF `0.9373` `[0.8950, 0.9717]` (in `0.8950`), `G_oof = 0.0514`, `SD = 0.910`.
+
+**Verdict: KEEP** (huge win across every single block: `end4` & `end_dinuc` OOF LR dropped to `0.53–0.54`, `posbase` OOF RF to `0.76`, `dup32` nailed at `+0.057` / `SD 1.10`, `full862` in-sample LR `1.00 → 0.65`). Two clear bugs/gaps found for Exp 3: (1) pre-acceptance germline SNPs (`p=0.001, Ti=0.68`) create `+1.18%` CG not yet included in Paired CRN, plus `cpg_max=4` truncation pushed `psi[*CG*]` to the `+0.04` clamp (slowing GPU generation from `80s → 153s`); (2) top RF splits are all low-SD features (`SD_rat = 0.35–0.65`) caused by flat ridge `lam=5e-4` crushing rare `*CG*` motifs, `repeat_pool_rate`/`sat_shares` bottlenecked in `K=3`, and `gc_u` clipped at `gc = 10.5..30.5`.

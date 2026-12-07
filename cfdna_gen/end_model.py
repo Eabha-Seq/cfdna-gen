@@ -77,6 +77,75 @@ def compute_comp_bin_index(
     return gb, cb, gb * n_cpg + cb
 
 
+_KMER4_RC_LUT_NP = np.array(
+    [
+        (((3 - (i & 3)) << 6) | ((3 - ((i >> 2) & 3)) << 4) | ((3 - ((i >> 4) & 3)) << 2) | (3 - ((i >> 6) & 3)))
+        for i in range(256)
+    ],
+    dtype=np.int32,
+)
+
+
+def viterbi_max_kmer4_np(kmer4_log_weights: Optional[np.ndarray], n_steps: int = 40) -> float:
+    """Exact 64-state Viterbi DP supremum `max_{x} sum_{j=0}^{n_steps-1} psi[k4_j]` over all ACGT strings."""
+    if kmer4_log_weights is None or np.asarray(kmer4_log_weights).size == 0 or int(n_steps) <= 0:
+        return 0.0
+    psi = np.asarray(kmer4_log_weights, dtype=np.float64).reshape(256)
+    if not np.any(psi):
+        return 0.0
+    # State s in 0..63 encodes last 3 bases (b_{t-2}, b_{t-1}, b_t).
+    # Transition s -> next_s = ((s & 15) << 2) | b with 4-mer code (s << 2) | b.
+    dp = np.zeros(64, dtype=np.float64)
+    # Vectorized step: for each next_s in 0..63, predecessors are prev_s = (b0 << 4) | (next_s >> 2) for b0 in 0..3
+    next_s = np.arange(64, dtype=np.int32)
+    prev_s = (np.arange(4, dtype=np.int32)[:, None] << 4) | (next_s[None, :] >> 2)  # [4, 64]
+    k4_code = (np.arange(4, dtype=np.int32)[:, None] << 6) | next_s[None, :]  # [4, 64]
+    step_w = psi[k4_code]  # [4, 64]
+    for _ in range(int(n_steps)):
+        dp = (dp[prev_s] + step_w).max(axis=0)
+    return float(dp.max())
+
+
+def eval_kmer4_logw_np(
+    x: np.ndarray,
+    interior_kmer4_log_weights: Optional[np.ndarray],
+    k_end: int = 7,
+) -> np.ndarray:
+    """Evaluate exact interior 4-mer log-weight `sum_{j=k_end}^{46} psi[k4_j]` on N-free uint8 `[N, >=50]`."""
+    n = int(x.shape[0])
+    out = np.zeros(n, dtype=np.float64)
+    if interior_kmer4_log_weights is None or np.asarray(interior_kmer4_log_weights).size == 0:
+        return out
+    kv = min(int(x.shape[1]), 50)
+    j0 = max(0, int(k_end))
+    if kv < j0 + 4:
+        return out
+    psi = np.asarray(interior_kmer4_log_weights, dtype=np.float64).reshape(256)
+    xi = x[:, j0:kv].astype(np.int32)
+    k4 = (xi[:, :-3] << 6) | (xi[:, 1:-2] << 4) | (xi[:, 2:-1] << 2) | xi[:, 3:]
+    return psi[k4].sum(axis=1)
+
+
+def eval_kmer4_logw_torch(
+    x: Any,
+    interior_kmer4_t: Any,
+    k_end: int = 7,
+) -> Any:
+    """Evaluate exact interior 4-mer log-weight `sum_{j=k_end}^{46} psi[k4_j]` on GPU/torch `[N, >=50]`."""
+    import torch
+
+    dev = x.device
+    if interior_kmer4_t is None or interior_kmer4_t.numel() == 0:
+        return torch.zeros(x.shape[0], device=dev, dtype=torch.float32)
+    kv = min(int(x.shape[1]), 50)
+    j0 = max(0, int(k_end))
+    if kv < j0 + 4:
+        return torch.zeros(x.shape[0], device=dev, dtype=torch.float32)
+    xi = x[:, j0:kv].long()
+    k4 = (xi[:, :-3] << 6) | (xi[:, 1:-2] << 4) | (xi[:, 2:-1] << 2) | xi[:, 3:]
+    return interior_kmer4_t[k4].sum(dim=1)
+
+
 def compute_exact_combined_max(
     w_end: Optional[np.ndarray],
     w_comp: Optional[np.ndarray],
@@ -86,6 +155,7 @@ def compute_exact_combined_max(
     cpg_max: int = 2,
     flank_log_weights: Optional[np.ndarray] = None,
     flank_dinuc_log_weights: Optional[np.ndarray] = None,
+    interior_kmer4_log_weights: Optional[np.ndarray] = None,
 ) -> Tuple[Optional[np.ndarray], float]:
     """Compute exact combinatorial upper bound `W_max_true` over ALL 4^K ACGT strings.
 
@@ -105,7 +175,8 @@ def compute_exact_combined_max(
     has_comp = w_comp is not None and np.asarray(w_comp).size > 0
     has_flank = flank_log_weights is not None and np.asarray(flank_log_weights).size > 0
     has_fdinuc = flank_dinuc_log_weights is not None and np.asarray(flank_dinuc_log_weights).size > 0
-    if not has_end and not has_comp and not has_flank and not has_fdinuc:
+    has_ik4 = interior_kmer4_log_weights is not None and np.asarray(interior_kmer4_log_weights).size > 0
+    if not has_end and not has_comp and not has_flank and not has_fdinuc and not has_ik4:
         return None, 0.0
 
     if has_end:
@@ -137,17 +208,25 @@ def compute_exact_combined_max(
         n_gc = 0
         n_cpg = 0
 
+    ik4_mult = (
+        float(np.exp(viterbi_max_kmer4_np(interior_kmer4_log_weights, n_steps=max(0, 47 - k_end))))
+        if has_ik4
+        else 1.0
+    )
+
     # Fast path when no flank terms are active (exact M1/M2 behavior)
     if not has_flank and not has_fdinuc:
         if not has_comp:
+            if not has_end:
+                return None, ik4_mult
             assert we is not None
-            w_max = float(we.max())
+            w_max = float(we.max()) * ik4_mult
             if w_max <= 0.0:
                 raise ValueError("w_end must have max > 0")
-            return np.ones(n_end, dtype=np.float64), w_max
+            return np.full(n_end, ik4_mult, dtype=np.float64), w_max
         assert wc is not None
         if not has_end:
-            w_max = float(wc.max())
+            w_max = float(wc.max()) * ik4_mult
             if w_max <= 0.0:
                 raise ValueError("w_comp must have max > 0")
             return None, w_max
@@ -169,7 +248,7 @@ def compute_exact_combined_max(
                 c_lo_b = min(c_k, int(cpg_max))
                 mask = (k_gc == g_k) & (k_cpg == c_k)
                 if mask.any():
-                    m_comp[mask] = float(wc[g_lo_b : g_hi_b + 1, c_lo_b:].max())
+                    m_comp[mask] = float(wc[g_lo_b : g_hi_b + 1, c_lo_b:].max()) * ik4_mult
         w_max_true = float((we * m_comp).max())
         if w_max_true <= 0.0:
             raise ValueError("Combined (w_end * w_comp) table has zero maximum weight")
@@ -252,7 +331,7 @@ def compute_exact_combined_max(
         for b0 in range(4):
             g0 = 1 if b0 in (1, 2) else 0
             best_log = max(best_log, float(beta[0, b0] + V[b0, g0, 0]))
-        w_max_true = float(np.exp(best_log))
+        w_max_true = float(np.exp(best_log)) * ik4_mult
         if w_max_true <= 0.0:
             raise ValueError("Combined (w_comp * flank) table has zero maximum weight")
         return None, w_max_true
@@ -270,7 +349,7 @@ def compute_exact_combined_max(
     last_b = b_cols[k_end - 1]
 
     v_end = V[last_b, k_gc, k_cpg_c]
-    m_tail = np.where(v_end > -1e20, np.exp(np.minimum(v_end, 500.0)), 0.0)
+    m_tail = np.where(v_end > -1e20, np.exp(np.minimum(v_end, 500.0)), 0.0) * ik4_mult
     w_max_true = float((we * m_tail).max())
     if w_max_true <= 0.0:
         raise ValueError("Combined (w_end * w_comp * flank) table has zero maximum weight")
@@ -282,8 +361,9 @@ def eval_flank_logw_np(
     flank_log_weights: Optional[np.ndarray],
     flank_dinuc_log_weights: Optional[np.ndarray] = None,
     k_end: int = 7,
+    interior_kmer4_log_weights: Optional[np.ndarray] = None,
 ) -> np.ndarray:
-    """Evaluate exact flank log-weight for N-free uint8 `[N, >=L]` sequence array."""
+    """Evaluate exact flank (+ optional interior 4-mer) log-weight for N-free uint8 `[N, >=L]` array."""
     n = int(x.shape[0])
     out = np.zeros(n, dtype=np.float64)
     if flank_log_weights is not None and flank_log_weights.size > 0:
@@ -299,6 +379,8 @@ def eval_flank_logw_np(
             d16 = (x[:, j0:Ld].astype(np.int32) << 2) | x[:, j0 + 1 : Ld + 1].astype(np.int32)
             rows = np.arange(j0, Ld, dtype=np.int32)[None, :]
             out += flank_dinuc_log_weights[rows, d16].sum(axis=1)
+    if interior_kmer4_log_weights is not None and np.asarray(interior_kmer4_log_weights).size > 0:
+        out += eval_kmer4_logw_np(x, interior_kmer4_log_weights, k_end=k_end)
     return out
 
 
@@ -307,8 +389,9 @@ def eval_flank_logw_torch(
     flank_log_t: Any,
     flank_dinuc_t: Any = None,
     k_end: int = 7,
+    interior_kmer4_t: Any = None,
 ) -> Any:
-    """Evaluate exact flank log-weight on GPU/torch for N-free uint8 `[N, >=L]` tensor."""
+    """Evaluate exact flank (+ optional interior 4-mer) log-weight on GPU/torch `[N, >=L]` tensor."""
     import torch
 
     dev = x.device
@@ -326,6 +409,8 @@ def eval_flank_logw_torch(
             d16 = (x[:, j0:Ld].long() << 2) | x[:, j0 + 1 : Ld + 1].long()
             rows = torch.arange(j0, Ld, device=dev, dtype=torch.long).unsqueeze(0)
             out = out + flank_dinuc_t[rows, d16].sum(dim=1)
+    if interior_kmer4_t is not None and interior_kmer4_t.numel() > 0:
+        out = out + eval_kmer4_logw_torch(x, interior_kmer4_t, k_end=k_end)
     return out
 
 
@@ -1046,6 +1131,7 @@ def _block_max_fingerprint(
     flank_dinuc_log_weights: Optional[np.ndarray],
     cgi_intervals_global: Optional[np.ndarray],
     cgi_depletion_weight: float,
+    interior_kmer4_log_weights: Optional[np.ndarray] = None,
 ) -> str:
     h = hashlib.sha256()
     h.update(f"v1|L={genome_total_len}|C={n_contigs}|B={block_size}|{gc_min}:{gc_max}:{cpg_max}|{cgi_depletion_weight:.8f}".encode("ascii"))
@@ -1056,6 +1142,11 @@ def _block_max_fingerprint(
             h.update(a.tobytes())
         else:
             h.update(b"|empty|")
+    if interior_kmer4_log_weights is not None and np.asarray(interior_kmer4_log_weights).size > 0:
+        a = np.ascontiguousarray(interior_kmer4_log_weights, dtype=np.float64)
+        h.update(b"|ik4|")
+        h.update(str(a.shape).encode("ascii"))
+        h.update(a.tobytes())
     return h.hexdigest()[:20]
 
 
@@ -1069,6 +1160,7 @@ def build_genome_block_max(
     cpg_max: int = 2,
     flank_log_weights: Optional[np.ndarray] = None,
     flank_dinuc_log_weights: Optional[np.ndarray] = None,
+    interior_kmer4_log_weights: Optional[np.ndarray] = None,
     cgi_intervals_global: Optional[np.ndarray] = None,
     cgi_depletion_weight: float = 1.0,
     block_size: int = 250,
@@ -1098,6 +1190,7 @@ def build_genome_block_max(
     has_comp = w_comp is not None and np.asarray(w_comp).size > 0
     has_flank = flank_log_weights is not None and np.asarray(flank_log_weights).size > 0
     has_fdinuc = flank_dinuc_log_weights is not None and np.asarray(flank_dinuc_log_weights).size > 0
+    has_ik4 = interior_kmer4_log_weights is not None and np.asarray(interior_kmer4_log_weights).size > 0
     has_cgi = (
         cgi_intervals_global is not None
         and np.asarray(cgi_intervals_global).size > 0
@@ -1111,6 +1204,7 @@ def build_genome_block_max(
     fp = _block_max_fingerprint(
         total_len, genome.n_contigs, B, w_end, w_comp, gc_min, gc_max, cpg_max,
         flank_log_weights, flank_dinuc_log_weights, cgi_intervals_global, cgi_depletion_weight,
+        interior_kmer4_log_weights=interior_kmer4_log_weights,
     )
     if cache_dir is not None:
         cdir = Path(cache_dir)
@@ -1142,6 +1236,8 @@ def build_genome_block_max(
         if k_end > 1:
             gamma_pad[: k_end - 1, :] = 0.0
 
+    psi_k4_f64 = np.asarray(interior_kmer4_log_weights, dtype=np.float64).reshape(256) if has_ik4 else None
+    psi_k4_rc_f64 = psi_k4_f64[_KMER4_RC_LUT_NP] if psi_k4_f64 is not None else None
     cgi_starts_np = np.ascontiguousarray(cgi_intervals_global[:, 0], dtype=np.int64) if has_cgi else None
     cgi_ends_np = np.ascontiguousarray(cgi_intervals_global[:, 1], dtype=np.int64) if has_cgi else None
 
@@ -1158,6 +1254,8 @@ def build_genome_block_max(
         wc_t = torch.from_numpy(wc_f32).to(dev) if wc_f32 is not None else None
         beta_t = torch.from_numpy(beta_pad).to(dev) if has_flank else None
         gamma_t = torch.from_numpy(gamma_pad).to(dev) if has_fdinuc else None
+        psi_p_t = torch.from_numpy(psi_k4_f64).to(dev) if psi_k4_f64 is not None else None
+        psi_m_t = torch.from_numpy(psi_k4_rc_f64).to(dev) if psi_k4_rc_f64 is not None else None
         comp_lut = torch.tensor([3, 2, 1, 0, 4], device=dev, dtype=torch.uint8)
         cgi_s_t = torch.from_numpy(cgi_starts_np).to(dev) if cgi_starts_np is not None else None
         cgi_e_t = torch.from_numpy(cgi_ends_np).to(dev) if cgi_ends_np is not None else None
@@ -1181,6 +1279,17 @@ def build_genome_block_max(
                     cs_cpg = torch.zeros(clen + 1, device=dev, dtype=torch.int32)
                     torch.cumsum(is_gc, dim=0, out=cs_gc[1:])
                     torch.cumsum(is_cpg, dim=0, out=cs_cpg[1:])
+                if has_ik4 and psi_p_t is not None and psi_m_t is not None:
+                    c_cl = c_codes.clamp(max=3).to(torch.int64)
+                    k4_all = (c_cl[:-3] << 6) | (c_cl[1:-2] << 4) | (c_cl[2:-1] << 2) | c_cl[3:]
+                    ok4 = (cs_n[4:] - cs_n[:-4]) == 0
+                    v_p = torch.where(ok4, psi_p_t[k4_all], torch.zeros(1, device=dev, dtype=torch.float64))
+                    v_m = torch.where(ok4, psi_m_t[k4_all], torch.zeros(1, device=dev, dtype=torch.float64))
+                    cs_k4_p = torch.zeros(clen + 1, device=dev, dtype=torch.float64)
+                    cs_k4_m = torch.zeros(clen + 1, device=dev, dtype=torch.float64)
+                    torch.cumsum(v_p, dim=0, out=cs_k4_p[1 : clen - 2])
+                    torch.cumsum(v_m, dim=0, out=cs_k4_m[1 : clen - 2])
+                    del c_cl, k4_all, ok4, v_p, v_m
 
                 w_plus = torch.zeros(clen, device=dev, dtype=torch.float32)
                 w_minus = torch.zeros(clen, device=dev, dtype=torch.float32)
@@ -1204,7 +1313,7 @@ def build_genome_block_max(
                                 gb = (cs_gc[pv + 50] - cs_gc[pv]).clamp(gc_min, gc_max) - gc_min
                                 cb = (cs_cpg[pv + 49] - cs_cpg[pv]).clamp(max=cpg_max)
                                 w = w * wc_t[gb.long(), cb.long()]
-                            if has_flank or has_fdinuc:
+                            if has_flank or has_fdinuc or has_ik4:
                                 lf = torch.zeros(pv.numel(), device=dev, dtype=torch.float32)
                                 if beta_t is not None:
                                     for j in range(k_end, l_mono):
@@ -1213,6 +1322,8 @@ def build_genome_block_max(
                                     for j in range(max(0, k_end - 1), l_din - 1):
                                         d_idx = c_codes[pv + j].long() * 5 + c_codes[pv + j + 1].long()
                                         lf = lf + gamma_t[j, d_idx]
+                                if has_ik4:
+                                    lf = lf + (cs_k4_p[pv + 47] - cs_k4_p[pv + k_end]).float()
                                 w = w * torch.exp(lf)
                             if has_cgi:
                                 w = w * eval_cgi_mult_torch(pv + coff, cgi_s_t, cgi_e_t, cgi_depletion_weight)
@@ -1235,7 +1346,7 @@ def build_genome_block_max(
                                 gb = (cs_gc[pv + 1] - cs_gc[pv - 49]).clamp(gc_min, gc_max) - gc_min
                                 cb = (cs_cpg[pv] - cs_cpg[pv - 49]).clamp(max=cpg_max)
                                 w = w * wc_t[gb.long(), cb.long()]
-                            if has_flank or has_fdinuc:
+                            if has_flank or has_fdinuc or has_ik4:
                                 lf = torch.zeros(pv.numel(), device=dev, dtype=torch.float32)
                                 if beta_t is not None:
                                     for j in range(k_end, l_mono):
@@ -1245,6 +1356,8 @@ def build_genome_block_max(
                                         b_a = comp_lut[c_codes[pv - j].long()].long()
                                         b_b = comp_lut[c_codes[pv - j - 1].long()].long()
                                         lf = lf + gamma_t[j, b_a * 5 + b_b]
+                                if has_ik4:
+                                    lf = lf + (cs_k4_m[pv - k_end - 2] - cs_k4_m[pv - 49]).float()
                                 w = w * torch.exp(lf)
                             if has_cgi:
                                 w = w * eval_cgi_mult_torch(pv + coff, cgi_s_t, cgi_e_t, cgi_depletion_weight)
@@ -1267,6 +1380,8 @@ def build_genome_block_max(
                 del c_codes, is_n, cs_n, w_plus, w_minus, w_both, buf
                 if has_comp:
                     del is_gc, is_cpg, cs_gc, cs_cpg
+                if has_ik4:
+                    del cs_k4_p, cs_k4_m
         torch.cuda.synchronize(dev)
     else:
         # Pure NumPy CPU path (exact match to GPU; fast on toy genomes & fallback on GRCh38)
@@ -1286,6 +1401,14 @@ def build_genome_block_max(
                 is_cpg[:-1] = ((c_codes[:-1] == 1) & (c_codes[1:] == 2)).astype(np.int32)
                 cs_cpg = np.zeros(clen + 1, dtype=np.int32)
                 np.cumsum(is_cpg, out=cs_cpg[1:])
+            if has_ik4 and psi_k4_f64 is not None and psi_k4_rc_f64 is not None:
+                c_cl = np.minimum(c_codes, 3).astype(np.int32)
+                k4_all = (c_cl[:-3] << 6) | (c_cl[1:-2] << 4) | (c_cl[2:-1] << 2) | c_cl[3:]
+                ok4 = (cs_n[4:] - cs_n[:-4]) == 0
+                cs_k4_p = np.zeros(clen + 1, dtype=np.float64)
+                cs_k4_m = np.zeros(clen + 1, dtype=np.float64)
+                np.cumsum(np.where(ok4, psi_k4_f64[k4_all], 0.0), out=cs_k4_p[1 : clen - 2])
+                np.cumsum(np.where(ok4, psi_k4_rc_f64[k4_all], 0.0), out=cs_k4_m[1 : clen - 2])
 
             w_plus = np.zeros(clen, dtype=np.float32)
             w_minus = np.zeros(clen, dtype=np.float32)
@@ -1307,7 +1430,7 @@ def build_genome_block_max(
                             gb = np.clip(cs_gc[pv + 50] - cs_gc[pv], gc_min, gc_max) - gc_min
                             cb = np.minimum(cs_cpg[pv + 49] - cs_cpg[pv], cpg_max)
                             w *= wc_f32[gb, cb]
-                        if has_flank or has_fdinuc:
+                        if has_flank or has_fdinuc or has_ik4:
                             lf = np.zeros(len(pv), dtype=np.float32)
                             if has_flank:
                                 for j in range(k_end, l_mono):
@@ -1315,6 +1438,8 @@ def build_genome_block_max(
                             if has_fdinuc:
                                 for j in range(max(0, k_end - 1), l_din - 1):
                                     lf += gamma_pad[j, c_codes[pv + j].astype(np.int32) * 5 + c_codes[pv + j + 1].astype(np.int32)]
+                            if has_ik4:
+                                lf += (cs_k4_p[pv + 47] - cs_k4_p[pv + k_end]).astype(np.float32)
                             w *= np.exp(lf)
                         if has_cgi:
                             w *= eval_cgi_mult_np(pv + coff, cgi_starts_np, cgi_ends_np, cgi_depletion_weight).astype(np.float32)
@@ -1336,7 +1461,7 @@ def build_genome_block_max(
                             gb = np.clip(cs_gc[pv + 1] - cs_gc[pv - 49], gc_min, gc_max) - gc_min
                             cb = np.minimum(cs_cpg[pv] - cs_cpg[pv - 49], cpg_max)
                             w *= wc_f32[gb, cb]
-                        if has_flank or has_fdinuc:
+                        if has_flank or has_fdinuc or has_ik4:
                             lf = np.zeros(len(pv), dtype=np.float32)
                             if has_flank:
                                 for j in range(k_end, l_mono):
@@ -1346,6 +1471,8 @@ def build_genome_block_max(
                                     b_a = COMPLEMENT_LUT[c_codes[pv - j]].astype(np.int32)
                                     b_b = COMPLEMENT_LUT[c_codes[pv - j - 1]].astype(np.int32)
                                     lf += gamma_pad[j, b_a * 5 + b_b]
+                            if has_ik4:
+                                lf += (cs_k4_m[pv - k_end - 2] - cs_k4_m[pv - 49]).astype(np.float32)
                             w *= np.exp(lf)
                         if has_cgi:
                             w *= eval_cgi_mult_np(pv + coff, cgi_starts_np, cgi_ends_np, cgi_depletion_weight).astype(np.float32)
@@ -1404,6 +1531,7 @@ def build_pool_row_max(
     cpg_max: int = 2,
     flank_log_weights: Optional[np.ndarray] = None,
     flank_dinuc_log_weights: Optional[np.ndarray] = None,
+    interior_kmer4_log_weights: Optional[np.ndarray] = None,
     device: str = "cpu",
 ) -> Tuple[np.ndarray, float]:
     """Compute exact per-row maximum `M_row[n_rep]` over ALL directed SE windows in a 2D sequence pool.
@@ -1420,6 +1548,7 @@ def build_pool_row_max(
     has_comp = w_comp is not None and np.asarray(w_comp).size > 0
     has_flank = flank_log_weights is not None and np.asarray(flank_log_weights).size > 0
     has_fdinuc = flank_dinuc_log_weights is not None and np.asarray(flank_dinuc_log_weights).size > 0
+    has_ik4 = interior_kmer4_log_weights is not None and np.asarray(interior_kmer4_log_weights).size > 0
     l_mono = int(np.asarray(flank_log_weights).shape[0]) if has_flank else 0
     l_din = (int(np.asarray(flank_dinuc_log_weights).shape[0]) + 1) if has_fdinuc else 0
     k_valid = min(rl, max(50, l_mono, l_din, k_end))
@@ -1427,6 +1556,7 @@ def build_pool_row_max(
 
     we_f32 = np.asarray(w_end, dtype=np.float32) if has_end else None
     wc_f32 = np.asarray(w_comp, dtype=np.float32) if has_comp else None
+    psi_k4_f32 = np.asarray(interior_kmer4_log_weights, dtype=np.float32).reshape(256) if has_ik4 else None
     beta_pad = np.zeros((k_valid, 5), dtype=np.float32)
     if has_flank:
         b_in = np.asarray(flank_log_weights, dtype=np.float32)
@@ -1456,6 +1586,7 @@ def build_pool_row_max(
         wc_t = torch.from_numpy(wc_f32).to(dev) if wc_f32 is not None else None
         beta_t = torch.from_numpy(beta_pad).to(dev) if has_flank else None
         gamma_t = torch.from_numpy(gamma_pad).to(dev) if has_fdinuc else None
+        psi_k4_t = torch.from_numpy(psi_k4_f32).to(dev) if psi_k4_f32 is not None else None
         comp_lut = torch.tensor([3, 2, 1, 0, 4], device=dev, dtype=torch.uint8)
         r_k = torch.arange(k_valid, device=dev, dtype=torch.long)
         with torch.inference_mode():
@@ -1480,7 +1611,7 @@ def build_pool_row_max(
                         gb = ((x50 == 1) | (x50 == 2)).sum(dim=1).clamp(gc_min, gc_max) - gc_min
                         cb = ((x50[:, :-1] == 1) & (x50[:, 1:] == 2)).sum(dim=1).clamp(max=cpg_max)
                         w = w * wc_t[gb.long(), cb.long()]
-                    if has_flank or has_fdinuc:
+                    if has_flank or has_fdinuc or has_ik4:
                         lf = torch.zeros(xs.shape[0], device=dev, dtype=torch.float32)
                         if beta_t is not None:
                             for j in range(k_end, min(k_valid, l_mono)):
@@ -1488,6 +1619,8 @@ def build_pool_row_max(
                         if gamma_t is not None:
                             for j in range(max(0, k_end - 1), min(k_valid - 1, l_din - 1)):
                                 lf = lf + gamma_t[j, xs[:, j].long() * 5 + xs[:, j + 1].long()]
+                        if psi_k4_t is not None and k_valid >= k_end + 4:
+                            lf = lf + eval_kmer4_logw_torch(xs, psi_k4_t, k_end=k_end)
                         w = w * torch.exp(lf)
                     w_full = torch.zeros(n_rep, device=dev, dtype=torch.float32)
                     w_full[ok] = w
@@ -1515,7 +1648,7 @@ def build_pool_row_max(
                     gb = np.clip(((x50 == 1) | (x50 == 2)).sum(axis=1), gc_min, gc_max) - gc_min
                     cb = np.minimum(((x50[:, :-1] == 1) & (x50[:, 1:] == 2)).sum(axis=1), cpg_max)
                     w *= wc_f32[gb, cb]
-                if has_flank or has_fdinuc:
+                if has_flank or has_fdinuc or has_ik4:
                     lf = np.zeros(len(xs), dtype=np.float32)
                     if has_flank:
                         for j in range(k_end, min(k_valid, l_mono)):
@@ -1523,6 +1656,8 @@ def build_pool_row_max(
                     if has_fdinuc:
                         for j in range(max(0, k_end - 1), min(k_valid - 1, l_din - 1)):
                             lf += gamma_pad[j, xs[:, j].astype(np.int32) * 5 + xs[:, j + 1].astype(np.int32)]
+                    if psi_k4_f32 is not None and k_valid >= k_end + 4:
+                        lf += eval_kmer4_logw_np(xs, psi_k4_f32, k_end=k_end).astype(np.float32)
                     w *= np.exp(lf)
                 w_full = np.zeros(n_rep, dtype=np.float32)
                 w_full[ok] = w
@@ -1553,6 +1688,10 @@ def fit_joint_end7_comp_flank_table(
     fit_dinuc: bool = False,
     dinuc_l2: float = 0.0,
     real_interior_dinuc16: Optional[np.ndarray] = None,
+    real_interior_kmer4: Optional[np.ndarray] = None,
+    kmer4_l2: float = 5e-4,
+    kmer4_damping: float = 0.4,
+    kmer4_max_abs: float = 0.04,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Dict[str, Any]]:
     """Joint GPU-accelerated mixture-aware IPF fitting `(w_end7, w_comp, flank_log_weights [, flank_dinuc])`.
 
@@ -1587,6 +1726,7 @@ def fit_joint_end7_comp_flank_table(
     n_fpos = l_flank - 7
 
     fit_int_dn16 = real_interior_dinuc16 is not None
+    fit_int_k4 = real_interior_kmer4 is not None
     if fit_dinuc and fit_int_dn16:
         raise ValueError("Pass either fit_dinuc=True or real_interior_dinuc16, not both")
     if fit_dinuc:
@@ -1601,6 +1741,12 @@ def fit_joint_end7_comp_flank_table(
         rdn16 = np.asarray(real_interior_dinuc16, dtype=np.float64)
         if rdn16.shape != (16,) or float(rdn16.sum()) <= 0.0:
             raise ValueError(f"real_interior_dinuc16 must be positive shape (16,), got {rdn16.shape}")
+    if fit_int_k4:
+        if l_flank < 50:
+            raise ValueError(f"real_interior_kmer4 requires l_flank >= 50, got {l_flank}")
+        rk4 = np.asarray(real_interior_kmer4, dtype=np.float64)
+        if rk4.shape != (256,) or float(rk4.sum()) <= 0.0:
+            raise ValueError(f"real_interior_kmer4 must be positive shape (256,), got {rk4.shape}")
 
     active: list[Tuple[str, float, Mapping[str, np.ndarray]]] = []
     for sname, sdict in proposal_samples_by_source.items():
@@ -1702,6 +1848,40 @@ def fit_joint_end7_comp_flank_table(
             int_dn_list = []
             k4_dn_list = []
 
+        if fit_int_k4:
+            k4_tgt_np = rk4 / float(rk4.sum())
+            k4_tgt = torch.from_numpy(k4_tgt_np).to(dev)
+            psi_k4_t = torch.zeros(256, device=dev, dtype=torch.float64)
+            # Precompute uint8 [N_s, 40] interior 4-mers (offsets 7..46) & uint8 [N_s, 7] end/boundary 4-mers (0..6)
+            k4_int_list = []
+            k4_end_list = []
+            step_k4 = 2_000_000
+            sh7_t = torch.tensor([12, 10, 8, 6, 4, 2, 0], device=dev, dtype=torch.long)
+            for _, _, k7_t, _, fl_t, _, _ in src_gpu:
+                n_s = int(k7_t.shape[0])
+                k_int = torch.empty((n_s, 40), device=dev, dtype=torch.uint8)
+                k_end7 = torch.empty((n_s, 7), device=dev, dtype=torch.uint8)
+                for c0 in range(0, n_s, step_k4):
+                    c1 = min(n_s, c0 + step_k4)
+                    sf = fl_t[c0:c1, :43].long()
+                    ki = (sf[:, :-3] << 6) | (sf[:, 1:-2] << 4) | (sf[:, 2:-1] << 2) | sf[:, 3:]
+                    k_int[c0:c1] = ki.to(torch.uint8)
+                    x06 = (k7_t[c0:c1, None] >> sh7_t[None, :]) & 3
+                    xb10 = torch.cat([x06, sf[:, :3]], dim=1)
+                    ke7 = (xb10[:, :-3] << 6) | (xb10[:, 1:-2] << 4) | (xb10[:, 2:-1] << 2) | xb10[:, 3:]
+                    k_end7[c0:c1] = ke7.to(torch.uint8)
+                k4_int_list.append(k_int)
+                k4_end_list.append(k_end7)
+        else:
+            k4_tgt = None
+            psi_k4_t = None
+            k4_int_list = []
+            k4_end_list = []
+
+        k4_l2_f = float(kmer4_l2)
+        k4_damp_f = float(kmer4_damping)
+        k4_max_f = float(kmer4_max_abs)
+
         we_t = torch.where(pres_e_t, torch.ones(N_END7, device=dev, dtype=torch.float64), torch.zeros(N_END7, device=dev, dtype=torch.float64))
         wc_t = torch.where(pres_c_t, torch.ones(n_comp, device=dev, dtype=torch.float64), torch.zeros(n_comp, device=dev, dtype=torch.float64))
         beta_t = torch.zeros((n_fpos, 4), device=dev, dtype=torch.float64)
@@ -1744,11 +1924,13 @@ def fit_joint_end7_comp_flank_table(
             beta_f = beta_t.float()
             gamma_f = gamma_t.float() if fit_dinuc else None
             g16_f = gamma16_t.float() if (fit_int_dn16 and gamma16_t is not None) else None
+            psi_f = psi_k4_t.float() if (fit_int_k4 and psi_k4_t is not None) else None
             step_c = 4_000_000
             for s_i, (nm, r_s, k7_t, cb_t, fl_t, bw_t, b6_t) in enumerate(src_gpu):
                 n_s = int(k7_t.shape[0])
                 w_eff = torch.empty(n_s, device=dev, dtype=torch.float64)
                 icnt_s = int_dn_list[s_i] if fit_int_dn16 else None
+                k4i_s = k4_int_list[s_i] if fit_int_k4 else None
                 for c0 in range(0, n_s, step_c):
                     c1 = min(n_s, c0 + step_c)
                     sub_f = fl_t[c0:c1]
@@ -1759,6 +1941,8 @@ def fit_joint_end7_comp_flank_table(
                         lf = lf + gamma_f[pos_idx_t, d16].sum(dim=1)
                     elif fit_int_dn16 and g16_f is not None and icnt_s is not None:
                         lf = lf + icnt_s[c0:c1].float() @ g16_f
+                    if fit_int_k4 and psi_f is not None and k4i_s is not None:
+                        lf = lf + psi_f[k4i_s[c0:c1].long()].sum(dim=1)
                     w_raw = we_f[k7_t[c0:c1]] * wc_f[cb_t[c0:c1]] * torch.exp(lf)
                     w_eff[c0:c1] = (bw_t[c0:c1] * w_raw).double()
                 z_s = float(w_eff.sum().item())
@@ -1827,6 +2011,37 @@ def fit_joint_end7_comp_flank_table(
                     gamma16_t = gamma16_t / (1.0 + dinuc_l2_f)
                 gamma16_t = gamma16_t - gamma16_t.mean()
 
+            # 5. Optional 256-dim interior 4-mer log-potential psi[256] across offsets 7..46 (40 slots)
+            if fit_int_k4 and psi_k4_t is not None and k4_tgt is not None:
+                w_list, _ = _compute_source_weights()
+                mk4 = torch.zeros(256, device=dev, dtype=torch.float64)
+                for s_i, (_, _, _, _, _, wn) in enumerate(w_list):
+                    ki_s = k4_int_list[s_i]
+                    ke_s = k4_end_list[s_i]
+                    n_s = int(ki_s.shape[0])
+                    for c0 in range(0, n_s, 1_000_000):
+                        c1 = min(n_s, c0 + 1_000_000)
+                        w_c = wn[c0:c1]
+                        mk4 += torch.bincount(
+                            ki_s[c0:c1].long().reshape(-1),
+                            weights=w_c.unsqueeze(1).expand(-1, 40).reshape(-1),
+                            minlength=256,
+                        )
+                        mk4 += torch.bincount(
+                            ke_s[c0:c1].long().reshape(-1),
+                            weights=w_c.unsqueeze(1).expand(-1, 7).reshape(-1),
+                            minlength=256,
+                        )
+                mk4 /= mk4.sum().clamp(min=1e-30)
+                step_k4_u = 0.25 * k4_damp_f * torch.log(torch.maximum(k4_tgt, eps_t) / torch.maximum(mk4, eps_t))
+                psi_k4_t = psi_k4_t + step_k4_u
+                if k4_l2_f > 0.0:
+                    psi_k4_t = psi_k4_t / (1.0 + k4_l2_f)
+                psi_k4_t = psi_k4_t - psi_k4_t.mean()
+                if k4_max_f > 0.0:
+                    psi_k4_t = torch.clamp(psi_k4_t, -k4_max_f, k4_max_f)
+                    psi_k4_t = psi_k4_t - psi_k4_t.mean()
+
         # Final marginal diagnostics
         w_list, zs = _compute_source_weights()
         me_t = torch.zeros(N_END7, device=dev, dtype=torch.float64)
@@ -1853,6 +2068,31 @@ def fit_joint_end7_comp_flank_table(
         if fit_int_dn16:
             mdn16_f /= mdn16_f.sum().clamp(min=1e-30)
             dn16_l1 = float((mdn16_f - dn16_tgt).abs().sum().item())
+        k4_l1 = 0.0
+        if fit_int_k4 and psi_k4_t is not None and k4_tgt is not None:
+            mk4_f = torch.zeros(256, device=dev, dtype=torch.float64)
+            for s_i, (_, _, _, _, _, wn) in enumerate(w_list):
+                ki_s = k4_int_list[s_i]
+                ke_s = k4_end_list[s_i]
+                n_s = int(ki_s.shape[0])
+                for c0 in range(0, n_s, 1_000_000):
+                    c1 = min(n_s, c0 + 1_000_000)
+                    w_c = wn[c0:c1]
+                    mk4_f += torch.bincount(
+                        ki_s[c0:c1].long().reshape(-1),
+                        weights=w_c.unsqueeze(1).expand(-1, 40).reshape(-1),
+                        minlength=256,
+                    )
+                    mk4_f += torch.bincount(
+                        ke_s[c0:c1].long().reshape(-1),
+                        weights=w_c.unsqueeze(1).expand(-1, 7).reshape(-1),
+                        minlength=256,
+                    )
+            mk4_f /= mk4_f.sum().clamp(min=1e-30)
+            k4_l1 = float((mk4_f - k4_tgt).abs().sum().item())
+            psi_k4_np = psi_k4_t.cpu().numpy()
+        else:
+            psi_k4_np = np.zeros(0, dtype=np.float64)
 
         we_np = we_t.cpu().numpy()
         wc_np = wc_t.cpu().numpy()
@@ -1883,6 +2123,7 @@ def fit_joint_end7_comp_flank_table(
         we_np, wc_2d, gc_min=gc_min, gc_max=gc_max, cpg_max=cpg_max,
         flank_log_weights=beta_full,
         flank_dinuc_log_weights=gamma_full if has_gamma_out else None,
+        interior_kmer4_log_weights=psi_k4_np if fit_int_k4 else None,
     )
     per_src_dp_acc = {nm: round(float(zs[nm] / w_max_dp), 6) for nm, _, _ in active}
     mix_dp_acc = sum(r_s * (zs[nm] / w_max_dp) for nm, r_s, _ in active)
@@ -1895,6 +2136,7 @@ def fit_joint_end7_comp_flank_table(
         "l_flank": l_flank,
         "fit_dinuc": bool(fit_dinuc),
         "fit_interior_dinuc16": bool(fit_int_dn16),
+        "fit_interior_kmer4": bool(fit_int_k4),
         "flank_l2": flank_l2_f,
         "gc_min": int(gc_min),
         "gc_max": int(gc_max),
@@ -1903,6 +2145,8 @@ def fit_joint_end7_comp_flank_table(
         "w_comp_max": round(float(wc_2d.max()), 6),
         "flank_beta_abs_max": round(float(np.abs(beta_full).max()), 6),
         "interior_dinuc16_abs_max": round(float(np.abs(gamma_full).max()), 6) if fit_int_dn16 else 0.0,
+        "interior_kmer4_abs_max": round(float(np.abs(psi_k4_np).max()), 6) if fit_int_k4 else 0.0,
+        "interior_kmer4_log_weights": psi_k4_np.tolist() if fit_int_k4 else [],
         "w_max_true_dp": round(float(w_max_dp), 6),
         "expected_dp_accept_rate_by_source": per_src_dp_acc,
         "expected_dp_accept_rate_mixture": round(float(mix_dp_acc), 6),
@@ -1910,6 +2154,7 @@ def fit_joint_end7_comp_flank_table(
         "ipf_comp_l1_err": round(comp_l1, 8),
         "ipf_posbase_max_abs_err": round(pb_max_err, 8),
         "ipf_interior_dinuc16_l1_err": round(dn16_l1, 8),
+        "ipf_interior_kmer4_l1_err": round(k4_l1, 8),
         "source_rates": {nm: round(r_s, 6) for nm, r_s, _ in active},
     }
     return we_np, wc_2d, beta_full, gamma_full, diag

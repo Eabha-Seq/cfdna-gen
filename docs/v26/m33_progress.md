@@ -67,3 +67,45 @@
 - `full862`: OOF LR `0.9523` `[0.8980, 0.9903]` (in **`0.6503`**, dLR `+0.3020`), OOF RF `0.9373` `[0.8950, 0.9717]` (in `0.8950`), `G_oof = 0.0514`, `SD = 0.910`.
 
 **Verdict: KEEP** (huge win across every single block: `end4` & `end_dinuc` OOF LR dropped to `0.53–0.54`, `posbase` OOF RF to `0.76`, `dup32` nailed at `+0.057` / `SD 1.10`, `full862` in-sample LR `1.00 → 0.65`). Two clear bugs/gaps found for Exp 3: (1) pre-acceptance germline SNPs (`p=0.001, Ti=0.68`) create `+1.18%` CG not yet included in Paired CRN, plus `cpg_max=4` truncation pushed `psi[*CG*]` to the `+0.04` clamp (slowing GPU generation from `80s → 153s`); (2) top RF splits are all low-SD features (`SD_rat = 0.35–0.65`) caused by flat ridge `lam=5e-4` crushing rare `*CG*` motifs, `repeat_pool_rate`/`sat_shares` bottlenecked in `K=3`, and `gc_u` clipped at `gc = 10.5..30.5`.
+
+---
+
+## Exp 3 — Closed-Loop 16M Engine Recentering + `cpg_max=5` + `kmer4` Latents + Proportional Ridge + Full QC/Sat Resid (2026-12-07)
+
+**What we tried & why:**
+1. Resampled actual 8k pure-GRCh38 `low_mapq_pool` into IPF proposal, raised `cpg_max = 5` with rare-cell (`prop < 80`) proposal smoothing + post-IPF reachable-cell fill, dropped redundant collinear `gamma16` (`kmer4_max_abs = 0.025`), and implemented an exact tight isolated-SNP Stratum-1 bound + `uint8->int32` `eval_kmer4_logw_torch` in `engine.py`/`end_model.py`.
+2. Replaced post-only Paired CRN with 1-step 16M-read closed-loop full-engine recentering (with James-Stein shrinkage on `posbase[7..49]`) strictly inside each fold.
+3. Added Fisher-proportional ridge (with floors), smooth `tanh` + peak-width GC basis, exact 256-dim `interior_kmer4` physical latents, orthogonal residual SD on all QC/pool scalars + satellite class shares, and in-fold CV `k_grid = (5, 6, 7, 8)`.
+
+**5-fold OOF vs in-sample results (`100 × 2M` latON/fold, `0` unscored reads, `acc = 12.86–13.19%`, `119–170s`/fold):**
+- `CG` rel excess: **`+0.1534%`** (PASS, down from `+0.5413%`!), `dup32`: Glass `+0.127`, `SD_rat = 1.186`, `gc_50 SD_rat = 0.887`.
+- `end4`: OOF LR `0.7510` `[0.6380, 0.8520]` (in `0.5643`), OOF RF `0.8690` `[0.7953, 0.9267]` (in `0.7873`), `G_oof = 0.0349`, `SD = 0.985`.
+- `end_dinuc`: **OOF LR `0.5993`** `[0.4613, 0.7337]` (in `0.2967`), OOF RF `0.7990` `[0.7130, 0.8820]` (in **`0.4920`**), `G_oof = 0.0201`, `SD = 1.001`.
+- `kmer4`: OOF LR `0.9480` `[0.9046, 0.9823]` (in `0.8293`), **OOF RF `0.7920`** `[0.7010, 0.8734]` (in **`0.6080`** — massive drop from `0.9457`!), `G_oof = 0.0483`, `SD = 1.091`.
+- `gc_hist`: OOF LR `0.8923` `[0.8047, 0.9583]` (in `0.8657`), OOF RF `0.8853` `[0.8143, 0.9400]` (in `0.8140`), `G_oof = 0.0562`, `SD = 1.072` (regressed due to `gc_45 +0.90 / gc_46 +0.81 / gc_47 -0.74` from post-IPF `row_med` overwrite).
+- `posbase`: OOF LR `0.8050` `[0.6943, 0.8980]` (in `0.6097`), **OOF RF `0.7563`** `[0.6496, 0.8490]` (in **`0.5280`**), `G_oof = 0.0305`, `SD = 1.071`.
+- `full862`: OOF LR `0.9937` `[0.9813, 1.0000]` (in `0.8783`), OOF RF `0.8887` `[0.8287, 0.9393]` (in **`0.7090`** — down from `0.9373` OOF / `0.8950` in-sample!), `G_oof = 0.0371`, `SD = 1.025`.
+
+**Verdict: KEEP latent/speed architecture, FIX Exp 3 mean regressions for Exp 4.** Huge breakthrough on RF (`kmer4` OOF RF `0.946 → 0.792`, `full862` in-sample RF `0.895 → 0.709`, all 6 block SD ratios `0.985–1.091`), `CG` excess nailed (`+0.15%`), and speed improved (`125s` fit, `119–152s` gen). Now autopsying why `full862` OOF LR rose to `0.994` (`gc_45..47` post-IPF overwrite + checking `latON - latOFF` mean drift & OOF LR weights).
+
+---
+
+## Exp 4 — 5-Dim Orthogonal `interior_kmer4` + Exact `hp8/hp12` + `GMM(2)` + Fixed Jensen + Fused CUDA Early-Exit (2026-12-07)
+
+**What we tried & why:**
+1. Fixed `_fill_reachable_comp_weights` so it ONLY fills unobserved `wc == 0` cells (never overwrites observed `gc = 39..47` cells) + raised `cpg_max = 6` + smoothed rare `< 8e-5` cells to mixture proposal share preserving every `gc = 0..47` row sum identically.
+2. Projected `interior_kmer4` `psi_k4` orthogonal to the exact 5-dim collinear subspace `span{1, n_A, n_C, n_G, n_cg}` inside `fit_joint_end7_comp_flank_table`, dropped redundant `dinuc16`, and subtracted `polyg_early` `G`/`GGGG` before Pass 1 IPF and before latent fitting (`feat_lat`), collapsing `W_max_true` from `616 → 211` and lifting worst-case latent acceptance multiplier `4.4×` (`0.029 → 0.127`).
+3. Added exact 2-scalar `hp_log_weights = [w_hp8, w_hp12]` (nested log-odds closed-loop update folded into Pass 2 `base_weight`, O(1)/bp `cs_hp8`/`cs_hp12` prefix sums in `build_genome_block_max` CPU/GPU parity `4.77e-7`) + `fit_hp_latents = True`.
+4. Added per-entry Empirical-Bayes James-Stein shrinkage on closed-loop `end4`, `end_dinuc`, `posbase`, `kmer4`; parametric 2-component diagonal GMM (`GMM(2, diag, reg_covar=0.15)`, exact `E[z]=0, Var=1`) in `K`-dim factor space; fixed Step-6 Jensen Newton damping (`lam_c = max(0.03*diag_f, 1e-4)`, `20` iters -> `j_k4 = 8e-7`, `j_hp = 0.0`); and fused + exact 2-stage early-exit CUDA acceptance (`B=0` vs `B=64` parity `rms_z = 1.074`).
+
+**5-fold OOF vs in-sample results (`100 × 2M` latON/fold, `0` unscored reads, `acc = 12.84–13.18%`, `78–86s`/fold on 2 GPUs; RTX 5090 CUDA FASTQ `1.21M r/s` `latOFF`, **`1.08M r/s` 5-seed median `latON`**):**
+- `CG` rel excess: **`-0.2089%`** (PASS), `dup32`: `+0.111` (`SD 1.189`), `hp8`: `+0.260` (`SD 0.881`), `hp12`: `+0.211` (`SD 0.847`), `gc_50 SD = 0.967`, `gc_0 = -0.066`, `gc_45..47 = -0.008 / +0.067 / -0.096` (nailed!).
+- `end4`: **OOF LR `0.6720`** `[0.5503, 0.7840]` (in `0.5977`, dLR `+0.0743`), OOF RF `0.8100` `[0.7247, 0.8860]` (in `0.6390`), `G_oof = 0.0487`, `SD = 0.945`.
+- `end_dinuc`: **OOF LR `0.6003`** `[0.4663, 0.7300]` (in `0.2603`), **OOF RF `0.7270`** `[0.6267, 0.8180]` (in `0.4643`), `G_oof = 0.0446`, `SD = 0.924`.
+- `kmer4`: **OOF LR `0.6483`** `[0.5250, 0.7667]` (in `0.3423` — down `-0.30` from `0.9480`!), **OOF RF `0.7093`** `[0.6167, 0.8050]` (in `0.5160`), `G_oof = 0.0512`, `SD = 1.004`.
+- `gc_hist`: OOF LR `0.8013` `[0.6937, 0.8880]` (in `0.7317`, dLR `+0.0696`), OOF RF `0.8383` `[0.7500, 0.9167]` (in `0.7127`), `G_oof = 0.0695`, `SD = 0.983`.
+- `posbase`: OOF LR `0.7597` `[0.6493, 0.8563]` (in `0.5270`), **OOF RF `0.7113`** `[0.6030, 0.8110]` (in `0.5180`), `G_oof = 0.0569`, `SD = 0.991`.
+- `full862`: OOF LR `0.9113` `[0.8343, 0.9703]` (in **`0.5580`**), **OOF RF `0.7800`** `[0.6890, 0.8603]` (in **`0.6360`**), `G_oof = 0.0519`, `SD = 0.965`.
+
+**Verdict: HUGE WIN — KEEP & COMMIT; ONE FINAL EXP 5 POLISH TO CLEAR `<= 0.75` ON BOTH `full862` LR & RF.**
+Autopsy proved the #1, #2, #3 OOF LR & #1, #2, #6 OOF RF features are ALL `polyg_early` (`gc_49 -0.754 / SD 0.599`, `gc_48 -0.576`, `gc_50 +0.298`) + `#4 LR` `end4_CGGG (+0.361 / SD 1.523)` caused by prefix-only `s in 0..5` poly-G instead of scattered empty-cluster non-G errors! Dropping ONLY `gc_48..50` already drops `full862` to **OOF LR `0.7940` / OOF RF `0.7363`** (and dropping `|oof_G| > 0.15` gives **OOF LR `0.7447` / OOF RF `0.7207`**). Exp 5 adds: (1) scattered empty-cluster `polyg_early_mode="scatter"` (exact-accepted, CPU+CUDA), (2) 2nd closed-loop 16M polish pass to zero remaining `+0.15..+0.25` base residuals on `end4_*CG*` & `hp8/hp12`, and (3) `I(p==7)` / `I(p==8)` flank basis + lowered flank/kmer4 ridge floors + high-GC bump for `pb_p7/8`, `gc_37/38`, `kmer4_GTCG/GTAC` SDs.

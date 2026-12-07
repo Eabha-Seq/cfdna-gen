@@ -652,6 +652,7 @@ def fit_joint_end7_comp_table(
     cpg_max: int = 2,
     pseudocount: float = 0.5,
     n_iters: int = 40,
+    device: str = "cpu",
 ) -> Tuple[np.ndarray, np.ndarray, Dict[str, Any]]:
     """Fit exact joint `(w_end7[16384], w_comp[n_gc, n_cpg])` via mixture-aware IPF.
 
@@ -718,6 +719,47 @@ def fit_joint_end7_comp_table(
     we = np.where(pres_e, 1.0, 0.0)
     wc = np.where(pres_c, 1.0, 0.0)
 
+    use_gpu = isinstance(device, str) and device.startswith("cuda")
+    if use_gpu:
+        import torch
+
+        dev = torch.device(device)
+        with torch.inference_mode():
+            q_stack = torch.stack(
+                [torch.from_numpy(np.ascontiguousarray(q_s, dtype=np.float64)).to(dev) for _, _, q_s in active_sources],
+                dim=0,
+            )  # [S, 16384, n_comp]
+            r_vec = torch.tensor([r_s for _, r_s, _ in active_sources], dtype=torch.float64, device=dev)
+            pe_t = torch.from_numpy(pe).to(dev)
+            pc_t = torch.from_numpy(pc).to(dev)
+            pres_e_t = torch.from_numpy(pres_e).to(dev)
+            pres_c_t = torch.from_numpy(pres_c).to(dev)
+            we_t = torch.from_numpy(we).to(dev)
+            wc_t = torch.from_numpy(wc).to(dev)
+            eps_t = torch.tensor(1e-30, dtype=torch.float64, device=dev)
+
+            for _ in range(int(n_iters)):
+                q_wc = torch.matmul(q_stack, wc_t)  # [S, 16384]
+                z_s = torch.matmul(q_wc, we_t)      # [S]
+                scale_s = torch.where(z_s > 0.0, r_vec / torch.maximum(z_s, eps_t), torch.zeros_like(z_s))
+                me_t = we_t * torch.matmul(scale_s, q_wc)
+                me_sum = me_t.sum()
+                if float(me_sum.item()) > 0.0:
+                    me_t = me_t / me_sum
+                we_t = torch.where(pres_e_t & (me_t > 0.0), we_t * (pe_t / torch.maximum(me_t, eps_t)), torch.zeros_like(we_t))
+
+                we_q = torch.einsum("e,sec->sc", we_t, q_stack)  # [S, n_comp]
+                z_s = torch.matmul(we_q, wc_t)                   # [S]
+                scale_s = torch.where(z_s > 0.0, r_vec / torch.maximum(z_s, eps_t), torch.zeros_like(z_s))
+                mc_t = wc_t * torch.matmul(scale_s, we_q)
+                mc_sum = mc_t.sum()
+                if float(mc_sum.item()) > 0.0:
+                    mc_t = mc_t / mc_sum
+                wc_t = torch.where(pres_c_t & (mc_t > 0.0), wc_t * (pc_t / torch.maximum(mc_t, eps_t)), torch.zeros_like(wc_t))
+
+            we = we_t.cpu().numpy()
+            wc = wc_t.cpu().numpy()
+
     def _effective_q() -> Tuple[np.ndarray, Dict[str, float]]:
         q_eff = np.zeros((N_END7, n_comp), dtype=np.float64)
         zs: Dict[str, float] = {}
@@ -728,20 +770,21 @@ def fit_joint_end7_comp_table(
                 q_eff += (r_s / z_s) * q_s
         return q_eff, zs
 
-    for _ in range(int(n_iters)):
-        q_eff, _ = _effective_q()
-        me = we * (q_eff @ wc)
-        me_sum = float(me.sum())
-        if me_sum > 0.0:
-            me /= me_sum
-        we = np.where(pres_e & (me > 0.0), we * (pe / np.maximum(me, 1e-30)), 0.0)
+    if not use_gpu:
+        for _ in range(int(n_iters)):
+            q_eff, _ = _effective_q()
+            me = we * (q_eff @ wc)
+            me_sum = float(me.sum())
+            if me_sum > 0.0:
+                me /= me_sum
+            we = np.where(pres_e & (me > 0.0), we * (pe / np.maximum(me, 1e-30)), 0.0)
 
-        q_eff, _ = _effective_q()
-        mc = wc * (we @ q_eff)
-        mc_sum = float(mc.sum())
-        if mc_sum > 0.0:
-            mc /= mc_sum
-        wc = np.where(pres_c & (mc > 0.0), wc * (pc / np.maximum(mc, 1e-30)), 0.0)
+            q_eff, _ = _effective_q()
+            mc = wc * (we @ q_eff)
+            mc_sum = float(mc.sum())
+            if mc_sum > 0.0:
+                mc /= mc_sum
+            wc = np.where(pres_c & (mc > 0.0), wc * (pc / np.maximum(mc, 1e-30)), 0.0)
 
     # Canonical gauge normalization: mean(w_end7 on present) = 1, mean(w_comp on present) = 1
     we_scale = float(we[pres_e].mean())

@@ -2659,7 +2659,7 @@ class FastCfDNAEngine:
         dup_rate: float,
         hooks: ConditionHooks,
         seed: int,
-        r1_path: Path,
+        r1_path: Optional[Path],
         r2_path: Optional[Path],
         truth_path: Optional[Path],
         chunk_size: int,
@@ -2667,6 +2667,11 @@ class FastCfDNAEngine:
         q_delta_r2: float = 0.0,
         compress: bool = True,
         qc_latents: Optional[Dict[str, Any]] = None,
+        collect_features: bool = False,
+        collect_k: int = 50,
+        collect_max_reads: int = 500_000,
+        sort_by_coord: bool = False,
+        compute_strand_split: bool = False,
     ) -> Dict[str, Any]:
         device = self.device
         p = self.profile
@@ -2809,10 +2814,15 @@ class FastCfDNAEngine:
 
         from contextlib import ExitStack
 
-        with ThreadPoolExecutor(max_workers=n_threads) as pool, torch.inference_mode(), ExitStack() as stack:
-            f1_raw = stack.enter_context(open(r1_path, "wb")) if not compress else None
-            f2_raw = stack.enter_context(open(r2_path, "wb")) if (not compress and r2_path is not None) else None
-            ft_raw = stack.enter_context(open(truth_path, "wb")) if (not compress and truth_path is not None) else None
+        stride_feat = max(1, (n_fragments + int(collect_max_reads) - 1) // int(collect_max_reads)) if collect_features else 1
+        r1_feat_parts: List[Any] = []
+        st_feat_parts: List[Any] = []
+        write_files = (not collect_features) and (r1_path is not None)
+
+        with ThreadPoolExecutor(max_workers=n_threads if write_files else 1) as pool, torch.inference_mode(), ExitStack() as stack:
+            f1_raw = stack.enter_context(open(r1_path, "wb")) if (write_files and not compress and r1_path is not None) else None
+            f2_raw = stack.enter_context(open(r2_path, "wb")) if (write_files and not compress and r2_path is not None) else None
+            ft_raw = stack.enter_context(open(truth_path, "wb")) if (write_files and not compress and truth_path is not None) else None
             if ft_raw is not None:
                 ft_raw.write(b"read_id\tchrom\tpos0\tlength\tstrand\tcontributor\n")
 
@@ -3278,6 +3288,18 @@ class FastCfDNAEngine:
                 r1_s, r1_q, r1_e = synth_q_err_gpu(r1, q_m1, err_scale_r1, sc1_mask, pg1_mask)
                 r2_s, r2_q, r2_e = synth_q_err_gpu(r2, q_m2, err_scale_r2, sc2_mask, pg2_mask) if r2 is not None else (None, None, None)
 
+                if collect_features:
+                    if sort_by_coord:
+                        r1_feat_parts.append(r1_s[:, :collect_k].clone())
+                        st_feat_parts.append(st.clone())
+                    else:
+                        first_off = (-start) % stride_feat
+                        if first_off < n:
+                            idx_sel = torch.arange(first_off, n, stride_feat, device=device, dtype=torch.long)
+                            r1_feat_parts.append(r1_s[idx_sel, :collect_k].clone())
+                            st_feat_parts.append(st[idx_sel].clone())
+                    continue
+
                 if start == 0:
                     stats["r1_mean_q"] = round(float(r1_q.float().mean().cpu()), 3)
                     stats["r1_error_rate"] = round(float(r1_e.float().mean().cpu()), 6)
@@ -3335,7 +3357,7 @@ class FastCfDNAEngine:
                     else:
                         ft_raw.write(build_truth(start, gp_c, fl_c, st_c, cid_c))
 
-            if compress:
+            if write_files and compress and r1_path is not None:
                 with open(r1_path, "wb") as f1:
                     for fut in gz1_futs:
                         f1.write(fut.result())
@@ -3349,6 +3371,45 @@ class FastCfDNAEngine:
                         ft.write(hdr_t)
                         for fut in tr_futs:
                             ft.write(fut.result())
+
+        if collect_features:
+            from .fast_features import compute_feature_vector_torch
+
+            with torch.inference_mode():
+                r1_sub = torch.cat(r1_feat_parts, dim=0)
+                st_sub = torch.cat(st_feat_parts, dim=0)
+                if sort_by_coord:
+                    # gpos_all is monotonically ordered by (chrom_id, pos0)
+                    order_t = torch.argsort(gpos_all, stable=True)
+                    sel_t = order_t[::stride_feat]
+                    r1_sub = r1_sub[sel_t]
+                    st_sub = st_sub[sel_t]
+                valid_t = (r1_sub < 4).all(dim=1)
+                r1_v = r1_sub[valid_t]
+                st_v = st_sub[valid_t]
+                if int(r1_v.shape[0]) > int(collect_max_reads):
+                    r1_v = r1_v[: int(collect_max_reads)]
+                    st_v = st_v[: int(collect_max_reads)]
+                n_v = int(r1_v.shape[0])
+                feat862 = compute_feature_vector_torch(r1_v, k=collect_k)
+                idx_200 = torch.from_numpy(
+                    np.linspace(0, n_v - 1, min(200_000, n_v), dtype=np.int64)
+                ).to(device=device)
+                dup32_200k = float(compute_feature_vector_torch(r1_v[idx_200], k=collect_k)[861])
+                feat_out: Dict[str, Any] = {
+                    "n_total": int(n_fragments),
+                    "n_used_500k": n_v,
+                    "stride_500k": int(stride_feat),
+                    "feat862": feat862,
+                    "dup32_500k": float(feat862[861]),
+                    "dup32_200k_gw": dup32_200k,
+                    "plus_strand_frac": float(st_v.float().mean().item()) if n_v > 0 else float("nan"),
+                    "n_unscored_reads": int(n_unscored_gpu),
+                }
+                if compute_strand_split and bool(st_v.any().item()) and bool((~st_v).any().item()):
+                    feat_out["feat862_plus"] = compute_feature_vector_torch(r1_v[st_v], k=collect_k)
+                    feat_out["feat862_minus"] = compute_feature_vector_torch(r1_v[~st_v], k=collect_k)
+                return feat_out
 
         stats["n_unscored_reads"] = int(n_unscored_gpu)
         return stats
@@ -3690,7 +3751,7 @@ class FastCfDNAEngine:
         hooks: Optional[ConditionHooks] = None,
         seed: int = 42,
         enable_latents: bool = True,
-        chunk_size: int = 100_000,
+        chunk_size: Optional[int] = None,
         max_reads: int = 500_000,
         k: int = 50,
         sort_by_coord: bool = False,
@@ -3740,6 +3801,34 @@ class FastCfDNAEngine:
             )
             for c in contribs
         ]
+
+        if self.backend == "cuda":
+            eff_chunk_gpu = int(chunk_size) if chunk_size is not None else 500_000
+            return self._run_cuda_fastq(
+                n_fragments,
+                contribs,
+                counts,
+                dosages,
+                theta_sample,
+                dup_rate,
+                hooks,
+                seed,
+                r1_path=None,
+                r2_path=None,
+                truth_path=None,
+                chunk_size=eff_chunk_gpu,
+                q_delta_r1=q_delta_r1,
+                q_delta_r2=q_delta_r2,
+                compress=False,
+                qc_latents=qc_s,
+                collect_features=True,
+                collect_k=k,
+                collect_max_reads=max_reads,
+                sort_by_coord=sort_by_coord,
+                compute_strand_split=compute_strand_split,
+            )
+
+        cpu_chunk = int(chunk_size) if chunk_size is not None else 100_000
 
         seq_indel_rate = float(qc_s.get("seq_indel_rate", getattr(p, "seq_indel_rate", 0.0)))
         cfg_dict = {
@@ -3811,7 +3900,7 @@ class FastCfDNAEngine:
 
         local_counters: Dict[str, int] = {"n_unscored_reads": 0}
         cfg_dict["_counters"] = local_counters
-        eff_chunk = min(chunk_size, max(8192, n_fragments))
+        eff_chunk = min(cpu_chunk, max(8192, n_fragments))
         r1_parts: List[np.ndarray] = []
         cid_blk = 0
         for s0 in range(0, n_fragments, eff_chunk):

@@ -55,7 +55,15 @@ from .end_model import (
     fit_joint_end7_comp_table,
 )
 from .engine import FastCfDNAEngine, GenerationResult
-from .fast_features import FEATURE_BLOCK_SLICES, extract_features_from_fastq, extract_features_from_rendered
+from .fast_features import (
+    FEATURE_BLOCK_SLICES,
+    compute_feature_counts_np,
+    compute_feature_counts_torch,
+    compute_feature_vector_torch,
+    extract_features_from_fastq,
+    extract_features_from_rendered,
+    feature_vector_from_counts,
+)
 from .generate import CfDNAGenerator
 from .genome import GRCH38_CONTIG_LENGTHS, GRCH38_PAR_REGIONS, PackedGenome
 from .hooks import (
@@ -113,6 +121,10 @@ __all__ = [
     "fit_end7_table",
     "fit_joint_end7_comp_table",
     "FEATURE_BLOCK_SLICES",
+    "compute_feature_counts_np",
+    "compute_feature_counts_torch",
+    "compute_feature_vector_torch",
+    "feature_vector_from_counts",
     "extract_features_from_fastq",
     "extract_features_from_rendered",
     "PackedGenome",

@@ -38,6 +38,146 @@ FEATURE_BLOCK_SLICES: Dict[str, Tuple[int, int]] = {
 }
 
 
+def compute_feature_counts_np(x: np.ndarray, k: int = 50) -> Dict[str, Any]:
+    """Exact integer counts for all 862 cfDNA features on `[N, >=k]` uint8 codes (`A=0,C=1,G=2,T=3`)."""
+    arr = np.asarray(x[:, :k], dtype=np.uint8)
+    valid = (arr < 4).all(axis=1)
+    xv = arr[valid]
+    n = int(len(xv))
+    if n == 0:
+        raise ValueError("No N-free sequences provided to compute_feature_counts_np")
+
+    xi = xv.astype(np.int32)
+    e4 = (xi[:, 0] << 6) | (xi[:, 1] << 4) | (xi[:, 2] << 2) | xi[:, 3]
+    end4_c = np.bincount(e4, minlength=256).astype(np.int64)
+
+    posbase_c = np.empty((k, 4), dtype=np.int64)
+    for b in range(4):
+        posbase_c[:, b] = (xv == b).sum(axis=0, dtype=np.int64)
+
+    gc = ((xv == 1) | (xv == 2)).sum(axis=1, dtype=np.int32)
+    gc_hist_c = np.bincount(gc, minlength=k + 1).astype(np.int64)
+
+    k4_all = (xi[:, :-3] << 6) | (xi[:, 1:-2] << 4) | (xi[:, 2:-1] << 2) | xi[:, 3:]
+    kmer4_c = np.bincount(k4_all.reshape(-1), minlength=256).astype(np.int64)
+
+    ed_parts = []
+    for j in range(6):
+        d = (xi[:, j] << 2) | xi[:, j + 1]
+        ed_parts.append(np.bincount(d, minlength=16).astype(np.int64))
+    end_dinuc_c = np.concatenate(ed_parts)
+
+    same = xv[:, 1:] == xv[:, :-1]
+    hp8_c = int(np.lib.stride_tricks.sliding_window_view(same, 7, axis=1).all(axis=2).any(axis=1).sum())
+    hp12_c = int(np.lib.stride_tricks.sliding_window_view(same, 11, axis=1).all(axis=2).any(axis=1).sum())
+
+    w32 = np.zeros(n, dtype=np.uint64)
+    for j in range(32):
+        w32 = (w32 << np.uint64(2)) | xv[:, j].astype(np.uint64)
+    dup32_unique_c = int(len(np.unique(w32)))
+
+    return {
+        "k": int(k),
+        "n_valid": n,
+        "end4": end4_c,
+        "posbase": posbase_c,
+        "gc_hist": gc_hist_c,
+        "kmer4": kmer4_c,
+        "end_dinuc": end_dinuc_c,
+        "hp8": hp8_c,
+        "hp12": hp12_c,
+        "dup32_unique": dup32_unique_c,
+    }
+
+
+def feature_vector_from_counts(counts: Dict[str, Any]) -> np.ndarray:
+    """Convert exact integer feature counts dict into the standard 862-dim float64 feature vector."""
+    n = float(counts["n_valid"])
+    k = int(counts["k"])
+    end4 = np.asarray(counts["end4"], dtype=np.float64) / n
+    posbase = np.asarray(counts["posbase"], dtype=np.float64).reshape(-1) / n
+    gc_hist = np.asarray(counts["gc_hist"], dtype=np.float64) / n
+    kmer4 = np.asarray(counts["kmer4"], dtype=np.float64) / (n * (k - 3))
+    end_dinuc = np.asarray(counts["end_dinuc"], dtype=np.float64) / n
+    hp8 = float(counts["hp8"]) / n
+    hp12 = float(counts["hp12"]) / n
+    dup32 = 1.0 - float(counts["dup32_unique"]) / n
+    return np.concatenate([end4, posbase, gc_hist, kmer4, end_dinuc, np.array([hp8, hp12, dup32], dtype=np.float64)])
+
+
+def compute_feature_counts_torch(x: Any, k: int = 50, device: Optional[str] = None) -> Dict[str, Any]:
+    """GPU/torch exact integer feature counter matching `compute_feature_counts_np` bit-for-bit."""
+    import torch
+
+    if isinstance(x, torch.Tensor):
+        xt = x[:, :k]
+        if device is not None and str(xt.device) != str(device):
+            xt = xt.to(device=device)
+        if xt.dtype != torch.uint8:
+            xt = xt.to(torch.uint8)
+    else:
+        arr = np.ascontiguousarray(np.asarray(x)[:, :k], dtype=np.uint8)
+        xt = torch.from_numpy(arr)
+        if device is not None:
+            xt = xt.to(device=device)
+
+    dev = xt.device
+    with torch.inference_mode():
+        valid = (xt < 4).all(dim=1)
+        xv = xt[valid]
+        n = int(xv.shape[0])
+        if n == 0:
+            raise ValueError("No N-free sequences provided to compute_feature_counts_torch")
+
+        xi = xv.to(torch.int32)
+        e4 = (xi[:, 0] << 6) | (xi[:, 1] << 4) | (xi[:, 2] << 2) | xi[:, 3]
+        end4_c = torch.bincount(e4, minlength=256).cpu().numpy().astype(np.int64)
+
+        posbase_t = torch.empty((k, 4), device=dev, dtype=torch.int64)
+        for b in range(4):
+            posbase_t[:, b] = (xv == b).sum(dim=0, dtype=torch.int64)
+        posbase_c = posbase_t.cpu().numpy().astype(np.int64)
+
+        gc = ((xv == 1) | (xv == 2)).sum(dim=1, dtype=torch.int32)
+        gc_hist_c = torch.bincount(gc, minlength=k + 1).cpu().numpy().astype(np.int64)
+
+        k4_all = (xi[:, :-3] << 6) | (xi[:, 1:-2] << 4) | (xi[:, 2:-1] << 2) | xi[:, 3:]
+        kmer4_c = torch.bincount(k4_all.reshape(-1), minlength=256).cpu().numpy().astype(np.int64)
+
+        pos_off = (torch.arange(6, device=dev, dtype=torch.int32) * 16).unsqueeze(0)
+        ed_idx = pos_off + ((xi[:, :6] << 2) | xi[:, 1:7])
+        end_dinuc_c = torch.bincount(ed_idx.reshape(-1), minlength=96).cpu().numpy().astype(np.int64)
+
+        same = xv[:, 1:] == xv[:, :-1]
+        hp8_c = int(same.unfold(1, 7, 1).all(dim=2).any(dim=1).sum().item())
+        hp12_c = int(same.unfold(1, 11, 1).all(dim=2).any(dim=1).sum().item())
+
+        # Bijective 64-bit packing of 32 bases (16 bases hi + 16 bases lo) into signed int64
+        shifts16 = torch.arange(30, -1, -2, device=dev, dtype=torch.int64).unsqueeze(0)
+        hi = (xv[:, :16].to(torch.int64) << shifts16).sum(dim=1)
+        lo = (xv[:, 16:32].to(torch.int64) << shifts16).sum(dim=1)
+        w32 = (hi << 32) | lo
+        dup32_unique_c = int(torch.unique(w32).numel())
+
+    return {
+        "k": int(k),
+        "n_valid": n,
+        "end4": end4_c,
+        "posbase": posbase_c,
+        "gc_hist": gc_hist_c,
+        "kmer4": kmer4_c,
+        "end_dinuc": end_dinuc_c,
+        "hp8": hp8_c,
+        "hp12": hp12_c,
+        "dup32_unique": dup32_unique_c,
+    }
+
+
+def compute_feature_vector_torch(x: Any, k: int = 50, device: Optional[str] = None) -> np.ndarray:
+    """Compute exact 862-dim cfDNA feature vector on GPU (identical to `compute_feature_vector`)."""
+    return feature_vector_from_counts(compute_feature_counts_torch(x, k=k, device=device))
+
+
 def _open_maybe_gz_rb(path: Path):
     return gzip.open(path, "rb") if path.name.endswith(".gz") else open(path, "rb")
 

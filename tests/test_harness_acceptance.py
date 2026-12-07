@@ -41,8 +41,9 @@ from cfdna_gen.profile import FragmentomicsProfile
 from cfdna_gen.sample_ids import LeakageError, assert_manifest_disjoint
 from cfdna_gen.validate_fast_path import ValidationError, compare_panels
 
-# CPU, one worker, latents off, uncompressed. Pinned on this generator.
-PINNED_R1_SHA256 = "99612b3feb74bbcb7268c071f14cbff918d91adeecd1e9c31c252382ae206b19"
+# CPU, one worker, latents off, uncompressed. Pinned on this generator
+# (updated for M1 read-centric SE sampling and exact true-max rejection).
+PINNED_R1_SHA256 = "ba0ac98c9abdd9cca199d92959ca5c4f65e7b602fa5c857a64841aa055aea4d2"
 
 
 def _git(repo: Path, args: list[str]) -> None:

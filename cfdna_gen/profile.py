@@ -200,6 +200,11 @@ class FragmentomicsProfile:
     fetal_end4_shift: np.ndarray = field(default_factory=lambda: np.zeros(256, dtype=np.float32))
     ctdna_end4_shift: np.ndarray = field(default_factory=lambda: np.zeros(256, dtype=np.float32))
 
+    # M1 exact 6-mer 5'-end acceptance weights (4096,) = P_real(6mer) / P_proposal(6mer).
+    # Empty (size 0) disables the 6-mer table and uses legacy 4-mer theta[0:256].
+    end6_weights: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    max_rejection_loops: Optional[int] = None
+
     # Coverage / aligner survival & regional 100kb bin coverage calibration
     chrom_survival_weights: Dict[str, float] = field(default_factory=dict)
     bin_size: int = 100_000
@@ -587,6 +592,7 @@ class FragmentomicsProfile:
             "len_w_ctdna": self.len_w_ctdna.astype(np.float64),
             "fetal_end4_shift": self.fetal_end4_shift.astype(np.float32),
             "ctdna_end4_shift": self.ctdna_end4_shift.astype(np.float32),
+            "end6_weights": np.asarray(self.end6_weights, dtype=np.float64),
             "q_mean_r1": self.q_mean_r1.astype(np.float32),
             "q_mean_r2": self.q_mean_r2.astype(np.float32),
             "adapter1": self.adapter1.astype(np.uint8),
@@ -658,6 +664,9 @@ class FragmentomicsProfile:
             "qc_latent_names": list(self.qc_latent_names),
             "pcr_cluster_zipf_alpha": float(self.pcr_cluster_zipf_alpha),
             "pcr_cluster_max_size": int(self.pcr_cluster_max_size),
+            "max_rejection_loops": (
+                None if self.max_rejection_loops is None else int(self.max_rejection_loops)
+            ),
         }
         json_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
         return npz_path, json_path
@@ -738,6 +747,11 @@ class FragmentomicsProfile:
             if "qc_latent_cov" in arrs.files
             else np.zeros((0, 0), dtype=np.float64)
         )
+        end6_weights = (
+            arrs["end6_weights"].astype(np.float64)
+            if "end6_weights" in arrs.files
+            else np.zeros(0, dtype=np.float64)
+        )
         return cls(
             name=meta["name"],
             platform=meta["platform"],
@@ -756,6 +770,12 @@ class FragmentomicsProfile:
             len_w_ctdna=arrs["len_w_ctdna"].astype(np.float64),
             fetal_end4_shift=arrs["fetal_end4_shift"].astype(np.float32),
             ctdna_end4_shift=arrs["ctdna_end4_shift"].astype(np.float32),
+            end6_weights=end6_weights,
+            max_rejection_loops=(
+                None
+                if meta.get("max_rejection_loops") is None
+                else int(meta["max_rejection_loops"])
+            ),
             chrom_survival_weights=meta.get("chrom_survival_weights", {}),
             bin_size=int(meta.get("bin_size", 100_000)),
             bin_weights=bin_weights,

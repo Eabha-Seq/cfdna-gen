@@ -182,12 +182,22 @@ class _ExactDosageSampler:
         end_parts: List[np.ndarray] = []
         weight_parts: List[np.ndarray] = []
 
+        read_centric_se = not bool(profile.paired)
         for ci, cname in enumerate(genome.names):
             clen = int(genome.lengths[ci])
             coff = int(genome.offsets[ci])
             if clen < 600:
                 continue
             max_pos = clen - 550
+            # In read-centric SE mode, proposed position is the read's 5' cut-site p5.
+            # Reserve a symmetric left margin so minus-strand fragments [p5 - fl + 1, p5]
+            # stay strictly inside the contig for all fl <= 520 without boundary clamping.
+            if read_centric_se:
+                min_pos = 550 if clen >= 1200 else min(550, max(0, (clen - 600) // 2))
+            else:
+                min_pos = 0
+            if max_pos <= min_pos:
+                continue
             base_f = cf_norm.get(cname, default_auto)
             # Apply realistic female chrY cross-mapping floor on maternal contributor when Y=0
             if cname == "Y" and base_f == 0.0 and female_chry_floor > 0.0 and contributor.role == "maternal":
@@ -199,10 +209,12 @@ class _ExactDosageSampler:
             overlays: List[Tuple[int, int, float]] = []
             if cname == "Y" and clen > 50_000_000:
                 for ps, pe in GRCH38_PAR_REGIONS["Y"]:
-                    if ps < max_pos:
-                        overlays.append((ps, min(pe, max_pos), 0.0))
+                    s0 = max(min_pos, min(ps, max_pos))
+                    e0 = max(s0, min(pe, max_pos))
+                    if e0 > s0:
+                        overlays.append((s0, e0, 0.0))
             for rd in reg_by_c.get(ci, []):
-                s0 = max(0, min(rd.start, max_pos))
+                s0 = max(min_pos, min(rd.start, max_pos))
                 e0 = max(s0, min(rd.end, max_pos))
                 if e0 > s0:
                     overlays.append((s0, e0, float(rd.copy_factor)))
@@ -216,18 +228,22 @@ class _ExactDosageSampler:
                     bw_use[: len(bw)] = bw
                 if not overlays:
                     if base_f > 0.0 and surv > 0.0:
-                        b_s = np.arange(n_bins, dtype=np.int64) * bin_size
-                        b_e = np.minimum(b_s + bin_size, max_pos)
-                        w_v = (b_e - b_s).astype(np.float64) * (base_f * surv) * bw_use
-                        keep = w_v > 0.0
+                        b_s = np.maximum(np.arange(n_bins, dtype=np.int64) * bin_size, min_pos)
+                        b_e = np.minimum(np.arange(1, n_bins + 1, dtype=np.int64) * bin_size, max_pos)
+                        lengths_b = np.maximum(0, b_e - b_s)
+                        w_v = lengths_b.astype(np.float64) * (base_f * surv) * bw_use
+                        keep = (lengths_b > 0) & (w_v > 0.0)
                         if keep.any():
                             start_parts.append(coff + b_s[keep])
                             end_parts.append(coff + b_e[keep])
                             weight_parts.append(w_v[keep])
                     continue
                 # Intersect exact overlay breakpoints with bin grid
-                bps = {0, max_pos}
-                bps.update(int(k * bin_size) for k in range(1, n_bins))
+                bps = {min_pos, max_pos}
+                for k in range(1, n_bins):
+                    bp = int(k * bin_size)
+                    if min_pos < bp < max_pos:
+                        bps.add(bp)
                 for s0, e0, _ in overlays:
                     bps.add(s0)
                     bps.add(e0)
@@ -252,7 +268,7 @@ class _ExactDosageSampler:
                     end_parts.append(np.asarray(loc_e, dtype=np.int64))
                     weight_parts.append(np.asarray(loc_w, dtype=np.float64))
             else:
-                bps = {0, max_pos}
+                bps = {min_pos, max_pos}
                 for s0, e0, _ in overlays:
                     bps.add(s0)
                     bps.add(e0)
@@ -870,6 +886,98 @@ class FastCfDNAEngine:
         expected_k = float((ks * probs).sum())
         return ks.astype(np.int64), cdf, expected_k
 
+    def _resolve_end6_lut(self, contributor: ContributorSpec) -> Optional[np.ndarray]:
+        """Return exact `w / max(w)` 6-mer acceptance LUT (4096,) when `profile.end6_weights` is set."""
+        raw = getattr(self.profile, "end6_weights", None)
+        if raw is None or len(raw) == 0:
+            return None
+        w6 = np.asarray(raw, dtype=np.float64).copy()
+        if w6.shape != (4096,):
+            raise ValueError(f"profile.end6_weights must have shape (4096,), got {w6.shape}")
+        if not np.all(np.isfinite(w6)) or np.any(w6 < 0.0):
+            raise ValueError("profile.end6_weights must be finite and non-negative")
+        if contributor.role == "fetal" and np.any(self.profile.fetal_end4_shift):
+            w6 *= np.exp(np.asarray(self.profile.fetal_end4_shift, dtype=np.float64)[np.arange(4096) >> 2])
+        elif contributor.role == "ctdna" and np.any(self.profile.ctdna_end4_shift):
+            w6 *= np.exp(np.asarray(self.profile.ctdna_end4_shift, dtype=np.float64)[np.arange(4096) >> 2])
+        w_max = float(w6.max())
+        if w_max <= 0.0:
+            raise ValueError("profile.end6_weights must have max(w) > 0")
+        return w6 / w_max
+
+    @staticmethod
+    def _stage2_true_max(
+        t_pb: np.ndarray,
+        t_gc: np.ndarray,
+        t_k4: np.ndarray,
+        t_ed: np.ndarray,
+        t_hp: np.ndarray,
+        use_sym: bool,
+    ) -> Tuple[bool, float]:
+        """Exact coupled DP supremum over all 4^50 ACGT 50-mers for Stage-2 energy.
+
+        Maximizes `e_ed(x) + e_pb(x) + alpha * (t_gc[gc(x)] + mean(t_k4(x)))`
+        simultaneously over all 4^50 strings via exact dynamic programming on
+        state `(last_3_bases in 0..63, gc_count in 0..50)`, plus the non-negative
+        homopolymer terms. Guarantees `e2(x) <= eff_cap` for every ACGT string
+        with zero quantile clipping while eliminating impossible slack between
+        overlapping positional, dinucleotide, 4-mer, and GC terms.
+        """
+        has_s2 = bool(
+            np.any(t_pb) or np.any(t_gc) or np.any(t_k4) or np.any(t_ed) or np.any(t_hp)
+        )
+        if not has_s2:
+            return False, 0.0
+
+        pb = np.asarray(t_pb, dtype=np.float64)
+        gc_w = np.asarray(t_gc, dtype=np.float64)
+        k4_w = np.asarray(t_k4, dtype=np.float64)
+        ed = np.asarray(t_ed, dtype=np.float64)
+        hp = np.asarray(t_hp, dtype=np.float64)
+        alpha = 0.5 if use_sym else 1.0
+        k4_step = (alpha / 47.0) * k4_w
+
+        # Base case: prefix x[0..2] (64 3-mers), state (s3 in 0..63, gc in 0..50)
+        s3_all = np.arange(64, dtype=np.int64)
+        b0 = (s3_all >> 4) & 3
+        b1 = (s3_all >> 2) & 3
+        b2 = s3_all & 3
+        init_gc = ((b0 == 1) | (b0 == 2)).astype(np.int64) + ((b1 == 1) | (b1 == 2)).astype(np.int64) + ((b2 == 1) | (b2 == 2)).astype(np.int64)
+        init_score = pb[0, b0] + pb[1, b1] + pb[2, b2] + ed[0, (b0 << 2) | b1] + ed[1, (b1 << 2) | b2]
+
+        dp = np.full((64, 51), -np.inf, dtype=np.float64)
+        dp[s3_all, init_gc] = init_score
+
+        b_drop = np.arange(4, dtype=np.int64)[:, None]
+        mid2 = np.arange(16, dtype=np.int64)[None, :]
+        mid2_1d = np.arange(16, dtype=np.int64)
+        prev_last = mid2_1d & 3
+        k4_base = ((b_drop << 4) | mid2) << 2  # shape (4, 16)
+
+        for p in range(3, 50):
+            dp_view = dp.reshape(4, 16, 51)
+            new_dp = np.full((64, 51), -np.inf, dtype=np.float64)
+            ed_row = ed[p - 1] if p <= 6 else None
+            for b in range(4):
+                # Maximize over dropped base x[p-3] in {0..3}
+                best = (dp_view + k4_step[k4_base | b][:, :, None]).max(axis=0)  # (16, 51)
+                add = pb[p, b]
+                if ed_row is not None:
+                    best = best + (add + ed_row[(prev_last << 2) | b])[:, None]
+                else:
+                    best = best + add
+                dst = (mid2_1d << 2) | b
+                if b == 1 or b == 2:
+                    new_dp[dst, 1 : p + 2] = best[:, : p + 1]
+                else:
+                    new_dp[dst, : p + 1] = best[:, : p + 1]
+            dp = new_dp
+
+        dp_final = dp + (alpha * gc_w)[None, :]
+        single_max = float(dp_final.max()) + alpha * (max(0.0, float(hp[0])) + max(0.0, float(hp[1])))
+        eff_cap = (2.0 * single_max if use_sym else single_max) + 1e-5
+        return True, eff_cap
+
     def _plan_contributor_np(
         self,
         n_target: int,
@@ -882,18 +990,25 @@ class FastCfDNAEngine:
         focus_regions: Sequence[FocusRegion] = (),
         pileup_rate: Optional[float] = None,
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Exact 2-Stage Cascaded Planning on CPU NumPy for one contributor."""
+        """Exact 2-Stage Cascaded Planning on CPU NumPy for one contributor.
+
+        Uses exact acceptance `w / max(w)` with true maximums (no quantile caps),
+        read-centric SE sampling (minus-strand 5' end invariant to fragment length),
+        5'-end-preserving epigenetic length shifts, and fails loudly if the loop
+        budget is exhausted (zero unscored fallback reads).
+        """
         if n_target <= 0:
             z64 = np.empty(0, dtype=np.int64)
             return z64, z64, np.empty(0, dtype=bool), z64
 
         genome = self.genome.codes
+        w1_lut6 = self._resolve_end6_lut(contributor)
         t_end4 = theta[0:256].copy()
         if contributor.role == "fetal":
             t_end4 += self.profile.fetal_end4_shift
         elif contributor.role == "ctdna":
             t_end4 += self.profile.ctdna_end4_shift
-        w1_lut = np.exp(t_end4 - float(t_end4.max())).astype(np.float32)
+        w1_lut = np.exp(t_end4 - float(t_end4.max())).astype(np.float64)
         t_pb = theta[256:456].reshape(50, 4)
         t_gc = theta[456:507]
         t_k4 = theta[507:763]
@@ -917,81 +1032,125 @@ class FastCfDNAEngine:
 
         n_main = max(0, n_target - n_focus_tot)
         n_unique = int(round(n_main * (1.0 - dup_rate)))
+        pos_idx4 = np.arange(4, dtype=np.int64)[None, :]
+        pos_idx6 = np.arange(6, dtype=np.int64)[None, :]
         pos_idx50 = np.arange(50, dtype=np.int64)[None, :]
         d_idx6 = np.arange(6, dtype=np.int64)[None, :]
         p_idx50 = np.arange(50, dtype=np.int64)[None, :]
 
-        # Draw fragment lengths & strands UP FRONT so BOTH + and - strand 5' ends are scored cleanly!
         lv, lcdf = self._length_cdf(contributor.length_profile)
+        read_centric_se = not bool(self.profile.paired)
         use_sym = bool(getattr(self.profile, "symmetric_ends", True) and self.profile.paired)
 
-        def _extract_r1_50_np(pos_arr: np.ndarray, fl_arr: np.ndarray, st_arr: np.ndarray) -> np.ndarray:
-            fwd_idx = pos_arr[:, None] + pos_idx50
-            rev_idx = np.clip((pos_arr + fl_arr - 1)[:, None] - pos_idx50, 0, self.genome.total_length - 1)
-            return np.where(st_arr[:, None], genome[fwd_idx], COMPLEMENT_LUT[genome[rev_idx]])
+        # Exact true-max caps (NO 0.9995/0.999 quantile capping!)
+        s1_cap_sym = float(2.0 * t_end4.max())
+        has_stage2, eff_cap = self._stage2_true_max(t_pb, t_gc, t_k4, t_ed, t_hp, use_sym)
+
+        def _extract_se_win_np(p5_arr: np.ndarray, st_arr: np.ndarray, offs: np.ndarray) -> np.ndarray:
+            step = np.where(st_arr, 1, -1)
+            idx = np.clip(p5_arr[:, None] + step[:, None] * offs, 0, self.genome.total_length - 1)
+            raw = genome[idx]
+            return np.where(st_arr[:, None], raw, COMPLEMENT_LUT[raw])
+
+        def _extract_r1_50_pe_np(pos_arr: np.ndarray, fl_arr: np.ndarray, st_arr: np.ndarray) -> np.ndarray:
+            start_p = np.where(st_arr, pos_arr, np.clip(pos_arr + fl_arr - 1, 0, self.genome.total_length - 1))
+            return _extract_se_win_np(start_p, st_arr, pos_idx50)
 
         def _extract_both_50_np(pos_arr: np.ndarray, fl_arr: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-            fwd_idx = pos_arr[:, None] + pos_idx50
+            fwd_idx = np.clip(pos_arr[:, None] + pos_idx50, 0, self.genome.total_length - 1)
             rev_idx = np.clip((pos_arr + fl_arr - 1)[:, None] - pos_idx50, 0, self.genome.total_length - 1)
             return genome[fwd_idx], COMPLEMENT_LUT[genome[rev_idx]]
-
-        # Calibrate stage-1 (symmetric) and stage-2 caps dynamically for this sample's latent theta
-        probe_n = min(20_000, max(4096, n_unique))
-        probe_pos = dosage.propose_np(probe_n, rng)
-        probe_fl = lv[np.minimum(np.searchsorted(lcdf, rng.random(probe_n)), len(lv) - 1)].astype(np.int64)
-        probe_st = rng.integers(0, 2, size=probe_n, dtype=np.uint8).astype(bool)
-        s1_cap_sym = float(2.0 * t_end4.max())
-        if use_sym:
-            pl, pr = _extract_both_50_np(probe_pos, probe_fl)
-            valid_p = (pl < 4).all(axis=1) & (pr < 4).all(axis=1)
-            if valid_p.any():
-                pl_v, pr_v = pl[valid_p], pr[valid_p]
-                k4_l = (pl_v[:, 0].astype(np.int32) << 6) | (pl_v[:, 1].astype(np.int32) << 4) | (pl_v[:, 2].astype(np.int32) << 2) | pl_v[:, 3].astype(np.int32)
-                k4_r = (pr_v[:, 0].astype(np.int32) << 6) | (pr_v[:, 1].astype(np.int32) << 4) | (pr_v[:, 2].astype(np.int32) << 2) | pr_v[:, 3].astype(np.int32)
-                s1_p = t_end4[k4_l] + t_end4[k4_r]
-                s1_cap_sym = float(np.quantile(s1_p, 0.9995))
-                e2_p = self._score_stage2_sym_np(pl_v, pr_v, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
-                eff_cap = float(np.quantile(e2_p, 0.999))
-            else:
-                eff_cap = e2_cap
-        else:
-            probe_x = _extract_r1_50_np(probe_pos, probe_fl, probe_st)
-            valid_p = (probe_x < 4).all(axis=1)
-            if valid_p.any():
-                px = probe_x[valid_p]
-                e2_p = self._score_stage2_np(px, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
-                eff_cap = float(np.quantile(e2_p, 0.9995))
-            else:
-                eff_cap = e2_cap
 
         acc_pos: List[np.ndarray] = []
         acc_fl: List[np.ndarray] = []
         acc_st: List[np.ndarray] = []
         have = 0
-        cand_batch = min(1_000_000, max(65_536, n_unique * (8 if use_sym else 4)))
-        max_loops = max(300 if use_sym else 200, int(math.ceil(n_unique / max(cand_batch * 0.002, 1.0))))
+        cand_batch = min(500_000, max(65_536, n_unique * (8 if use_sym else 4)))
+        cfg_max_loops = getattr(self.profile, "max_rejection_loops", None)
+        if cfg_max_loops is not None:
+            max_loops = max(1, int(cfg_max_loops))
+        else:
+            max_loops = max(500 if use_sym else 300, int(math.ceil(n_unique / max(cand_batch * 0.001, 1.0))))
         loops = 0
         while have < n_unique and loops < max_loops:
             loops += 1
             pos = dosage.propose_np(cand_batch, rng)
-            fl_c = lv[np.minimum(np.searchsorted(lcdf, rng.random(cand_batch)), len(lv) - 1)].astype(np.int64)
             st_c = rng.integers(0, 2, size=cand_batch, dtype=np.uint8).astype(bool)
-            p_end = np.clip(pos + fl_c - 1, 3, self.genome.total_length - 1)
-            if use_sym:
-                # Stage 1 (Symmetric): 4-byte end4 filter on BOTH 5' fragment ends (R1 and R2)
-                bl0, bl1, bl2, bl3 = genome[pos], genome[pos + 1], genome[pos + 2], genome[pos + 3]
-                br0 = COMPLEMENT_LUT[genome[p_end]]
-                br1 = COMPLEMENT_LUT[genome[p_end - 1]]
-                br2 = COMPLEMENT_LUT[genome[p_end - 2]]
-                br3 = COMPLEMENT_LUT[genome[p_end - 3]]
-                no_n = (bl0 < 4) & (bl1 < 4) & (bl2 < 4) & (bl3 < 4) & (br0 < 4) & (br1 < 4) & (br2 < 4) & (br3 < 4)
-                pos, fl_c, st_c = pos[no_n], fl_c[no_n], st_c[no_n]
-                if len(pos) == 0:
+            if read_centric_se:
+                # Read-centric SE: `pos` IS the 5' end coordinate `p5` on BOTH strands (invariant to length!).
+                if w1_lut6 is not None:
+                    b6 = _extract_se_win_np(pos, st_c, pos_idx6)
+                    no_n = (b6 < 4).all(axis=1)
+                    pos, st_c, b6 = pos[no_n], st_c[no_n], b6[no_n]
+                    if len(pos) == 0:
+                        continue
+                    k6 = (
+                        (b6[:, 0].astype(np.int32) << 10)
+                        | (b6[:, 1].astype(np.int32) << 8)
+                        | (b6[:, 2].astype(np.int32) << 6)
+                        | (b6[:, 3].astype(np.int32) << 4)
+                        | (b6[:, 4].astype(np.int32) << 2)
+                        | b6[:, 5].astype(np.int32)
+                    )
+                    m1 = rng.random(len(pos)) < w1_lut6[k6]
+                else:
+                    b4 = _extract_se_win_np(pos, st_c, pos_idx4)
+                    no_n = (b4 < 4).all(axis=1)
+                    pos, st_c, b4 = pos[no_n], st_c[no_n], b4[no_n]
+                    if len(pos) == 0:
+                        continue
+                    k4 = (
+                        (b4[:, 0].astype(np.int32) << 6)
+                        | (b4[:, 1].astype(np.int32) << 4)
+                        | (b4[:, 2].astype(np.int32) << 2)
+                        | b4[:, 3].astype(np.int32)
+                    )
+                    m1 = rng.random(len(pos)) < w1_lut[k4]
+                s1_p5, s1_st = pos[m1], st_c[m1]
+                if len(s1_p5) == 0:
                     continue
-                k4_l = (bl0[no_n].astype(np.int32) << 6) | (bl1[no_n].astype(np.int32) << 4) | (bl2[no_n].astype(np.int32) << 2) | bl3[no_n].astype(np.int32)
-                k4_r = (br0[no_n].astype(np.int32) << 6) | (br1[no_n].astype(np.int32) << 4) | (br2[no_n].astype(np.int32) << 2) | br3[no_n].astype(np.int32)
-                p1 = np.exp(np.minimum((t_end4[k4_l] + t_end4[k4_r]) - s1_cap_sym, 0.0))
-                m1 = rng.random(len(pos), dtype=np.float32) < p1
+                x = _extract_se_win_np(s1_p5, s1_st, pos_idx50)
+                ok_acgt = (x < 4).all(axis=1)
+                s1_p5, s1_st, x = s1_p5[ok_acgt], s1_st[ok_acgt], x[ok_acgt]
+                if len(s1_p5) == 0:
+                    continue
+                if has_stage2:
+                    e2 = self._score_stage2_np(x, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
+                    p2 = np.exp(e2 - eff_cap)
+                    m2 = rng.random(len(s1_p5)) < p2
+                    if not m2.any():
+                        continue
+                    s1_p5, s1_st = s1_p5[m2], s1_st[m2]
+                acc_pos.append(s1_p5)
+                acc_st.append(s1_st)
+                have += len(s1_p5)
+            elif use_sym:
+                fl_c = lv[np.minimum(np.searchsorted(lcdf, rng.random(cand_batch)), len(lv) - 1)].astype(np.int64)
+                p_end = np.clip(pos + fl_c - 1, 5, self.genome.total_length - 1)
+                if w1_lut6 is not None:
+                    bl = genome[np.clip(pos[:, None] + pos_idx6, 0, self.genome.total_length - 1)]
+                    br = COMPLEMENT_LUT[genome[np.clip(p_end[:, None] - pos_idx6, 0, self.genome.total_length - 1)]]
+                    no_n = (bl < 4).all(axis=1) & (br < 4).all(axis=1)
+                    pos, fl_c, st_c, bl, br = pos[no_n], fl_c[no_n], st_c[no_n], bl[no_n], br[no_n]
+                    if len(pos) == 0:
+                        continue
+                    k6_l = (bl[:, 0].astype(np.int32) << 10) | (bl[:, 1].astype(np.int32) << 8) | (bl[:, 2].astype(np.int32) << 6) | (bl[:, 3].astype(np.int32) << 4) | (bl[:, 4].astype(np.int32) << 2) | bl[:, 5].astype(np.int32)
+                    k6_r = (br[:, 0].astype(np.int32) << 10) | (br[:, 1].astype(np.int32) << 8) | (br[:, 2].astype(np.int32) << 6) | (br[:, 3].astype(np.int32) << 4) | (br[:, 4].astype(np.int32) << 2) | br[:, 5].astype(np.int32)
+                    m1 = rng.random(len(pos)) < (w1_lut6[k6_l] * w1_lut6[k6_r])
+                else:
+                    bl0, bl1, bl2, bl3 = genome[pos], genome[pos + 1], genome[pos + 2], genome[pos + 3]
+                    br0 = COMPLEMENT_LUT[genome[p_end]]
+                    br1 = COMPLEMENT_LUT[genome[p_end - 1]]
+                    br2 = COMPLEMENT_LUT[genome[p_end - 2]]
+                    br3 = COMPLEMENT_LUT[genome[p_end - 3]]
+                    no_n = (bl0 < 4) & (bl1 < 4) & (bl2 < 4) & (bl3 < 4) & (br0 < 4) & (br1 < 4) & (br2 < 4) & (br3 < 4)
+                    pos, fl_c, st_c = pos[no_n], fl_c[no_n], st_c[no_n]
+                    if len(pos) == 0:
+                        continue
+                    k4_l = (bl0[no_n].astype(np.int32) << 6) | (bl1[no_n].astype(np.int32) << 4) | (bl2[no_n].astype(np.int32) << 2) | bl3[no_n].astype(np.int32)
+                    k4_r = (br0[no_n].astype(np.int32) << 6) | (br1[no_n].astype(np.int32) << 4) | (br2[no_n].astype(np.int32) << 2) | br3[no_n].astype(np.int32)
+                    p1 = np.exp((t_end4[k4_l] + t_end4[k4_r]) - s1_cap_sym)
+                    m1 = rng.random(len(pos)) < p1
                 s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
                 if len(s1_pos) == 0:
                     continue
@@ -1000,49 +1159,81 @@ class FastCfDNAEngine:
                 s1_pos, s1_fl, s1_st, xl, xr = s1_pos[ok_acgt], s1_fl[ok_acgt], s1_st[ok_acgt], xl[ok_acgt], xr[ok_acgt]
                 if len(s1_pos) == 0:
                     continue
-                e2 = self._score_stage2_sym_np(xl, xr, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
+                if has_stage2:
+                    e2 = self._score_stage2_sym_np(xl, xr, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
+                    p2 = np.exp(e2 - eff_cap)
+                    m2 = rng.random(len(s1_pos)) < p2
+                    if not m2.any():
+                        continue
+                    s1_pos, s1_fl, s1_st = s1_pos[m2], s1_fl[m2], s1_st[m2]
+                acc_pos.append(s1_pos)
+                acc_fl.append(s1_fl)
+                acc_st.append(s1_st)
+                have += len(s1_pos)
             else:
-                # Stage 1 (Single-end): 4-byte end4 LUT on R1's true 5' end
-                b0 = np.where(st_c, genome[pos], COMPLEMENT_LUT[genome[p_end]])
-                b1 = np.where(st_c, genome[pos + 1], COMPLEMENT_LUT[genome[p_end - 1]])
-                b2 = np.where(st_c, genome[pos + 2], COMPLEMENT_LUT[genome[p_end - 2]])
-                b3 = np.where(st_c, genome[pos + 3], COMPLEMENT_LUT[genome[p_end - 3]])
-                no_n4 = (b0 < 4) & (b1 < 4) & (b2 < 4) & (b3 < 4)
-                pos, fl_c, st_c = pos[no_n4], fl_c[no_n4], st_c[no_n4]
-                if len(pos) == 0:
-                    continue
-                k4 = (
-                    (b0[no_n4].astype(np.int32) << 6)
-                    | (b1[no_n4].astype(np.int32) << 4)
-                    | (b2[no_n4].astype(np.int32) << 2)
-                    | b3[no_n4].astype(np.int32)
-                )
-                m1 = rng.random(len(pos), dtype=np.float32) < w1_lut[k4]
+                # Non-symmetric PE (paired=True, symmetric_ends=False)
+                fl_c = lv[np.minimum(np.searchsorted(lcdf, rng.random(cand_batch)), len(lv) - 1)].astype(np.int64)
+                p5_c = np.where(st_c, pos, np.clip(pos + fl_c - 1, 5, self.genome.total_length - 1))
+                if w1_lut6 is not None:
+                    b6 = _extract_se_win_np(p5_c, st_c, pos_idx6)
+                    no_n = (b6 < 4).all(axis=1)
+                    pos, fl_c, st_c, b6 = pos[no_n], fl_c[no_n], st_c[no_n], b6[no_n]
+                    if len(pos) == 0:
+                        continue
+                    k6 = (b6[:, 0].astype(np.int32) << 10) | (b6[:, 1].astype(np.int32) << 8) | (b6[:, 2].astype(np.int32) << 6) | (b6[:, 3].astype(np.int32) << 4) | (b6[:, 4].astype(np.int32) << 2) | b6[:, 5].astype(np.int32)
+                    m1 = rng.random(len(pos)) < w1_lut6[k6]
+                else:
+                    b4 = _extract_se_win_np(p5_c, st_c, pos_idx4)
+                    no_n = (b4 < 4).all(axis=1)
+                    pos, fl_c, st_c, b4 = pos[no_n], fl_c[no_n], st_c[no_n], b4[no_n]
+                    if len(pos) == 0:
+                        continue
+                    k4 = (b4[:, 0].astype(np.int32) << 6) | (b4[:, 1].astype(np.int32) << 4) | (b4[:, 2].astype(np.int32) << 2) | b4[:, 3].astype(np.int32)
+                    m1 = rng.random(len(pos)) < w1_lut[k4]
                 s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
                 if len(s1_pos) == 0:
                     continue
-                x = _extract_r1_50_np(s1_pos, s1_fl, s1_st)
+                x = _extract_r1_50_pe_np(s1_pos, s1_fl, s1_st)
                 ok_acgt = (x < 4).all(axis=1)
                 s1_pos, s1_fl, s1_st, x = s1_pos[ok_acgt], s1_fl[ok_acgt], s1_st[ok_acgt], x[ok_acgt]
                 if len(s1_pos) == 0:
                     continue
-                e2 = self._score_stage2_np(x, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
-            p2 = np.exp(np.minimum(e2 - eff_cap, 0.0))
-            m2 = rng.random(len(s1_pos), dtype=np.float32) < p2
-            if m2.any():
-                acc_pos.append(s1_pos[m2])
-                acc_fl.append(s1_fl[m2])
-                acc_st.append(s1_st[m2])
-                have += int(m2.sum())
+                if has_stage2:
+                    e2 = self._score_stage2_np(x, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
+                    p2 = np.exp(e2 - eff_cap)
+                    m2 = rng.random(len(s1_pos)) < p2
+                    if not m2.any():
+                        continue
+                    s1_pos, s1_fl, s1_st = s1_pos[m2], s1_fl[m2], s1_st[m2]
+                acc_pos.append(s1_pos)
+                acc_fl.append(s1_fl)
+                acc_st.append(s1_st)
+                have += len(s1_pos)
 
         if have < n_unique:
-            rem = n_unique - have
-            acc_pos.append(dosage.propose_np(rem, rng))
-            acc_fl.append(lv[np.minimum(np.searchsorted(lcdf, rng.random(rem)), len(lv) - 1)].astype(np.int64))
-            acc_st.append(rng.integers(0, 2, size=rem, dtype=np.uint8).astype(bool))
-        gpos_u = np.concatenate(acc_pos)[:n_unique]
-        fl_u = np.concatenate(acc_fl)[:n_unique]
-        st_u = np.concatenate(acc_st)[:n_unique]
+            raise RuntimeError(
+                f"Rejection sampling exhausted loop budget ({loops}/{max_loops} loops): "
+                f"accepted {have:,}/{n_unique:,} unique fragments for contributor {contributor.name!r}. "
+                "Refusing to fall back to unfiltered proposals."
+            )
+
+        if n_unique == 0:
+            gpos_u = np.empty(0, dtype=np.int64)
+            fl_u = np.empty(0, dtype=np.int64)
+            st_u = np.empty(0, dtype=bool)
+        elif read_centric_se:
+            p5_u = np.concatenate(acc_pos)[:n_unique]
+            st_u = np.concatenate(acc_st)[:n_unique]
+            fl_u = lv[np.minimum(np.searchsorted(lcdf, rng.random(n_unique)), len(lv) - 1)].astype(np.int64)
+            # Keep every fragment strictly inside its contig while preserving exact 5' end `p5_u`!
+            cidx_u, loc_u = self.genome.locate(p5_u)
+            clen_u = self.genome.lengths[cidx_u]
+            fl_u = np.where(st_u, np.minimum(fl_u, np.maximum(1, clen_u - loc_u)), np.minimum(fl_u, np.maximum(1, loc_u + 1)))
+            gpos_u = np.where(st_u, p5_u, p5_u - fl_u + 1)
+        else:
+            gpos_u = np.concatenate(acc_pos)[:n_unique]
+            fl_u = np.concatenate(acc_fl)[:n_unique]
+            st_u = np.concatenate(acc_st)[:n_unique]
 
         n_dup = n_main - n_unique
         p_parts, f_parts, s_parts = [gpos_u], [fl_u], [st_u]
@@ -1124,9 +1315,21 @@ class FastCfDNAEngine:
             if es.length_shift_bp != 0.0 and self.genome.has_contig(es.chrom) and 0 <= es.start < self.genome.contig_length(es.chrom):
                 gs = self.genome.global_pos(es.chrom, es.start)
                 ge = self.genome.global_pos(es.chrom, min(es.end, self.genome.contig_length(es.chrom) - 1))
-                m = (gpos >= gs) & (gpos < ge)
+                cidx_es = self.genome.contig_index(es.chrom)
+                c_off_es = int(self.genome.offsets[cidx_es])
+                c_end_es = int(self.genome.ends[cidx_es])
+                # Preserve exact 5' end on both strands (`gpos` for '+', `gpos + fl - 1` for '-')
+                p5_all = np.where(st, gpos, gpos + fl - 1)
+                m = (p5_all >= gs) & (p5_all < ge)
                 if m.any():
-                    fl[m] = np.clip(fl[m] + int(round(es.length_shift_bp)), 50, 520)
+                    st_m = st[m]
+                    p5_m = p5_all[m]
+                    fl_new = np.clip(fl[m] + int(round(es.length_shift_bp)), 50, 520)
+                    max_fl_plus = np.maximum(1, c_end_es - p5_m)
+                    max_fl_minus = np.maximum(1, p5_m - c_off_es + 1)
+                    fl_new = np.where(st_m, np.minimum(fl_new, max_fl_plus), np.minimum(fl_new, max_fl_minus))
+                    fl[m] = fl_new
+                    gpos[m] = np.where(st_m, p5_m, p5_m - fl_new + 1)
 
         sbits = rng.integers(0, 1 << 30, size=len(gpos), dtype=np.int64)
         return gpos, fl, st, sbits
@@ -1186,6 +1389,12 @@ class FastCfDNAEngine:
             return z, z, torch.empty(0, device=device, dtype=torch.bool), z
 
         th = torch.from_numpy(theta_np).to(device=device, dtype=torch.float32)
+        w1_lut6_np = self._resolve_end6_lut(contributor)
+        w1_lut6_t = (
+            torch.from_numpy(w1_lut6_np.astype(np.float32)).to(device=device)
+            if w1_lut6_np is not None
+            else None
+        )
         t_end4 = th[0:256].clone()
         if contributor.role == "fetal":
             t_end4 += torch.from_numpy(self.profile.fetal_end4_shift).to(device)
@@ -1199,7 +1408,17 @@ class FastCfDNAEngine:
         t_hp = th[859:861]
         use_k4 = bool(t_k4.abs().sum() > 0)
         use_hp = bool(t_hp.abs().sum() > 0)
+        read_centric_se = not bool(self.profile.paired)
         use_sym = bool(getattr(self.profile, "symmetric_ends", True) and self.profile.paired)
+        has_stage2, eff_cap = self._stage2_true_max(
+            theta_np[256:456].reshape(50, 4),
+            theta_np[456:507],
+            theta_np[507:763],
+            theta_np[763:859].reshape(6, 16),
+            theta_np[859:861],
+            use_sym,
+        )
+        s1_cap_sym = float(2.0 * t_end4.max())
 
         def score_s2_parts(x_t):
             xi = x_t.to(torch.int64)
@@ -1249,70 +1468,102 @@ class FastCfDNAEngine:
         comp_lut = torch.tensor([3, 2, 1, 0, 4], device=device, dtype=torch.uint8)
         g_lim = self.genome.total_length - 1
 
+        pos_idx4_t = torch.arange(4, device=device, dtype=torch.long)
+        pos_idx6_t = torch.arange(6, device=device, dtype=torch.long)
+
+        def _extract_se_win_t(p5_t, st_t, offs_t):
+            step = torch.where(st_t, torch.ones_like(p5_t), -torch.ones_like(p5_t))
+            idx = (p5_t.unsqueeze(1) + step.unsqueeze(1) * offs_t.unsqueeze(0)).clamp(0, g_lim)
+            raw = self._genome_gpu[idx]
+            return torch.where(st_t.unsqueeze(1), raw, comp_lut[raw.long()])
+
         def _extract_r1_50_t(pos_t, fl_t, st_t):
-            fwd_i = (pos_t.unsqueeze(1) + self._pos_idx50.unsqueeze(0)).clamp(0, g_lim)
-            rev_i = ((pos_t + fl_t - 1).unsqueeze(1) - self._pos_idx50.unsqueeze(0)).clamp(0, g_lim)
-            return torch.where(st_t.unsqueeze(1), self._genome_gpu[fwd_i], comp_lut[self._genome_gpu[rev_i].long()])
+            start_p = torch.where(st_t, pos_t, (pos_t + fl_t - 1).clamp(0, g_lim))
+            return _extract_se_win_t(start_p, st_t, self._pos_idx50)
 
         def _extract_both_50_t(pos_t, fl_t):
             fwd_i = (pos_t.unsqueeze(1) + self._pos_idx50.unsqueeze(0)).clamp(0, g_lim)
             rev_i = ((pos_t + fl_t - 1).unsqueeze(1) - self._pos_idx50.unsqueeze(0)).clamp(0, g_lim)
             return self._genome_gpu[fwd_i], comp_lut[self._genome_gpu[rev_i].long()]
 
-        # Calibrate stage-1 (symmetric) and stage-2 caps dynamically for this latent draw
-        probe_n = min(40_000, max(8192, n_unique))
-        p_pos = dosage.propose_torch(probe_n, device, gen)
-        p_fl = lv_t[torch.searchsorted(lcdf_t, torch.rand(probe_n, device=device, generator=gen)).clamp(max=len(lv_np) - 1)]
-        p_st = torch.randint(0, 2, (probe_n,), device=device, generator=gen, dtype=torch.bool)
-        s1_cap_sym = float(2.0 * t_end4.max())
-        if use_sym:
-            pl, pr = _extract_both_50_t(p_pos, p_fl)
-            valid_p = (pl < 4).all(dim=1) & (pr < 4).all(dim=1)
-            if valid_p.any():
-                pl_v, pr_v = pl[valid_p].to(torch.int64), pr[valid_p].to(torch.int64)
-                k4_l = (pl_v[:, 0] << 6) | (pl_v[:, 1] << 4) | (pl_v[:, 2] << 2) | pl_v[:, 3]
-                k4_r = (pr_v[:, 0] << 6) | (pr_v[:, 1] << 4) | (pr_v[:, 2] << 2) | pr_v[:, 3]
-                s1_p = t_end4[k4_l] + t_end4[k4_r]
-                s1_cap_sym = float(torch.quantile(s1_p, 0.9995))
-                eff_cap = float(torch.quantile(score_s2_sym(pl[valid_p], pr[valid_p]), 0.999))
-            else:
-                eff_cap = e2_cap
-        else:
-            p_x = _extract_r1_50_t(p_pos, p_fl, p_st)
-            valid_p = (p_x < 4).all(dim=1)
-            if valid_p.any():
-                eff_cap = float(torch.quantile(score_s2(p_x[valid_p]), 0.9998))
-            else:
-                eff_cap = e2_cap
-
         acc_pos, acc_fl, acc_st = [], [], []
         have = 0
         cand_batch = min(2_500_000, max(131_072, n_unique * (8 if use_sym else 4)))
-        max_loops = max(300 if use_sym else 200, int(math.ceil(n_unique / max(cand_batch * 0.002, 1.0))))
+        cfg_max_loops = getattr(self.profile, "max_rejection_loops", None)
+        if cfg_max_loops is not None:
+            max_loops = max(1, int(cfg_max_loops))
+        else:
+            max_loops = max(500 if use_sym else 300, int(math.ceil(n_unique / max(cand_batch * 0.001, 1.0))))
         loops = 0
         while have < n_unique and loops < max_loops:
             loops += 1
             pos = dosage.propose_torch(cand_batch, device, gen)
-            fl_c = lv_t[torch.searchsorted(lcdf_t, torch.rand(cand_batch, device=device, generator=gen)).clamp(max=len(lv_np) - 1)]
             st_c = torch.randint(0, 2, (cand_batch,), device=device, generator=gen, dtype=torch.bool)
-            p_end = (pos + fl_c - 1).clamp(3, g_lim)
-            if use_sym:
-                bl0 = self._genome_gpu[pos].to(torch.int64)
-                bl1 = self._genome_gpu[pos + 1].to(torch.int64)
-                bl2 = self._genome_gpu[pos + 2].to(torch.int64)
-                bl3 = self._genome_gpu[pos + 3].to(torch.int64)
-                br0 = comp_lut[self._genome_gpu[p_end].long()].to(torch.int64)
-                br1 = comp_lut[self._genome_gpu[p_end - 1].long()].to(torch.int64)
-                br2 = comp_lut[self._genome_gpu[p_end - 2].long()].to(torch.int64)
-                br3 = comp_lut[self._genome_gpu[p_end - 3].long()].to(torch.int64)
-                no_n = (bl0 < 4) & (bl1 < 4) & (bl2 < 4) & (bl3 < 4) & (br0 < 4) & (br1 < 4) & (br2 < 4) & (br3 < 4)
-                pos, fl_c, st_c = pos[no_n], fl_c[no_n], st_c[no_n]
-                if pos.numel() == 0:
+            if read_centric_se:
+                if w1_lut6_t is not None:
+                    b6 = _extract_se_win_t(pos, st_c, pos_idx6_t).to(torch.int64)
+                    no_n = (b6 < 4).all(dim=1)
+                    pos, st_c, b6 = pos[no_n], st_c[no_n], b6[no_n]
+                    if pos.numel() == 0:
+                        continue
+                    k6 = (b6[:, 0] << 10) | (b6[:, 1] << 8) | (b6[:, 2] << 6) | (b6[:, 3] << 4) | (b6[:, 4] << 2) | b6[:, 5]
+                    m1 = torch.rand(pos.numel(), device=device, generator=gen) < w1_lut6_t[k6]
+                else:
+                    b4 = _extract_se_win_t(pos, st_c, pos_idx4_t).to(torch.int64)
+                    no_n = (b4 < 4).all(dim=1)
+                    pos, st_c, b4 = pos[no_n], st_c[no_n], b4[no_n]
+                    if pos.numel() == 0:
+                        continue
+                    k4 = (b4[:, 0] << 6) | (b4[:, 1] << 4) | (b4[:, 2] << 2) | b4[:, 3]
+                    m1 = torch.rand(pos.numel(), device=device, generator=gen) < w1_lut[k4]
+                s1_p5, s1_st = pos[m1], st_c[m1]
+                if s1_p5.numel() == 0:
                     continue
-                k4_l = (bl0[no_n] << 6) | (bl1[no_n] << 4) | (bl2[no_n] << 2) | bl3[no_n]
-                k4_r = (br0[no_n] << 6) | (br1[no_n] << 4) | (br2[no_n] << 2) | br3[no_n]
-                p1 = torch.exp(torch.clamp((t_end4[k4_l] + t_end4[k4_r]) - s1_cap_sym, max=0.0))
-                m1 = torch.rand(pos.numel(), device=device, generator=gen) < p1
+                x50 = _extract_se_win_t(s1_p5, s1_st, self._pos_idx50)
+                ok_acgt = (x50 < 4).all(dim=1)
+                s1_p5, s1_st, x50 = s1_p5[ok_acgt], s1_st[ok_acgt], x50[ok_acgt]
+                if s1_p5.numel() == 0:
+                    continue
+                if has_stage2:
+                    e2 = score_s2(x50)
+                    p2 = torch.exp(e2 - eff_cap)
+                    m2 = torch.rand(s1_p5.numel(), device=device, generator=gen) < p2
+                    if not m2.any():
+                        continue
+                    s1_p5, s1_st = s1_p5[m2], s1_st[m2]
+                acc_pos.append(s1_p5)
+                acc_st.append(s1_st)
+                have += int(s1_p5.numel())
+            elif use_sym:
+                fl_c = lv_t[torch.searchsorted(lcdf_t, torch.rand(cand_batch, device=device, generator=gen)).clamp(max=len(lv_np) - 1)]
+                p_end = (pos + fl_c - 1).clamp(5, g_lim)
+                if w1_lut6_t is not None:
+                    bl = self._genome_gpu[(pos.unsqueeze(1) + pos_idx6_t.unsqueeze(0)).clamp(0, g_lim)].to(torch.int64)
+                    br = comp_lut[self._genome_gpu[(p_end.unsqueeze(1) - pos_idx6_t.unsqueeze(0)).clamp(0, g_lim)].long()].to(torch.int64)
+                    no_n = (bl < 4).all(dim=1) & (br < 4).all(dim=1)
+                    pos, fl_c, st_c, bl, br = pos[no_n], fl_c[no_n], st_c[no_n], bl[no_n], br[no_n]
+                    if pos.numel() == 0:
+                        continue
+                    k6_l = (bl[:, 0] << 10) | (bl[:, 1] << 8) | (bl[:, 2] << 6) | (bl[:, 3] << 4) | (bl[:, 4] << 2) | bl[:, 5]
+                    k6_r = (br[:, 0] << 10) | (br[:, 1] << 8) | (br[:, 2] << 6) | (br[:, 3] << 4) | (br[:, 4] << 2) | br[:, 5]
+                    m1 = torch.rand(pos.numel(), device=device, generator=gen) < (w1_lut6_t[k6_l] * w1_lut6_t[k6_r])
+                else:
+                    bl0 = self._genome_gpu[pos].to(torch.int64)
+                    bl1 = self._genome_gpu[pos + 1].to(torch.int64)
+                    bl2 = self._genome_gpu[pos + 2].to(torch.int64)
+                    bl3 = self._genome_gpu[pos + 3].to(torch.int64)
+                    br0 = comp_lut[self._genome_gpu[p_end].long()].to(torch.int64)
+                    br1 = comp_lut[self._genome_gpu[p_end - 1].long()].to(torch.int64)
+                    br2 = comp_lut[self._genome_gpu[p_end - 2].long()].to(torch.int64)
+                    br3 = comp_lut[self._genome_gpu[p_end - 3].long()].to(torch.int64)
+                    no_n = (bl0 < 4) & (bl1 < 4) & (bl2 < 4) & (bl3 < 4) & (br0 < 4) & (br1 < 4) & (br2 < 4) & (br3 < 4)
+                    pos, fl_c, st_c = pos[no_n], fl_c[no_n], st_c[no_n]
+                    if pos.numel() == 0:
+                        continue
+                    k4_l = (bl0[no_n] << 6) | (bl1[no_n] << 4) | (bl2[no_n] << 2) | bl3[no_n]
+                    k4_r = (br0[no_n] << 6) | (br1[no_n] << 4) | (br2[no_n] << 2) | br3[no_n]
+                    p1 = torch.exp((t_end4[k4_l] + t_end4[k4_r]) - s1_cap_sym)
+                    m1 = torch.rand(pos.numel(), device=device, generator=gen) < p1
                 s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
                 if s1_pos.numel() == 0:
                     continue
@@ -1321,18 +1572,36 @@ class FastCfDNAEngine:
                 s1_pos, s1_fl, s1_st, xl, xr = s1_pos[ok_acgt], s1_fl[ok_acgt], s1_st[ok_acgt], xl[ok_acgt], xr[ok_acgt]
                 if s1_pos.numel() == 0:
                     continue
-                e2 = score_s2_sym(xl, xr)
+                if has_stage2:
+                    e2 = score_s2_sym(xl, xr)
+                    p2 = torch.exp(e2 - eff_cap)
+                    m2 = torch.rand(s1_pos.numel(), device=device, generator=gen) < p2
+                    if not m2.any():
+                        continue
+                    s1_pos, s1_fl, s1_st = s1_pos[m2], s1_fl[m2], s1_st[m2]
+                acc_pos.append(s1_pos)
+                acc_fl.append(s1_fl)
+                acc_st.append(s1_st)
+                have += int(s1_pos.numel())
             else:
-                b0 = torch.where(st_c, self._genome_gpu[pos], comp_lut[self._genome_gpu[p_end].long()]).to(torch.int64)
-                b1 = torch.where(st_c, self._genome_gpu[pos + 1], comp_lut[self._genome_gpu[p_end - 1].long()]).to(torch.int64)
-                b2 = torch.where(st_c, self._genome_gpu[pos + 2], comp_lut[self._genome_gpu[p_end - 2].long()]).to(torch.int64)
-                b3 = torch.where(st_c, self._genome_gpu[pos + 3], comp_lut[self._genome_gpu[p_end - 3].long()]).to(torch.int64)
-                no_n4 = (b0 < 4) & (b1 < 4) & (b2 < 4) & (b3 < 4)
-                pos, fl_c, st_c = pos[no_n4], fl_c[no_n4], st_c[no_n4]
-                if pos.numel() == 0:
-                    continue
-                k4 = (b0[no_n4] << 6) | (b1[no_n4] << 4) | (b2[no_n4] << 2) | b3[no_n4]
-                m1 = torch.rand(pos.numel(), device=device, generator=gen) < w1_lut[k4]
+                fl_c = lv_t[torch.searchsorted(lcdf_t, torch.rand(cand_batch, device=device, generator=gen)).clamp(max=len(lv_np) - 1)]
+                p5_c = torch.where(st_c, pos, (pos + fl_c - 1).clamp(5, g_lim))
+                if w1_lut6_t is not None:
+                    b6 = _extract_se_win_t(p5_c, st_c, pos_idx6_t).to(torch.int64)
+                    no_n = (b6 < 4).all(dim=1)
+                    pos, fl_c, st_c, b6 = pos[no_n], fl_c[no_n], st_c[no_n], b6[no_n]
+                    if pos.numel() == 0:
+                        continue
+                    k6 = (b6[:, 0] << 10) | (b6[:, 1] << 8) | (b6[:, 2] << 6) | (b6[:, 3] << 4) | (b6[:, 4] << 2) | b6[:, 5]
+                    m1 = torch.rand(pos.numel(), device=device, generator=gen) < w1_lut6_t[k6]
+                else:
+                    b4 = _extract_se_win_t(p5_c, st_c, pos_idx4_t).to(torch.int64)
+                    no_n = (b4 < 4).all(dim=1)
+                    pos, fl_c, st_c, b4 = pos[no_n], fl_c[no_n], st_c[no_n], b4[no_n]
+                    if pos.numel() == 0:
+                        continue
+                    k4 = (b4[:, 0] << 6) | (b4[:, 1] << 4) | (b4[:, 2] << 2) | b4[:, 3]
+                    m1 = torch.rand(pos.numel(), device=device, generator=gen) < w1_lut[k4]
                 s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
                 if s1_pos.numel() == 0:
                     continue
@@ -1341,23 +1610,44 @@ class FastCfDNAEngine:
                 s1_pos, s1_fl, s1_st, x50 = s1_pos[ok_acgt], s1_fl[ok_acgt], s1_st[ok_acgt], x50[ok_acgt]
                 if s1_pos.numel() == 0:
                     continue
-                e2 = score_s2(x50)
-            p2 = torch.exp(torch.clamp(e2 - eff_cap, max=0.0))
-            m2 = torch.rand(s1_pos.numel(), device=device, generator=gen) < p2
-            if m2.any():
-                acc_pos.append(s1_pos[m2])
-                acc_fl.append(s1_fl[m2])
-                acc_st.append(s1_st[m2])
-                have += int(m2.sum())
+                if has_stage2:
+                    e2 = score_s2(x50)
+                    p2 = torch.exp(e2 - eff_cap)
+                    m2 = torch.rand(s1_pos.numel(), device=device, generator=gen) < p2
+                    if not m2.any():
+                        continue
+                    s1_pos, s1_fl, s1_st = s1_pos[m2], s1_fl[m2], s1_st[m2]
+                acc_pos.append(s1_pos)
+                acc_fl.append(s1_fl)
+                acc_st.append(s1_st)
+                have += int(s1_pos.numel())
 
         if have < n_unique:
-            rem = n_unique - have
-            acc_pos.append(dosage.propose_torch(rem, device, gen))
-            acc_fl.append(lv_t[torch.searchsorted(lcdf_t, torch.rand(rem, device=device, generator=gen)).clamp(max=len(lv_np) - 1)])
-            acc_st.append(torch.randint(0, 2, (rem,), device=device, generator=gen, dtype=torch.bool))
-        gpos_u = torch.cat(acc_pos)[:n_unique]
-        fl_u = torch.cat(acc_fl)[:n_unique]
-        st_u = torch.cat(acc_st)[:n_unique]
+            raise RuntimeError(
+                f"Rejection sampling exhausted loop budget ({loops}/{max_loops} loops): "
+                f"accepted {have:,}/{n_unique:,} unique fragments for contributor {contributor.name!r}. "
+                "Refusing to fall back to unfiltered proposals."
+            )
+
+        if n_unique == 0:
+            gpos_u = torch.empty(0, device=device, dtype=torch.long)
+            fl_u = torch.empty(0, device=device, dtype=torch.long)
+            st_u = torch.empty(0, device=device, dtype=torch.bool)
+        elif read_centric_se:
+            p5_u = torch.cat(acc_pos)[:n_unique]
+            st_u = torch.cat(acc_st)[:n_unique]
+            fl_u = lv_t[torch.searchsorted(lcdf_t, torch.rand(n_unique, device=device, generator=gen)).clamp(max=len(lv_np) - 1)]
+            ends_t = torch.from_numpy(self.genome.ends).to(device=device)
+            offs_t = torch.from_numpy(self.genome.offsets).to(device=device)
+            lens_t = torch.from_numpy(self.genome.lengths).to(device=device)
+            cidx_u = torch.searchsorted(ends_t, p5_u, right=True).clamp(max=self.genome.n_contigs - 1)
+            loc_u = p5_u - offs_t[cidx_u]
+            fl_u = torch.where(st_u, torch.minimum(fl_u, (lens_t[cidx_u] - loc_u).clamp(min=1)), torch.minimum(fl_u, (loc_u + 1).clamp(min=1)))
+            gpos_u = torch.where(st_u, p5_u, p5_u - fl_u + 1)
+        else:
+            gpos_u = torch.cat(acc_pos)[:n_unique]
+            fl_u = torch.cat(acc_fl)[:n_unique]
+            st_u = torch.cat(acc_st)[:n_unique]
 
         p_parts, f_parts, s_parts = [gpos_u], [fl_u], [st_u]
         n_dup = n_main - n_unique
@@ -1448,9 +1738,19 @@ class FastCfDNAEngine:
             if es.length_shift_bp != 0.0 and self.genome.has_contig(es.chrom) and 0 <= es.start < self.genome.contig_length(es.chrom):
                 gs = self.genome.global_pos(es.chrom, es.start)
                 ge = self.genome.global_pos(es.chrom, min(es.end, self.genome.contig_length(es.chrom) - 1))
-                m = (gpos >= gs) & (gpos < ge)
+                cidx_es = self.genome.contig_index(es.chrom)
+                c_off_es = int(self.genome.offsets[cidx_es])
+                c_end_es = int(self.genome.ends[cidx_es])
+                p5_all = torch.where(st, gpos, gpos + fl - 1)
+                m = (p5_all >= gs) & (p5_all < ge)
                 if m.any():
-                    fl = torch.where(m, (fl + int(round(es.length_shift_bp))).clamp(50, 520), fl)
+                    fl_new = (fl + int(round(es.length_shift_bp))).clamp(50, 520)
+                    max_fl_plus = (c_end_es - p5_all).clamp(min=1)
+                    max_fl_minus = (p5_all - c_off_es + 1).clamp(min=1)
+                    fl_new = torch.where(st, torch.minimum(fl_new, max_fl_plus), torch.minimum(fl_new, max_fl_minus))
+                    fl = torch.where(m, fl_new, fl)
+                    gpos_shifted = torch.where(st, p5_all, p5_all - fl_new + 1)
+                    gpos = torch.where(m, gpos_shifted, gpos)
 
         sbits = torch.randint(0, 1 << 30, (gpos.numel(),), device=device, generator=gen, dtype=torch.long)
         return gpos, fl, st, sbits
@@ -2316,13 +2616,22 @@ class FastCfDNAEngine:
         gpos, fl, st, cid, sb = gpos[perm], fl[perm], st[perm], cid[perm], sb[perm]
 
         if fragment_lengths is not None:
+            fl_old = fl
             if isinstance(fragment_lengths, int):
-                fl = np.full(n_fragments, fragment_lengths, dtype=np.int64)
+                fl_new = np.full(n_fragments, fragment_lengths, dtype=np.int64)
             else:
                 fl_arr = np.asarray(fragment_lengths, dtype=np.int64)
                 if len(fl_arr) != n_fragments:
                     raise ValueError(f"fragment_lengths length ({len(fl_arr)}) != n_fragments ({n_fragments})")
-                fl = fl_arr
+                fl_new = fl_arr
+            if not self.profile.paired:
+                # Preserve exact 5' cut-site on minus strand when length is overridden in SE mode
+                p5 = np.where(st, gpos, gpos + fl_old - 1)
+                cidx_o, loc_o = self.genome.locate(p5)
+                clen_o = self.genome.lengths[cidx_o]
+                fl_new = np.where(st, np.minimum(fl_new, np.maximum(1, clen_o - loc_o)), np.minimum(fl_new, np.maximum(1, loc_o + 1)))
+                gpos = np.where(st, p5, p5 - fl_new + 1)
+            fl = fl_new
 
         # Extract paired-end slices + apply haplotypes & condition alterations
         rl = self.profile.read_length

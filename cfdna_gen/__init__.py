@@ -34,6 +34,14 @@ from .calibrate import (
     log_calibration_inputs,
     select_post_pca_rank_cv,
 )
+from .end_model import (
+    N_END6,
+    build_proposal_end6_counts,
+    encode_end6,
+    extract_bam_end6_counts,
+    extract_sequences_end6_counts,
+    fit_end6_table,
+)
 from .engine import FastCfDNAEngine, GenerationResult
 from .fast_features import FEATURE_BLOCK_SLICES, extract_features_from_fastq, extract_features_from_rendered
 from .generate import CfDNAGenerator
@@ -74,6 +82,12 @@ __all__ = [
     # v2 Ultra-Fast Physics Engine
     "FastCfDNAEngine",
     "GenerationResult",
+    "N_END6",
+    "encode_end6",
+    "extract_sequences_end6_counts",
+    "extract_bam_end6_counts",
+    "build_proposal_end6_counts",
+    "fit_end6_table",
     "FEATURE_BLOCK_SLICES",
     "extract_features_from_fastq",
     "extract_features_from_rendered",

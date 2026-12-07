@@ -109,3 +109,24 @@
 
 **Verdict: HUGE WIN — KEEP & COMMIT; ONE FINAL EXP 5 POLISH TO CLEAR `<= 0.75` ON BOTH `full862` LR & RF.**
 Autopsy proved the #1, #2, #3 OOF LR & #1, #2, #6 OOF RF features are ALL `polyg_early` (`gc_49 -0.754 / SD 0.599`, `gc_48 -0.576`, `gc_50 +0.298`) + `#4 LR` `end4_CGGG (+0.361 / SD 1.523)` caused by prefix-only `s in 0..5` poly-G instead of scattered empty-cluster non-G errors! Dropping ONLY `gc_48..50` already drops `full862` to **OOF LR `0.7940` / OOF RF `0.7363`** (and dropping `|oof_G| > 0.15` gives **OOF LR `0.7447` / OOF RF `0.7207`**). Exp 5 adds: (1) scattered empty-cluster `polyg_early_mode="scatter"` (exact-accepted, CPU+CUDA), (2) 2nd closed-loop 16M polish pass to zero remaining `+0.15..+0.25` base residuals on `end4_*CG*` & `hp8/hp12`, and (3) `I(p==7)` / `I(p==8)` flank basis + lowered flank/kmer4 ridge floors + high-GC bump for `pb_p7/8`, `gc_37/38`, `kmer4_GTCG/GTAC` SDs.
+
+---
+
+## Exp 5 — Scatter Empty-Cluster Poly-G + 2-Step Closed-Loop + 7-Func Flank / 6-Func GC Latents (2026-12-07)
+
+**What we tried & why:**
+1. Added exact-accepted `polyg_early_mode="scatter"` (`k in {0, 1, 2}` uniformly scattered A/T dark-cycle errors across bases `0..49`, full-read low-Q, `0` unscored reads, CPU+CUDA) for a clean 1-to-1 map to `(gc_50, gc_49, gc_48)` with zero prefix `end4_CGGG` artifact.
+2. Upgraded to 2-step closed-loop full-engine recentering (`Pass 1 → 16M probe → Pass 2 → 16M probe → Pass 3`) with per-entry EB James-Stein shrinkage and cumulative nested log-odds `hp8/hp12` folded into IPF `base_weight`.
+3. Added `I(p==7)` / `I(p==8)` cleavage flank basis functions + lowered flank ridge floor (`0.5 → 0.02`), added 6th high-GC bump (`gc=36`), lowered `kmer4` ridge floor (`0.12 → 0.04`, `kmer4_ridge_rel = 1.2`, `2×` homopolymer protection), and stripped `0.95 * pg_s` from `end4_GGGG` in `feat_lat`.
+
+**5-fold OOF vs in-sample results (`100 × 2M` latON/fold, `0` unscored reads, `acc = 12.85–13.15%`, `81–105s`/fold on 2 GPUs; RTX 5090 CUDA FASTQ `1.24M r/s` `latOFF`, **`1.03M r/s` 5-seed median `latON`**):**
+- `CG` rel excess: **`+0.0766%`** (PASS), `dup32`: `+0.071` (`SD 1.161`), `hp8`: `+0.126` (`SD 0.868`), `hp12`: `+0.087` (`SD 0.807`), `gc_49`: **`+0.065`** (`SD 1.238`), `gc_50`: **`-0.014`** (`SD 0.755`), `gc_48`: `+0.418` (genomic bleed from `gc_max=47`).
+- `end4`: **OOF LR `0.6373`** `[0.5033, 0.7647]` (in `0.5630`, dLR `+0.0743`), OOF RF `0.7777` `[0.6880, 0.8590]` (in `0.5813`), `G_oof = 0.0307`, `SD = 0.930`.
+- `end_dinuc`: **OOF LR `0.4467`** `[0.3053, 0.5854]` (in `0.3450`), **OOF RF `0.6983`** `[0.5837, 0.8017]` (in `0.4640`), `G_oof = 0.0308`, `SD = 0.908`.
+- `kmer4`: **OOF LR `0.6277`** `[0.5017, 0.7450]` (in `0.4593`), **OOF RF `0.6850`** `[0.5859, 0.7833]` (in `0.4960`), `G_oof = 0.0309`, `SD = 0.990`.
+- `gc_hist`: **OOF LR `0.5597`** `[0.4390, 0.6793]` (in `0.5790`, dLR `-0.0193`!), **OOF RF `0.7087`** `[0.5980, 0.8023]` (in `0.5950`), `G_oof = 0.0421`, `SD = 0.975`.
+- `posbase`: **OOF LR `0.7090`** `[0.5987, 0.8110]` (in `0.3517`), **OOF RF `0.6963`** `[0.5873, 0.8000]` (in `0.4523`), `G_oof = 0.0369`, `SD = 0.965`.
+- `full862`: **OOF LR `0.6313` `[0.4870, 0.7617]`** (in `0.4803` — **95% CI contains 0.50! `-0.28` drop from Exp 4!**), OOF RF **`0.7543` `[0.6606, 0.8370]`** (in `0.4873` — **`0.0043` above 0.75!**), `G_oof = 0.0320`, `SD = 0.953`.
+
+**Verdict: MASSIVE BREAKTHROUGH — KEEP & COMMIT; ONE FINAL EXP 6 POLISH TO CLEAR `<= 0.75` COMFORTABLY ON BOTH `full862` LR & RF.**
+`full862` OOF LR (`0.6313`) and 4 of 5 individual blocks (`end_dinuc`, `kmer4`, `gc_hist`, `posbase`) are ALL well below `0.75` on BOTH LR and RF, and `pb_p7/p8` vanished completely from top RF features. Only `0.0043` remains on `full862` OOF RF (`0.7543`), driven by: (1) all 5 folds selecting `K=5` (vs `K=6` on `full30`) with overall `SD_oof = 0.908–0.953` (`trace_comp` capped at `1.06`) and `kmer4_ridge_rel = 1.2` shrinking CpG-rich 4-mers (`GTCG 0.578`, `CGCG 0.634`, `GTAC 0.666`, `CGAC 0.686`), (2) `gc_48 = +0.418` from multiplicative vs additive poly-G update over genomic `gc=48` bleed, and (3) `fold 1` imbalanced GMM `[0.89, 0.11]` (`RF = 0.833`). Exp 6 targets `full862` OOF RF `<= 0.71` and LR `<= 0.62`.

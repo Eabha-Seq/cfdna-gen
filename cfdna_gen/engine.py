@@ -1171,11 +1171,14 @@ def _sample_polyg_early_np(
     acc_spec: Optional[_ExactAcceptanceSpec],
     rng: np.random.Generator,
     max_loops_cfg: Optional[int] = None,
+    mode: str = "prefix",
 ) -> Tuple[np.ndarray, np.ndarray, int]:
     """Sample `k_ep` early-onset NextSeq empty-cluster poly-G reads under exact `W(x)/W_max_true`.
 
-    Each read retains `s` uniform random early-cycle bases (`s ~ start_probs`, typically `0..5`)
-    followed by pure `'G'` (`2`) across `s..rl`, matching NextSeq two-channel dark-cycle poly-G.
+    - ``mode='prefix'``: retains `s` uniform random early-cycle bases (`s ~ start_probs`, typically `0..5`)
+      followed by pure `'G'` (`2`) across `s..rl`.
+    - ``mode='scatter'``: pure `'G'` read with `k ~ start_probs` distinct uniformly scattered A/T dark-cycle
+      errors across bases `0..min(50, rl)-1` (exact `gc = 50 - k`, zero prefix `CGGG` artifact, full-read low-Q).
     When `acc_spec` is active, every emitted read is scored under exact `W(x)/W_max_true` (0 unscored).
     """
     probs = np.asarray(start_probs, dtype=np.float64).reshape(-1)
@@ -1186,15 +1189,31 @@ def _sample_polyg_early_np(
     cdf = np.cumsum(probs)
     n_s = len(probs)
     pos_grid = np.arange(rl, dtype=np.int64)[None, :]
+    is_scatter = str(mode) == "scatter"
+
+    def _build_cand(s_draw: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        m_b = len(s_draw)
+        cand = np.full((m_b, rl), 2, dtype=np.uint8)
+        if is_scatter:
+            w50 = min(50, rl)
+            for k_err in range(1, min(n_s, w50 + 1)):
+                rows_k = np.nonzero(s_draw == k_err)[0]
+                if len(rows_k) == 0:
+                    continue
+                pos_k = np.argpartition(rng.random((len(rows_k), w50)), k_err - 1, axis=1)[:, :k_err]
+                bases_k = np.where(rng.random((len(rows_k), k_err)) < 0.5, np.uint8(0), np.uint8(3))
+                cand[rows_k[:, None], pos_k] = bases_k
+            return cand, np.zeros(m_b, dtype=np.int64)
+        if n_s > 1:
+            pw = min(n_s - 1, rl)
+            pref = rng.integers(0, 4, size=(m_b, pw), dtype=np.uint8)
+            cand[:, :pw] = np.where(pos_grid[:, :pw] < s_draw[:, None], pref, np.uint8(2))
+        return cand, s_draw.astype(np.int64)
 
     if acc_spec is None:
         s_draw = np.clip(np.searchsorted(cdf, rng.random(k_ep), side="right"), 0, n_s - 1)
-        out = np.full((k_ep, rl), 2, dtype=np.uint8)
-        if n_s > 1:
-            pref = rng.integers(0, 4, size=(k_ep, min(n_s - 1, rl)), dtype=np.uint8)
-            m_p = pos_grid[:, : pref.shape[1]] < s_draw[:, None]
-            out[:, : pref.shape[1]] = np.where(m_p, pref, np.uint8(2))
-        return out, s_draw.astype(np.int64), k_ep
+        out, s_out = _build_cand(s_draw)
+        return out, s_out, k_ep
 
     kv = min(rl, acc_spec.k_valid)
     batch = max(512, min(65_536, k_ep * 48))
@@ -1204,16 +1223,12 @@ def _sample_polyg_early_np(
     have = 0
     for _ in range(max_loops):
         s_b = np.clip(np.searchsorted(cdf, rng.random(batch), side="right"), 0, n_s - 1)
-        cand = np.full((batch, rl), 2, dtype=np.uint8)
-        if n_s > 1:
-            pw = min(n_s - 1, rl)
-            pref = rng.integers(0, 4, size=(batch, pw), dtype=np.uint8)
-            cand[:, :pw] = np.where(pos_grid[:, :pw] < s_b[:, None], pref, np.uint8(2))
+        cand, s_out_b = _build_cand(s_b)
         w = _eval_exact_weight_np(cand[:, :kv], acc_spec)
         keep = (w > 0.0) & (rng.random(batch) < (w / acc_spec.w_max_true))
         if keep.any():
             acc_seqs.append(cand[keep])
-            acc_s.append(s_b[keep])
+            acc_s.append(s_out_b[keep])
             have += int(keep.sum())
             if have >= k_ep:
                 break
@@ -1758,6 +1773,7 @@ def _render_chunk_sequences_np(
     polyg_rate = float(cfg["polyg_rate"])
     polyg_mode = str(cfg.get("polyg_mode", "tail"))
     polyg_early_rate = float(cfg.get("polyg_early_rate", 0.0))
+    polyg_early_mode = str(cfg.get("polyg_early_mode", "prefix"))
     polyg_early_probs = cfg.get("polyg_early_start_probs", None)
     pg1_mask = None
     pg2_mask = None
@@ -1826,7 +1842,7 @@ def _render_chunk_sequences_np(
         if ep_m.any():
             idx_ep = np.nonzero(ep_m)[0]
             ep_seqs, ep_s, ep_unsc = _sample_polyg_early_np(
-                len(idx_ep), rl, polyg_early_probs, acc_spec, rng, max_loops_cfg=max_loops_cfg
+                len(idx_ep), rl, polyg_early_probs, acc_spec, rng, max_loops_cfg=max_loops_cfg, mode=polyg_early_mode
             )
             if counters is not None and ep_unsc > 0:
                 counters["n_unscored_reads"] = counters.get("n_unscored_reads", 0) + ep_unsc
@@ -4419,6 +4435,7 @@ class FastCfDNAEngine:
         polyg_rate = float(qc.get("polyg_rate", getattr(p, "polyg_rate", 0.0)))
         polyg_mode = str(getattr(p, "polyg_mode", "tail"))
         polyg_early_rate = float(qc.get("polyg_early_rate", getattr(p, "polyg_early_rate", 0.0)))
+        polyg_early_mode = str(getattr(p, "polyg_early_mode", "prefix"))
         polyg_early_probs = np.asarray(
             getattr(p, "polyg_early_start_probs", np.array([0.22, 0.48, 0.10, 0.09, 0.07, 0.04], dtype=np.float64)),
             dtype=np.float64,
@@ -5193,7 +5210,7 @@ class FastCfDNAEngine:
                         k_ep = int(idx_ep.numel())
                         rng_ep = np.random.default_rng(seed + start + 61337)
                         ep_seqs, ep_s, ep_unsc = _sample_polyg_early_np(
-                            k_ep, rl, polyg_early_probs, acc_spec_gpu, rng_ep, max_loops_cfg=max_loops_cfg_gpu
+                            k_ep, rl, polyg_early_probs, acc_spec_gpu, rng_ep, max_loops_cfg=max_loops_cfg_gpu, mode=polyg_early_mode
                         )
                         n_unscored_gpu += int(ep_unsc)
                         ep_t = torch.from_numpy(ep_seqs).to(device=device, dtype=torch.uint8)
@@ -5585,6 +5602,7 @@ class FastCfDNAEngine:
             "polyg_rate": float(qc.get("polyg_rate", getattr(p, "polyg_rate", 0.0))),
             "polyg_mode": str(getattr(p, "polyg_mode", "tail")),
             "polyg_early_rate": float(qc.get("polyg_early_rate", getattr(p, "polyg_early_rate", 0.0))),
+            "polyg_early_mode": str(getattr(p, "polyg_early_mode", "prefix")),
             "polyg_early_start_probs": np.asarray(
                 getattr(p, "polyg_early_start_probs", np.array([0.22, 0.48, 0.10, 0.09, 0.07, 0.04], dtype=np.float64)),
                 dtype=np.float64,
@@ -6046,6 +6064,7 @@ class FastCfDNAEngine:
             "polyg_rate": float(qc_s.get("polyg_rate", getattr(p, "polyg_rate", 0.0))),
             "polyg_mode": str(getattr(p, "polyg_mode", "tail")),
             "polyg_early_rate": float(qc_s.get("polyg_early_rate", getattr(p, "polyg_early_rate", 0.0))),
+            "polyg_early_mode": str(getattr(p, "polyg_early_mode", "prefix")),
             "polyg_early_start_probs": np.asarray(
                 getattr(p, "polyg_early_start_probs", np.array([0.22, 0.48, 0.10, 0.09, 0.07, 0.04], dtype=np.float64)),
                 dtype=np.float64,

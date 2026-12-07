@@ -2732,8 +2732,8 @@ def fit_physical_latent_model(
     if comp.shape != (n_tr, n_gc, n_cpg):
         raise ValueError(f"train_comp_gc_cpg shape {comp.shape} != {(n_tr, n_gc, n_cpg)}")
 
-    # Physical smooth bases: GC + degree-2 CpG + 5-function biophysical flank
-    # (constant, linear slope, 10.4bp cos/sin nucleosome phase, and cleavage-adjacent exp decay at pos 7..10)
+    # Physical smooth bases: GC + degree-2 CpG + 7-function biophysical flank
+    # (constant, linear slope, 10.4bp cos/sin nucleosome phase, cleavage-adjacent exp decay + pos 7 & 8 indicators)
     p7 = np.arange(7, 50, dtype=np.float64)
     phi_fl = np.vstack([
         np.ones(43, dtype=np.float64),
@@ -2741,11 +2741,13 @@ def fit_physical_latent_model(
         np.cos(2.0 * np.pi * p7 / 10.4),
         np.sin(2.0 * np.pi * p7 / 10.4),
         np.exp(-(p7 - 7.0) / 2.0),
-    ])  # [5, 43]
+        (p7 == 7.0).astype(np.float64),
+        (p7 == 8.0).astype(np.float64),
+    ])  # [7, 43]
     n_fl_basis = int(phi_fl.shape[0])
     gc_vals = np.arange(gc_min, gc_max + 1, dtype=np.float64)
     if gc_max >= 40:
-        # Smooth non-saturating tanh across wide [0..47] + narrow peak-width mode around GC=20.5
+        # Smooth non-saturating tanh across wide [0..47] + core peak-width + high-GC shoulder bump (gc ~ 34..42)
         gc_u = np.tanh((gc_vals - 20.5) / 11.0)
         gc_poly = np.vstack([
             gc_u,
@@ -2753,7 +2755,8 @@ def fit_physical_latent_model(
             gc_u ** 3 - 0.6 * gc_u,
             gc_u ** 4 - (6.0 / 7.0) * gc_u ** 2 + 3.0 / 35.0,
             np.exp(-0.5 * ((gc_vals - 20.5) / 4.5) ** 2),
-        ])  # [5, n_gc]
+            np.exp(-0.5 * ((gc_vals - 36.0) / 5.0) ** 2),
+        ])  # [6, n_gc]
     else:
         gc_u = np.clip((gc_vals - 20.5) / 10.0, -1.0, 1.0)
         gc_poly = np.vstack([
@@ -2899,10 +2902,13 @@ def fit_physical_latent_model(
         lam[0:256] = np.maximum(0.06 * diag_f[0:256], 8e-5)
         lam[256:304] = np.maximum(0.05 * diag_f[256:304], 2e-4)
         lam[GC_START:FL_START] = np.maximum(0.02 * diag_f[GC_START:FL_START], 1e-3)
-        lam[FL_START:DN_START] = np.maximum(0.08 * diag_f[FL_START:DN_START], 0.5)
+        lam[FL_START:DN_START] = np.maximum(0.08 * diag_f[FL_START:DN_START], 0.02)
         if fit_kmer4_latents:
             lam[DN_START:K4_START] = 1e9  # superseded cleanly by 256-dim interior kmer4!
-            lam[K4_START:K4_END] = np.maximum(float(kmer4_ridge_rel) * diag_f[K4_START:K4_END], 0.12)
+            lam[K4_START:K4_END] = np.maximum(float(kmer4_ridge_rel) * diag_f[K4_START:K4_END], 0.04)
+            # Protect 1-cycle homopolymers {AAAA, CCCC, GGGG, TTTT} from Viterbi acceptance spikes
+            for _hp_k in (0, 85, 170, 255):
+                lam[K4_START + _hp_k] *= 2.0
         else:
             lam[DN_START:K4_START] = np.maximum(0.06 * diag_f[DN_START:K4_START], 1.0)
             lam[DN_START + 6] = 1e9

@@ -269,6 +269,7 @@ class FragmentomicsProfile:
     polyg_rate: float = 0.00005
     polyg_mode: str = "tail"  # "tail" = realistic low-Q 3' poly-G tail; "full" = legacy full-read G
     polyg_early_rate: float = 0.0  # NextSeq early-onset empty-cluster poly-G (cycles s..rl, s in 0..5)
+    polyg_early_mode: str = "prefix"  # "prefix" (random 0..s-1 + G) or "scatter" (all-G + k scattered A/T errors in 0..49)
     polyg_early_start_probs: np.ndarray = field(
         default_factory=lambda: np.array([0.22, 0.48, 0.10, 0.09, 0.07, 0.04], dtype=np.float64)
     )
@@ -948,6 +949,7 @@ class FragmentomicsProfile:
             "polyg_rate": float(self.polyg_rate),
             "polyg_mode": str(self.polyg_mode),
             "polyg_early_rate": float(self.polyg_early_rate),
+            "polyg_early_mode": str(self.polyg_early_mode),
             "germline_haploid_snp_rate": float(self.germline_haploid_snp_rate),
             "germline_indel_rate": float(self.germline_indel_rate),
             "seq_indel_rate": float(self.seq_indel_rate),
@@ -1308,6 +1310,7 @@ class FragmentomicsProfile:
             polyg_rate=float(meta.get("polyg_rate", 0.00005)),
             polyg_mode=str(meta.get("polyg_mode", "tail")),
             polyg_early_rate=float(meta.get("polyg_early_rate", 0.0)),
+            polyg_early_mode=str(meta.get("polyg_early_mode", "prefix")),
             polyg_early_start_probs=polyg_early_start_probs,
             germline_haploid_snp_rate=float(meta.get("germline_haploid_snp_rate", 0.000915)),
             germline_indel_rate=float(meta.get("germline_indel_rate", 0.00008)),

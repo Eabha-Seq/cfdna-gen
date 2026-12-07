@@ -196,3 +196,11 @@
 - `docs/v25/v25_dev_fp_report.json` (Step 5A `V25-DEV-FP` fast-path gate report)
 - `docs/v25/calibration_audit.jsonl` (repo-relative zero-leakage calibration audit log)
 - `docs/v25/cal_nextseq30_v25_diag.json` & `docs/v25/promo_build_manifest.json`
+- `docs/v25/V25_STATUS_LOG.md`
+
+---
+
+## 10. Status Log
+
+- **2026-12-07**: `PREREGISTERED_PROMOTION_ATTEMPT_1` failed all 8 bars (`v25_promotion_results.json`, 22:56 UTC 6 Dec 2026). `EVAL_97`/`EVAL_100` is now **spent for official claims**. Any future run on it must be labelled `POST_HOC` and used only as a dev reference.
+

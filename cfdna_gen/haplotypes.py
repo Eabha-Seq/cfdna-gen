@@ -378,11 +378,9 @@ class SampleHaplotypeTable:
         codes = genome.codes
         n_build = max(1, min(4, int(n_haplotypes)))
 
-        for hid in range(4):
+        def _build_one(hid: int) -> Tuple[np.ndarray, np.ndarray]:
             if hid >= n_build:
-                self._hap_pos.append(np.empty(0, dtype=np.int64))
-                self._hap_alt.append(np.empty(0, dtype=np.uint8))
-                continue
+                return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.uint8)
             h_seed = (self.sample_seed * 1664525 + _HAP_ADDS[hid] * (hid + 1)) & 0xFFFFFFFFFFFFFFFF
             rng = np.random.default_rng(h_seed)
             n_est = int(self.total_length * p * 1.015) + 4096
@@ -400,17 +398,13 @@ class SampleHaplotypeTable:
                 pos = np.concatenate([pos, p2]) if len(pos) > 0 else p2
             pos = pos[pos < self.total_length]
             if len(pos) == 0:
-                self._hap_pos.append(np.empty(0, dtype=np.int64))
-                self._hap_alt.append(np.empty(0, dtype=np.uint8))
-                continue
+                return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.uint8)
             ref_b = np.asarray(codes[pos], dtype=np.uint8)
             valid = ref_b < 4
             pos = np.ascontiguousarray(pos[valid], dtype=np.int64)
             ref_b = ref_b[valid]
             if len(pos) == 0:
-                self._hap_pos.append(np.empty(0, dtype=np.int64))
-                self._hap_alt.append(np.empty(0, dtype=np.uint8))
-                continue
+                return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.uint8)
             # Human germline Ti/Tv ~2.1 (70% transition, 15% tv1, 15% tv2)
             u_alt = rng.random(len(pos), dtype=np.float32)
             alt_b = np.where(
@@ -418,6 +412,16 @@ class SampleHaplotypeTable:
                 _TI_LUT_NP[ref_b],
                 np.where(u_alt < np.float32(0.85), _TV1_LUT_NP[ref_b], _TV2_LUT_NP[ref_b]),
             ).astype(np.uint8)
+            return pos, alt_b
+
+        if n_build > 1 and self.total_length >= 50_000_000:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=n_build) as ex:
+                built = list(ex.map(_build_one, range(4)))
+        else:
+            built = [_build_one(hid) for hid in range(4)]
+        for pos, alt_b in built:
             self._hap_pos.append(pos)
             self._hap_alt.append(alt_b)
 

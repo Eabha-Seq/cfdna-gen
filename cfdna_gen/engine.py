@@ -2814,6 +2814,7 @@ class FastCfDNAEngine:
         pileup_rate: Optional[float] = None,
         hap_copies: Optional[Sequence[Tuple[Any, Any]]] = None,
         phys_tilts: Optional[Dict[str, Any]] = None,
+        acc_spec: Optional[_ExactAcceptanceSpec] = None,
     ):
         """Exact 2-Stage Cascaded Planning on CUDA GPU (supports symmetric 2-end PE & SE)."""
         device = self.device
@@ -2823,10 +2824,11 @@ class FastCfDNAEngine:
             return z, z, torch.empty(0, device=device, dtype=torch.bool), z
 
         th = torch.from_numpy(theta_np).to(device=device, dtype=torch.float32)
-        delta_t_end4 = np.asarray(theta_np[0:256], dtype=np.float64) - np.asarray(self.profile.theta[0:256], dtype=np.float64)
-        acc_spec = _build_exact_acceptance_spec(
-            self.profile, contributor, delta_t_end4=delta_t_end4, phys_tilts=phys_tilts
-        )
+        if acc_spec is None:
+            delta_t_end4 = np.asarray(theta_np[0:256], dtype=np.float64) - np.asarray(self.profile.theta[0:256], dtype=np.float64)
+            acc_spec = _build_exact_acceptance_spec(
+                self.profile, contributor, delta_t_end4=delta_t_end4, phys_tilts=phys_tilts
+            )
         k_end = acc_spec.k_end if acc_spec is not None else 0
         p1_lut_t = (
             torch.from_numpy(acc_spec.p1_lut.astype(np.float32)).to(device=device)
@@ -3780,8 +3782,8 @@ class FastCfDNAEngine:
                     h.update(blk)
             return h.hexdigest()
 
-        r1_sha = sha256_file(r1_path)
-        r2_sha = sha256_file(r2_path) if r2_path is not None else None
+        r1_sha = stats.pop("r1_sha256", None) or sha256_file(r1_path)
+        r2_sha = (stats.pop("r2_sha256", None) or sha256_file(r2_path)) if r2_path is not None else None
 
         meta = {
             "engine": "cfdna-gen-v2",
@@ -3873,16 +3875,26 @@ class FastCfDNAEngine:
         hap_table = SampleHaplotypeTable(self.genome, seed, p.germline_haploid_snp_rate, n_haplotypes=max_hap)
         hap_copies_gpu = [hap_table.copy_tables_torch(c, self.genome, device) for c in contribs]
 
+        delta_t_end4_gpu = np.asarray(theta_sample[0:256], dtype=np.float64) - np.asarray(p.theta[0:256], dtype=np.float64)
+        acc_spec_gpu = _build_exact_acceptance_spec(
+            p, contributor=None, delta_t_end4=delta_t_end4_gpu, phys_tilts=phys_tilts
+        )
+
         pileup_rate = float(qc.get("pileup_rate", getattr(p, "pileup_rate", 0.0)))
         gp_list, fl_list, st_list, cid_list, sb_list = [], [], [], [], []
         for idx, (c, cnt, d) in enumerate(zip(contribs, counts, dosages)):
             if cnt <= 0:
                 continue
+            c_has_shift = (
+                (c.role == "fetal" and float(np.max(np.abs(p.fetal_end4_shift))) > 1e-12)
+                or (c.role == "ctdna" and float(np.max(np.abs(p.ctdna_end4_shift))) > 1e-12)
+            )
             gp, fl, st, sb = self._plan_contributor_torch(
                 cnt, d, theta_sample, p.e2_cap, c, dup_rate, seed + idx * 7919, hooks.focus_regions,
                 pileup_rate=pileup_rate,
                 hap_copies=hap_copies_gpu[idx],
                 phys_tilts=phys_tilts,
+                acc_spec=(None if c_has_shift else acc_spec_gpu),
             )
             gp_list.append(gp)
             fl_list.append(fl)
@@ -3976,11 +3988,7 @@ class FastCfDNAEngine:
         )
         dinuc_cdf_gpu = torch.from_numpy(_HUMAN_COND_CDF_NP).to(device=device)
 
-        # Build exact acceptance spec on GPU for pool/unmapped/poly-G scoring (zero unscored reads!)
-        delta_t_end4_gpu = np.asarray(theta_sample[0:256], dtype=np.float64) - np.asarray(p.theta[0:256], dtype=np.float64)
-        acc_spec_gpu = _build_exact_acceptance_spec(
-            p, contributor=None, delta_t_end4=delta_t_end4_gpu, phys_tilts=phys_tilts
-        )
+        # Reuse pre-built `acc_spec_gpu` for pool/unmapped/poly-G scoring (zero unscored reads!)
         k_end_gpu = acc_spec_gpu.k_end if acc_spec_gpu is not None else 0
         p1_lut_gpu = (
             torch.from_numpy(acc_spec_gpu.p1_lut.astype(np.float32)).to(device=device)
@@ -4146,6 +4154,10 @@ class FastCfDNAEngine:
             f1_raw = stack.enter_context(open(r1_path, "wb")) if (write_files and not compress and r1_path is not None) else None
             f2_raw = stack.enter_context(open(r2_path, "wb")) if (write_files and not compress and r2_path is not None) else None
             ft_raw = stack.enter_context(open(truth_path, "wb")) if (write_files and not compress and truth_path is not None) else None
+            raw_io_pool = stack.enter_context(ThreadPoolExecutor(max_workers=1)) if (f1_raw is not None) else None
+            h1_raw = hashlib.sha256() if f1_raw is not None else None
+            h2_raw = hashlib.sha256() if f2_raw is not None else None
+            raw_io_futs = []
             if ft_raw is not None:
                 ft_raw.write(b"read_id\tchrom\tpos0\tlength\tstrand\tcontributor\n")
 
@@ -4586,35 +4598,34 @@ class FastCfDNAEngine:
                             hi_pg = max(lo_pg + 1, rl - 4)
                             p_starts = torch.randint(lo_pg, hi_pg, (n,), device=device, generator=gen)
                             if acc_spec_gpu is not None and (acc_spec_gpu.w_comp is not None or acc_spec_gpu.has_flank):
-                                # Re-accept any poly-G tail encroaching into <k_valid on CPU (tiny fraction <0.1%)
+                                # Vectorized exact batch re-acceptance for poly-G tails encroaching into <k_valid
                                 kv_pg = min(rl, acc_spec_gpu.k_valid)
-                                idx_pg_np = torch.nonzero(pg_m, as_tuple=False).squeeze(1).cpu().numpy()
                                 ps_np = p_starts[pg_m].cpu().numpy()
-                                r1_pg_np = r1[pg_m, :kv_pg].cpu().numpy()
-                                rng_pg = np.random.default_rng(seed + start + 31337)
-                                max_try_pg = max(64, int(max_loops_cfg_gpu) if max_loops_cfg_gpu is not None else 256)
-                                for j_p in range(len(idx_pg_np)):
-                                    s0 = int(ps_np[j_p])
-                                    if s0 < kv_pg:
-                                        ok_pg = False
-                                        for _ in range(max_try_pg):
-                                            cand = r1_pg_np[j_p : j_p + 1].copy()
-                                            if s0 < kv_pg:
-                                                cand[0, s0:] = 2
-                                            w_c = float(_eval_exact_weight_np(cand, acc_spec_gpu)[0])
-                                            if w_c > 0.0 and rng_pg.random() < (w_c / acc_spec_gpu.w_max_true):
-                                                ok_pg = True
-                                                break
-                                            s0 = int(rng_pg.integers(lo_pg, hi_pg))
-                                            if s0 >= kv_pg:
-                                                ok_pg = True
-                                                break
-                                        if not ok_pg:
-                                            raise RuntimeError(
-                                                "GPU Poly-G tail rejection sampling exhausted loop budget; refusing unscored read."
-                                            )
-                                        ps_np[j_p] = s0
-                                p_starts[pg_m] = torch.from_numpy(ps_np).to(device=device, dtype=torch.long)
+                                active = np.nonzero(ps_np < kv_pg)[0]
+                                if len(active) > 0:
+                                    r1_pg_np = r1[pg_m, :kv_pg].cpu().numpy()
+                                    rng_pg = np.random.default_rng(seed + start + 31337)
+                                    max_try_pg = max(64, int(max_loops_cfg_gpu) if max_loops_cfg_gpu is not None else 256)
+                                    pos_grid = np.arange(kv_pg, dtype=np.int64)[None, :]
+                                    for _ in range(max_try_pg):
+                                        if len(active) == 0:
+                                            break
+                                        s_act = ps_np[active]
+                                        cand = r1_pg_np[active].copy()
+                                        cand[pos_grid >= s_act[:, None]] = 2
+                                        w_c = _eval_exact_weight_np(cand, acc_spec_gpu)
+                                        acc_ok = (w_c > 0.0) & (rng_pg.random(len(active)) < (w_c / acc_spec_gpu.w_max_true))
+                                        active = active[~acc_ok]
+                                        if len(active) == 0:
+                                            break
+                                        s_new = rng_pg.integers(lo_pg, hi_pg, size=len(active))
+                                        ps_np[active] = s_new
+                                        active = active[s_new < kv_pg]
+                                    if len(active) > 0:
+                                        raise RuntimeError(
+                                            "GPU Poly-G tail rejection sampling exhausted loop budget; refusing unscored read."
+                                        )
+                                    p_starts[pg_m] = torch.from_numpy(ps_np).to(device=device, dtype=torch.long)
                             pg1_mask = pg_m.unsqueeze(1) & (r_idx.unsqueeze(0) >= p_starts.unsqueeze(1))
                             r1 = torch.where(pg1_mask, torch.tensor(2, device=device, dtype=torch.uint8), r1)
                             if r2 is not None:
@@ -4825,9 +4836,17 @@ class FastCfDNAEngine:
                     if r2_s is not None:
                         gz2_futs.append(pool.submit(_compress_gzip_chunk, pack_gpu(r2_s, r2_q)))
                 else:
-                    f1_raw.write(pack_gpu(r1_s, r1_q))
-                    if r2_s is not None and f2_raw is not None:
-                        f2_raw.write(pack_gpu(r2_s, r2_q))
+                    b1_raw = pack_gpu(r1_s, r1_q)
+                    b2_raw = pack_gpu(r2_s, r2_q) if (r2_s is not None and f2_raw is not None) else None
+
+                    def _write_hash_raw(b1, b2):
+                        f1_raw.write(b1)
+                        h1_raw.update(b1)
+                        if b2 is not None:
+                            f2_raw.write(b2)
+                            h2_raw.update(b2)
+
+                    raw_io_futs.append(raw_io_pool.submit(_write_hash_raw, b1_raw, b2_raw))
 
                 if truth_path is not None:
                     gp_c = gp.cpu().numpy()
@@ -4850,6 +4869,13 @@ class FastCfDNAEngine:
                         tr_futs.append(pool.submit(build_truth, start, gp_c, fl_c, st_c, cid_c))
                     else:
                         ft_raw.write(build_truth(start, gp_c, fl_c, st_c, cid_c))
+
+            if raw_io_futs:
+                for fut in raw_io_futs:
+                    fut.result()
+                stats["r1_sha256"] = h1_raw.hexdigest()
+                if h2_raw is not None:
+                    stats["r2_sha256"] = h2_raw.hexdigest()
 
             if write_files and compress and r1_path is not None:
                 with open(r1_path, "wb") as f1:

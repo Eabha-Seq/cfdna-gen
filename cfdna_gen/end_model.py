@@ -362,10 +362,8 @@ def eval_cgi_mult_torch(
         return out
     idx = torch.searchsorted(cgi_starts_t, p5, right=True) - 1
     ok = idx >= 0
-    if ok.any():
-        in_iv = ok & (p5 < cgi_ends_t[idx.clamp(min=0)])
-        out = torch.where(in_iv, torch.tensor(float(cgi_weight), device=p5.device, dtype=torch.float32), out)
-    return out
+    in_iv = ok & (p5 < cgi_ends_t[idx.clamp(min=0)])
+    return torch.where(in_iv, float(cgi_weight), out)
 
 
 def extract_sequences_end6_counts(r1_codes: np.ndarray, k_valid: int = 50) -> np.ndarray:

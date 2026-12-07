@@ -17,6 +17,8 @@ Fits exact acceptance tables:
 
 from __future__ import annotations
 
+import hashlib
+import os
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple, Union
@@ -82,20 +84,28 @@ def compute_exact_combined_max(
     gc_min: int = 6,
     gc_max: int = 36,
     cpg_max: int = 2,
+    flank_log_weights: Optional[np.ndarray] = None,
+    flank_dinuc_log_weights: Optional[np.ndarray] = None,
 ) -> Tuple[Optional[np.ndarray], float]:
-    """Compute exact combinatorial upper bound `W_max_true` over ALL 4^50 ACGT 50-mers.
+    """Compute exact combinatorial upper bound `W_max_true` over ALL 4^K ACGT strings.
 
-    Returns `(m_comp_by_end, w_max_true)` where:
-      - When both `w_end` (size 4096 or 16384) and `w_comp` (shape `(n_gc, n_cpg)`)
-        are provided: `m_comp_by_end[k]` is the exact maximum of `w_comp[gb, cb]`
-        over all `(gb, cb)` combinatorially compatible with prefix `k` of length
-        `k_end in {6, 7}`, and `w_max_true = max_k (w_end[k] * m_comp_by_end[k])`.
-      - Guarantees `w_end[k(x)] * w_comp[gb(x), cb(x)] <= w_max_true` for EVERY
-        possible 50-bp ACGT string with zero quantile clipping.
+    Supports any combination of:
+      - `w_end`: `(4096,)` 6-mer or `(16384,)` 7-mer prefix weights
+      - `w_comp`: `(n_gc, n_cpg)` GC x CpG composition weights over bases `0..49`
+      - `flank_log_weights`: `(L_flank, 4)` position-specific mononucleotide log-weights
+        over offsets `k_end .. L_flank-1` (rows `0..k_end-1` ignored / zero)
+      - `flank_dinuc_log_weights`: `(L_flank - 1, 16)` position-specific dinucleotide
+        log-weights over pairs `(j, j+1)` for `j >= k_end - 1`
+
+    Uses exact coupled backward dynamic programming over `(prev_base, gc_50, cpg_50)`
+    so `W(x) <= w_end[k(x)] * m_tail_by_end[k(x)] <= w_max_true` holds for EVERY
+    possible ACGT string of length `K = max(50, L_flank)` with zero quantile clipping.
     """
     has_end = w_end is not None and len(w_end) > 0
     has_comp = w_comp is not None and np.asarray(w_comp).size > 0
-    if not has_end and not has_comp:
+    has_flank = flank_log_weights is not None and np.asarray(flank_log_weights).size > 0
+    has_fdinuc = flank_dinuc_log_weights is not None and np.asarray(flank_dinuc_log_weights).size > 0
+    if not has_end and not has_comp and not has_flank and not has_fdinuc:
         return None, 0.0
 
     if has_end:
@@ -114,29 +124,140 @@ def compute_exact_combined_max(
         n_end = 0
         k_end = 0
 
-    if not has_comp:
-        assert we is not None
-        w_max = float(we.max())
-        if w_max <= 0.0:
-            raise ValueError("w_end must have max > 0")
-        return np.ones(n_end, dtype=np.float64), w_max
+    if has_comp:
+        wc = np.asarray(w_comp, dtype=np.float64)
+        n_gc = int(gc_max) - int(gc_min) + 1
+        n_cpg = int(cpg_max) + 1
+        if wc.shape != (n_gc, n_cpg):
+            raise ValueError(f"w_comp must have shape {(n_gc, n_cpg)}, got {wc.shape}")
+        if not np.all(np.isfinite(wc)) or np.any(wc < 0.0):
+            raise ValueError("w_comp must be finite and non-negative")
+    else:
+        wc = None
+        n_gc = 0
+        n_cpg = 0
 
-    wc = np.asarray(w_comp, dtype=np.float64)
-    n_gc = int(gc_max) - int(gc_min) + 1
-    n_cpg = int(cpg_max) + 1
-    if wc.shape != (n_gc, n_cpg):
-        raise ValueError(f"w_comp must have shape {(n_gc, n_cpg)}, got {wc.shape}")
-    if not np.all(np.isfinite(wc)) or np.any(wc < 0.0):
-        raise ValueError("w_comp must be finite and non-negative")
+    # Fast path when no flank terms are active (exact M1/M2 behavior)
+    if not has_flank and not has_fdinuc:
+        if not has_comp:
+            assert we is not None
+            w_max = float(we.max())
+            if w_max <= 0.0:
+                raise ValueError("w_end must have max > 0")
+            return np.ones(n_end, dtype=np.float64), w_max
+        assert wc is not None
+        if not has_end:
+            w_max = float(wc.max())
+            if w_max <= 0.0:
+                raise ValueError("w_comp must have max > 0")
+            return None, w_max
+        assert we is not None
+        ks = np.arange(n_end, dtype=np.int32)
+        b_cols = [(ks >> (2 * (k_end - 1 - pos))) & 3 for pos in range(k_end)]
+        k_gc = np.zeros(n_end, dtype=np.int32)
+        for bc in b_cols:
+            k_gc += ((bc == 1) | (bc == 2)).astype(np.int32)
+        k_cpg = np.zeros(n_end, dtype=np.int32)
+        for pos in range(k_end - 1):
+            k_cpg += ((b_cols[pos] == 1) & (b_cols[pos + 1] == 2)).astype(np.int32)
+        rem_bp = 50 - k_end
+        m_comp = np.zeros(n_end, dtype=np.float64)
+        for g_k in range(k_end + 1):
+            g_lo_b = min(n_gc - 1, max(0, g_k - int(gc_min)))
+            g_hi_b = max(0, min(n_gc - 1, g_k + rem_bp - int(gc_min)))
+            for c_k in range(k_end // 2 + 1):
+                c_lo_b = min(c_k, int(cpg_max))
+                mask = (k_gc == g_k) & (k_cpg == c_k)
+                if mask.any():
+                    m_comp[mask] = float(wc[g_lo_b : g_hi_b + 1, c_lo_b:].max())
+        w_max_true = float((we * m_comp).max())
+        if w_max_true <= 0.0:
+            raise ValueError("Combined (w_end * w_comp) table has zero maximum weight")
+        return m_comp, w_max_true
+
+    # Exact coupled backward DP including flank_log_weights and/or flank_dinuc_log_weights
+    l_mono = int(np.asarray(flank_log_weights).shape[0]) if has_flank else 0
+    l_din = (int(np.asarray(flank_dinuc_log_weights).shape[0]) + 1) if has_fdinuc else 0
+    l_flank = max(50, l_mono, l_din)
+
+    beta = np.zeros((l_flank, 4), dtype=np.float64)
+    if has_flank:
+        b_in = np.asarray(flank_log_weights, dtype=np.float64)
+        if b_in.ndim != 2 or b_in.shape[1] != 4:
+            raise ValueError(f"flank_log_weights must have shape (L, 4), got {b_in.shape}")
+        if not np.all(np.isfinite(b_in)):
+            raise ValueError("flank_log_weights must be finite")
+        beta[: b_in.shape[0], :] = b_in
+    if k_end > 0:
+        beta[:k_end, :] = 0.0
+
+    gamma = np.zeros((l_flank - 1, 16), dtype=np.float64)
+    if has_fdinuc:
+        g_in = np.asarray(flank_dinuc_log_weights, dtype=np.float64)
+        if g_in.ndim != 2 or g_in.shape[1] != 16:
+            raise ValueError(f"flank_dinuc_log_weights must have shape (L-1, 16), got {g_in.shape}")
+        if not np.all(np.isfinite(g_in)):
+            raise ValueError("flank_dinuc_log_weights must be finite")
+        gamma[: g_in.shape[0], :] = g_in
+    if k_end > 1:
+        gamma[: k_end - 1, :] = 0.0
+
+    # Tail DP for offsets 50 .. l_flank-1 (uncoupled from gc_50/cpg_50, coupled via prev_b at 49)
+    tail50 = np.zeros(4, dtype=np.float64)
+    for j in range(l_flank - 1, 49, -1):
+        t_new = np.full(4, -1e30, dtype=np.float64)
+        for prev_b in range(4):
+            for b in range(4):
+                v = beta[j, b] + gamma[j - 1, (prev_b << 2) | b] + tail50[b]
+                if v > t_new[prev_b]:
+                    t_new[prev_b] = v
+        tail50 = t_new
+
+    # Coupled DP for offsets 49 down to k_end tracking (prev_b, gc_50, cpg_50_clamped)
+    n_c_dp = n_cpg if has_comp else 1
+    c_max_dp = int(cpg_max) if has_comp else 0
+    V = np.full((4, 51, n_c_dp), -1e30, dtype=np.float64)
+    if has_comp:
+        assert wc is not None
+        log_wc = np.where(wc > 0.0, np.log(np.maximum(wc, 1e-300)), -1e30)
+        for g in range(51):
+            gb = min(n_gc - 1, max(0, g - int(gc_min)))
+            for c in range(n_c_dp):
+                V[:, g, c] = log_wc[gb, c] + tail50
+    else:
+        for prev_b in range(4):
+            V[prev_b, :, 0] = tail50[prev_b]
+
+    start_j = max(k_end, 1)
+    for j in range(49, start_j - 1, -1):
+        V_new = np.full((4, 51, n_c_dp), -1e30, dtype=np.float64)
+        for b in range(4):
+            is_gc = 1 if b in (1, 2) else 0
+            bj = beta[j, b]
+            g_src = np.arange(0, 51 - is_gc)
+            g_dst = g_src + is_gc
+            for prev_b in range(4):
+                add_cpg = 1 if (has_comp and prev_b == 1 and b == 2) else 0
+                step_val = bj + gamma[j - 1, (prev_b << 2) | b]
+                for c in range(n_c_dp):
+                    c_dst = min(c + add_cpg, c_max_dp)
+                    V_new[prev_b, g_src, c] = np.maximum(
+                        V_new[prev_b, g_src, c], step_val + V[b, g_dst, c_dst]
+                    )
+        V = V_new
 
     if not has_end:
-        w_max = float(wc.max())
-        if w_max <= 0.0:
-            raise ValueError("w_comp must have max > 0")
-        return None, w_max
+        # Handle pos 0 when k_end == 0
+        best_log = -1e30
+        for b0 in range(4):
+            g0 = 1 if b0 in (1, 2) else 0
+            best_log = max(best_log, float(beta[0, b0] + V[b0, g0, 0]))
+        w_max_true = float(np.exp(best_log))
+        if w_max_true <= 0.0:
+            raise ValueError("Combined (w_comp * flank) table has zero maximum weight")
+        return None, w_max_true
 
     assert we is not None
-    # Exact GC count and CpG count inside the prefix of length k_end
     ks = np.arange(n_end, dtype=np.int32)
     b_cols = [(ks >> (2 * (k_end - 1 - pos))) & 3 for pos in range(k_end)]
     k_gc = np.zeros(n_end, dtype=np.int32)
@@ -145,22 +266,106 @@ def compute_exact_combined_max(
     k_cpg = np.zeros(n_end, dtype=np.int32)
     for pos in range(k_end - 1):
         k_cpg += ((b_cols[pos] == 1) & (b_cols[pos + 1] == 2)).astype(np.int32)
+    k_cpg_c = np.minimum(k_cpg, c_max_dp) if has_comp else np.zeros(n_end, dtype=np.int32)
+    last_b = b_cols[k_end - 1]
 
-    rem_bp = 50 - k_end
-    m_comp = np.zeros(n_end, dtype=np.float64)
-    for g_k in range(k_end + 1):
-        g_lo_b = min(n_gc - 1, max(0, g_k - int(gc_min)))
-        g_hi_b = max(0, min(n_gc - 1, g_k + rem_bp - int(gc_min)))
-        for c_k in range(k_end // 2 + 1):
-            c_lo_b = min(c_k, int(cpg_max))
-            mask = (k_gc == g_k) & (k_cpg == c_k)
-            if mask.any():
-                m_comp[mask] = float(wc[g_lo_b : g_hi_b + 1, c_lo_b:].max())
-
-    w_max_true = float((we * m_comp).max())
+    v_end = V[last_b, k_gc, k_cpg_c]
+    m_tail = np.where(v_end > -1e20, np.exp(np.minimum(v_end, 500.0)), 0.0)
+    w_max_true = float((we * m_tail).max())
     if w_max_true <= 0.0:
-        raise ValueError("Combined (w_end * w_comp) table has zero maximum weight")
-    return m_comp, w_max_true
+        raise ValueError("Combined (w_end * w_comp * flank) table has zero maximum weight")
+    return m_tail, w_max_true
+
+
+def eval_flank_logw_np(
+    x: np.ndarray,
+    flank_log_weights: Optional[np.ndarray],
+    flank_dinuc_log_weights: Optional[np.ndarray] = None,
+    k_end: int = 7,
+) -> np.ndarray:
+    """Evaluate exact flank log-weight for N-free uint8 `[N, >=L]` sequence array."""
+    n = int(x.shape[0])
+    out = np.zeros(n, dtype=np.float64)
+    if flank_log_weights is not None and flank_log_weights.size > 0:
+        L = int(flank_log_weights.shape[0])
+        j0 = max(0, int(k_end))
+        if L > j0:
+            rows = np.arange(j0, L, dtype=np.int32)[None, :]
+            out += flank_log_weights[rows, x[:, j0:L]].sum(axis=1)
+    if flank_dinuc_log_weights is not None and flank_dinuc_log_weights.size > 0:
+        Ld = int(flank_dinuc_log_weights.shape[0])
+        j0 = max(0, int(k_end) - 1)
+        if Ld > j0:
+            d16 = (x[:, j0:Ld].astype(np.int32) << 2) | x[:, j0 + 1 : Ld + 1].astype(np.int32)
+            rows = np.arange(j0, Ld, dtype=np.int32)[None, :]
+            out += flank_dinuc_log_weights[rows, d16].sum(axis=1)
+    return out
+
+
+def eval_flank_logw_torch(
+    x: Any,
+    flank_log_t: Any,
+    flank_dinuc_t: Any = None,
+    k_end: int = 7,
+) -> Any:
+    """Evaluate exact flank log-weight on GPU/torch for N-free uint8 `[N, >=L]` tensor."""
+    import torch
+
+    dev = x.device
+    out = torch.zeros(x.shape[0], device=dev, dtype=torch.float32)
+    if flank_log_t is not None and flank_log_t.numel() > 0:
+        L = int(flank_log_t.shape[0])
+        j0 = max(0, int(k_end))
+        if L > j0:
+            rows = torch.arange(j0, L, device=dev, dtype=torch.long).unsqueeze(0)
+            out = out + flank_log_t[rows, x[:, j0:L].long()].sum(dim=1)
+    if flank_dinuc_t is not None and flank_dinuc_t.numel() > 0:
+        Ld = int(flank_dinuc_t.shape[0])
+        j0 = max(0, int(k_end) - 1)
+        if Ld > j0:
+            d16 = (x[:, j0:Ld].long() << 2) | x[:, j0 + 1 : Ld + 1].long()
+            rows = torch.arange(j0, Ld, device=dev, dtype=torch.long).unsqueeze(0)
+            out = out + flank_dinuc_t[rows, d16].sum(dim=1)
+    return out
+
+
+def eval_cgi_mult_np(
+    p5: np.ndarray,
+    cgi_starts: Optional[np.ndarray],
+    cgi_ends: Optional[np.ndarray],
+    cgi_weight: float,
+) -> np.ndarray:
+    """Return per-position multiplier (`cgi_weight` inside public CGI intervals, `1.0` outside)."""
+    out = np.ones(len(p5), dtype=np.float64)
+    if cgi_starts is None or len(cgi_starts) == 0 or abs(float(cgi_weight) - 1.0) < 1e-12:
+        return out
+    idx = np.searchsorted(cgi_starts, p5, side="right") - 1
+    ok = idx >= 0
+    if ok.any():
+        in_iv = np.zeros(len(p5), dtype=bool)
+        in_iv[ok] = p5[ok] < cgi_ends[idx[ok]]
+        out[in_iv] = float(cgi_weight)
+    return out
+
+
+def eval_cgi_mult_torch(
+    p5: Any,
+    cgi_starts_t: Any,
+    cgi_ends_t: Any,
+    cgi_weight: float,
+) -> Any:
+    """GPU/torch per-position multiplier for public CGI intervals."""
+    import torch
+
+    out = torch.ones(p5.shape[0], device=p5.device, dtype=torch.float32)
+    if cgi_starts_t is None or cgi_starts_t.numel() == 0 or abs(float(cgi_weight) - 1.0) < 1e-12:
+        return out
+    idx = torch.searchsorted(cgi_starts_t, p5, right=True) - 1
+    ok = idx >= 0
+    if ok.any():
+        in_iv = ok & (p5 < cgi_ends_t[idx.clamp(min=0)])
+        out = torch.where(in_iv, torch.tensor(float(cgi_weight), device=p5.device, dtype=torch.float32), out)
+    return out
 
 
 def extract_sequences_end6_counts(r1_codes: np.ndarray, k_valid: int = 50) -> np.ndarray:
@@ -828,3 +1033,791 @@ def fit_joint_end7_comp_table(
         "source_rates": {nm: round(r_s, 6) for nm, r_s, _ in active_sources},
     }
     return we, wc_2d, diag
+
+
+def _block_max_fingerprint(
+    genome_total_len: int,
+    n_contigs: int,
+    block_size: int,
+    w_end: Optional[np.ndarray],
+    w_comp: Optional[np.ndarray],
+    gc_min: int,
+    gc_max: int,
+    cpg_max: int,
+    flank_log_weights: Optional[np.ndarray],
+    flank_dinuc_log_weights: Optional[np.ndarray],
+    cgi_intervals_global: Optional[np.ndarray],
+    cgi_depletion_weight: float,
+) -> str:
+    h = hashlib.sha256()
+    h.update(f"v1|L={genome_total_len}|C={n_contigs}|B={block_size}|{gc_min}:{gc_max}:{cpg_max}|{cgi_depletion_weight:.8f}".encode("ascii"))
+    for arr in (w_end, w_comp, flank_log_weights, flank_dinuc_log_weights, cgi_intervals_global):
+        if arr is not None and np.asarray(arr).size > 0:
+            a = np.ascontiguousarray(arr)
+            h.update(str(a.shape).encode("ascii"))
+            h.update(a.tobytes())
+        else:
+            h.update(b"|empty|")
+    return h.hexdigest()[:20]
+
+
+def build_genome_block_max(
+    genome: Any,
+    w_end: Optional[np.ndarray],
+    w_comp: Optional[np.ndarray],
+    *,
+    gc_min: int = 6,
+    gc_max: int = 36,
+    cpg_max: int = 2,
+    flank_log_weights: Optional[np.ndarray] = None,
+    flank_dinuc_log_weights: Optional[np.ndarray] = None,
+    cgi_intervals_global: Optional[np.ndarray] = None,
+    cgi_depletion_weight: float = 1.0,
+    block_size: int = 250,
+    device: str = "cpu",
+    cache_dir: Optional[Union[str, Path]] = None,
+) -> Tuple[np.ndarray, Dict[str, Any]]:
+    """Build exact per-block maximum `M_b` of sequence model `W_base(p, s)` across a PackedGenome.
+
+    For every global block `b = [b*B, min(total_length, (b+1)*B))`, computes:
+        M_b = (1 + 1e-5) * max_{(p, s) in b, valid} W_base(p, s)
+    using ONLY the reference genome sequence, sequence model weights, and optional
+    public annotation intervals (`cgi_intervals_global`). Zero patient coordinates.
+
+    Sampling block `b` with weight `dosage(b) * width_b * M_b`, then `(p, s)` uniformly
+    inside `b`, and accepting with `W_base(p, s) / M_b` emits the EXACT target
+    distribution `dosage(p) * W_base(p, s)` with high exact acceptance (~10-16%).
+    """
+    import time
+
+    t0 = time.perf_counter()
+    B = max(1, int(block_size))
+    total_len = int(genome.total_length)
+    n_blocks = (total_len + B - 1) // B
+
+    has_end = w_end is not None and len(w_end) > 0
+    k_end = 7 if (has_end and len(w_end) == N_END7) else (6 if (has_end and len(w_end) == N_END6) else 0)
+    has_comp = w_comp is not None and np.asarray(w_comp).size > 0
+    has_flank = flank_log_weights is not None and np.asarray(flank_log_weights).size > 0
+    has_fdinuc = flank_dinuc_log_weights is not None and np.asarray(flank_dinuc_log_weights).size > 0
+    has_cgi = (
+        cgi_intervals_global is not None
+        and np.asarray(cgi_intervals_global).size > 0
+        and abs(float(cgi_depletion_weight) - 1.0) > 1e-12
+    )
+
+    l_mono = int(np.asarray(flank_log_weights).shape[0]) if has_flank else 0
+    l_din = (int(np.asarray(flank_dinuc_log_weights).shape[0]) + 1) if has_fdinuc else 0
+    k_valid = max(50, l_mono, l_din, k_end)
+
+    fp = _block_max_fingerprint(
+        total_len, genome.n_contigs, B, w_end, w_comp, gc_min, gc_max, cpg_max,
+        flank_log_weights, flank_dinuc_log_weights, cgi_intervals_global, cgi_depletion_weight,
+    )
+    if cache_dir is not None:
+        cdir = Path(cache_dir)
+        c_npy = cdir / f"block_max_{fp}.npy"
+        c_json = cdir / f"block_max_{fp}.json"
+        if c_npy.exists() and c_json.exists():
+            import json
+
+            bmax = np.load(c_npy).astype(np.float32)
+            if len(bmax) == n_blocks:
+                diag = json.loads(c_json.read_text(encoding="utf-8"))
+                diag["loaded_from_cache"] = True
+                return bmax, diag
+
+    we_f32 = np.asarray(w_end, dtype=np.float32) if has_end else None
+    wc_f32 = np.asarray(w_comp, dtype=np.float32) if has_comp else None
+    beta_pad = np.zeros((k_valid, 5), dtype=np.float32)
+    if has_flank:
+        b_in = np.asarray(flank_log_weights, dtype=np.float32)
+        beta_pad[: b_in.shape[0], :4] = b_in
+        if k_end > 0:
+            beta_pad[:k_end, :] = 0.0
+    gamma_pad = np.zeros((max(1, k_valid - 1), 25), dtype=np.float32)
+    if has_fdinuc:
+        g_in = np.asarray(flank_dinuc_log_weights, dtype=np.float32)
+        for a in range(4):
+            for b in range(4):
+                gamma_pad[: g_in.shape[0], a * 5 + b] = g_in[:, (a << 2) | b]
+        if k_end > 1:
+            gamma_pad[: k_end - 1, :] = 0.0
+
+    cgi_starts_np = np.ascontiguousarray(cgi_intervals_global[:, 0], dtype=np.int64) if has_cgi else None
+    cgi_ends_np = np.ascontiguousarray(cgi_intervals_global[:, 1], dtype=np.int64) if has_cgi else None
+
+    block_max = np.zeros(n_blocks, dtype=np.float32)
+    sum_w = 0.0
+    sum_m_valid = 0.0
+
+    use_gpu = isinstance(device, str) and device.startswith("cuda")
+    if use_gpu:
+        import torch
+
+        dev = torch.device(device)
+        we_t = torch.from_numpy(we_f32).to(dev) if we_f32 is not None else None
+        wc_t = torch.from_numpy(wc_f32).to(dev) if wc_f32 is not None else None
+        beta_t = torch.from_numpy(beta_pad).to(dev) if has_flank else None
+        gamma_t = torch.from_numpy(gamma_pad).to(dev) if has_fdinuc else None
+        comp_lut = torch.tensor([3, 2, 1, 0, 4], device=dev, dtype=torch.uint8)
+        cgi_s_t = torch.from_numpy(cgi_starts_np).to(dev) if cgi_starts_np is not None else None
+        cgi_e_t = torch.from_numpy(cgi_ends_np).to(dev) if cgi_ends_np is not None else None
+        chunk_bp = 8_000_000
+
+        with torch.inference_mode():
+            for ci in range(genome.n_contigs):
+                coff = int(genome.offsets[ci])
+                clen = int(genome.lengths[ci])
+                if clen < k_valid:
+                    continue
+                c_codes = torch.from_numpy(np.array(genome.codes[coff : coff + clen], dtype=np.uint8, copy=True)).to(dev)
+                is_n = (c_codes >= 4).to(torch.int32)
+                cs_n = torch.zeros(clen + 1, device=dev, dtype=torch.int32)
+                torch.cumsum(is_n, dim=0, out=cs_n[1:])
+                if has_comp:
+                    is_gc = ((c_codes == 1) | (c_codes == 2)).to(torch.int32)
+                    is_cpg = torch.zeros(clen, device=dev, dtype=torch.int32)
+                    is_cpg[:-1] = ((c_codes[:-1] == 1) & (c_codes[1:] == 2)).to(torch.int32)
+                    cs_gc = torch.zeros(clen + 1, device=dev, dtype=torch.int32)
+                    cs_cpg = torch.zeros(clen + 1, device=dev, dtype=torch.int32)
+                    torch.cumsum(is_gc, dim=0, out=cs_gc[1:])
+                    torch.cumsum(is_cpg, dim=0, out=cs_cpg[1:])
+
+                w_plus = torch.zeros(clen, device=dev, dtype=torch.float32)
+                w_minus = torch.zeros(clen, device=dev, dtype=torch.float32)
+
+                for s0 in range(0, clen, chunk_bp):
+                    e0 = min(clen, s0 + chunk_bp)
+                    # + strand starts p in [s0, min(e0, clen - k_valid + 1))
+                    ep = min(e0, clen - k_valid + 1)
+                    if ep > s0:
+                        p = torch.arange(s0, ep, device=dev, dtype=torch.long)
+                        ok_p = (cs_n[p + k_valid] - cs_n[p]) == 0
+                        if ok_p.any():
+                            pv = p[ok_p]
+                            w = torch.ones(pv.numel(), device=dev, dtype=torch.float32)
+                            if we_t is not None:
+                                ke = c_codes[pv].to(torch.int64)
+                                for pos in range(1, k_end):
+                                    ke = (ke << 2) | c_codes[pv + pos].to(torch.int64)
+                                w = w * we_t[ke]
+                            if wc_t is not None:
+                                gb = (cs_gc[pv + 50] - cs_gc[pv]).clamp(gc_min, gc_max) - gc_min
+                                cb = (cs_cpg[pv + 49] - cs_cpg[pv]).clamp(max=cpg_max)
+                                w = w * wc_t[gb.long(), cb.long()]
+                            if has_flank or has_fdinuc:
+                                lf = torch.zeros(pv.numel(), device=dev, dtype=torch.float32)
+                                if beta_t is not None:
+                                    for j in range(k_end, l_mono):
+                                        lf = lf + beta_t[j, c_codes[pv + j].long()]
+                                if gamma_t is not None:
+                                    for j in range(max(0, k_end - 1), l_din - 1):
+                                        d_idx = c_codes[pv + j].long() * 5 + c_codes[pv + j + 1].long()
+                                        lf = lf + gamma_t[j, d_idx]
+                                w = w * torch.exp(lf)
+                            if has_cgi:
+                                w = w * eval_cgi_mult_torch(pv + coff, cgi_s_t, cgi_e_t, cgi_depletion_weight)
+                            w_plus[pv] = w
+
+                    # - strand starts p in [max(s0, k_valid - 1), e0)
+                    sm = max(s0, k_valid - 1)
+                    if e0 > sm:
+                        pm = torch.arange(sm, e0, device=dev, dtype=torch.long)
+                        ok_m = (cs_n[pm + 1] - cs_n[pm - k_valid + 1]) == 0
+                        if ok_m.any():
+                            pv = pm[ok_m]
+                            w = torch.ones(pv.numel(), device=dev, dtype=torch.float32)
+                            if we_t is not None:
+                                ke = comp_lut[c_codes[pv].long()].to(torch.int64)
+                                for pos in range(1, k_end):
+                                    ke = (ke << 2) | comp_lut[c_codes[pv - pos].long()].to(torch.int64)
+                                w = w * we_t[ke]
+                            if wc_t is not None:
+                                gb = (cs_gc[pv + 1] - cs_gc[pv - 49]).clamp(gc_min, gc_max) - gc_min
+                                cb = (cs_cpg[pv] - cs_cpg[pv - 49]).clamp(max=cpg_max)
+                                w = w * wc_t[gb.long(), cb.long()]
+                            if has_flank or has_fdinuc:
+                                lf = torch.zeros(pv.numel(), device=dev, dtype=torch.float32)
+                                if beta_t is not None:
+                                    for j in range(k_end, l_mono):
+                                        lf = lf + beta_t[j, comp_lut[c_codes[pv - j].long()].long()]
+                                if gamma_t is not None:
+                                    for j in range(max(0, k_end - 1), l_din - 1):
+                                        b_a = comp_lut[c_codes[pv - j].long()].long()
+                                        b_b = comp_lut[c_codes[pv - j - 1].long()].long()
+                                        lf = lf + gamma_t[j, b_a * 5 + b_b]
+                                w = w * torch.exp(lf)
+                            if has_cgi:
+                                w = w * eval_cgi_mult_torch(pv + coff, cgi_s_t, cgi_e_t, cgi_depletion_weight)
+                            w_minus[pv] = w
+
+                w_both = torch.maximum(w_plus, w_minus)
+                sum_w += 0.5 * float(w_plus.double().sum().item() + w_minus.double().sum().item())
+
+                # Reduce w_both into global blocks b = (coff + pos) // B via padded view
+                b0 = coff // B
+                b1 = (coff + clen - 1) // B + 1
+                nb_c = b1 - b0
+                pad_left = coff - b0 * B
+                pad_right = b1 * B - (coff + clen)
+                buf = torch.zeros(nb_c * B, device=dev, dtype=torch.float32)
+                buf[pad_left : pad_left + clen] = w_both
+                m_c = buf.view(nb_c, B).max(dim=1).values.cpu().numpy()
+                block_max[b0:b1] = np.maximum(block_max[b0:b1], m_c)
+
+                del c_codes, is_n, cs_n, w_plus, w_minus, w_both, buf
+                if has_comp:
+                    del is_gc, is_cpg, cs_gc, cs_cpg
+        torch.cuda.synchronize(dev)
+    else:
+        # Pure NumPy CPU path (exact match to GPU; fast on toy genomes & fallback on GRCh38)
+        chunk_bp = 1_000_000
+        for ci in range(genome.n_contigs):
+            coff = int(genome.offsets[ci])
+            clen = int(genome.lengths[ci])
+            if clen < k_valid:
+                continue
+            c_codes = np.asarray(genome.codes[coff : coff + clen], dtype=np.uint8)
+            cs_n = np.zeros(clen + 1, dtype=np.int32)
+            np.cumsum((c_codes >= 4).astype(np.int32), out=cs_n[1:])
+            if has_comp:
+                cs_gc = np.zeros(clen + 1, dtype=np.int32)
+                np.cumsum(((c_codes == 1) | (c_codes == 2)).astype(np.int32), out=cs_gc[1:])
+                is_cpg = np.zeros(clen, dtype=np.int32)
+                is_cpg[:-1] = ((c_codes[:-1] == 1) & (c_codes[1:] == 2)).astype(np.int32)
+                cs_cpg = np.zeros(clen + 1, dtype=np.int32)
+                np.cumsum(is_cpg, out=cs_cpg[1:])
+
+            w_plus = np.zeros(clen, dtype=np.float32)
+            w_minus = np.zeros(clen, dtype=np.float32)
+            for s0 in range(0, clen, chunk_bp):
+                e0 = min(clen, s0 + chunk_bp)
+                ep = min(e0, clen - k_valid + 1)
+                if ep > s0:
+                    p = np.arange(s0, ep, dtype=np.int64)
+                    ok_p = (cs_n[p + k_valid] - cs_n[p]) == 0
+                    if ok_p.any():
+                        pv = p[ok_p]
+                        w = np.ones(len(pv), dtype=np.float32)
+                        if we_f32 is not None:
+                            ke = c_codes[pv].astype(np.int32)
+                            for pos in range(1, k_end):
+                                ke = (ke << 2) | c_codes[pv + pos].astype(np.int32)
+                            w *= we_f32[ke]
+                        if wc_f32 is not None:
+                            gb = np.clip(cs_gc[pv + 50] - cs_gc[pv], gc_min, gc_max) - gc_min
+                            cb = np.minimum(cs_cpg[pv + 49] - cs_cpg[pv], cpg_max)
+                            w *= wc_f32[gb, cb]
+                        if has_flank or has_fdinuc:
+                            lf = np.zeros(len(pv), dtype=np.float32)
+                            if has_flank:
+                                for j in range(k_end, l_mono):
+                                    lf += beta_pad[j, c_codes[pv + j]]
+                            if has_fdinuc:
+                                for j in range(max(0, k_end - 1), l_din - 1):
+                                    lf += gamma_pad[j, c_codes[pv + j].astype(np.int32) * 5 + c_codes[pv + j + 1].astype(np.int32)]
+                            w *= np.exp(lf)
+                        if has_cgi:
+                            w *= eval_cgi_mult_np(pv + coff, cgi_starts_np, cgi_ends_np, cgi_depletion_weight).astype(np.float32)
+                        w_plus[pv] = w
+
+                sm = max(s0, k_valid - 1)
+                if e0 > sm:
+                    pm = np.arange(sm, e0, dtype=np.int64)
+                    ok_m = (cs_n[pm + 1] - cs_n[pm - k_valid + 1]) == 0
+                    if ok_m.any():
+                        pv = pm[ok_m]
+                        w = np.ones(len(pv), dtype=np.float32)
+                        if we_f32 is not None:
+                            ke = COMPLEMENT_LUT[c_codes[pv]].astype(np.int32)
+                            for pos in range(1, k_end):
+                                ke = (ke << 2) | COMPLEMENT_LUT[c_codes[pv - pos]].astype(np.int32)
+                            w *= we_f32[ke]
+                        if wc_f32 is not None:
+                            gb = np.clip(cs_gc[pv + 1] - cs_gc[pv - 49], gc_min, gc_max) - gc_min
+                            cb = np.minimum(cs_cpg[pv] - cs_cpg[pv - 49], cpg_max)
+                            w *= wc_f32[gb, cb]
+                        if has_flank or has_fdinuc:
+                            lf = np.zeros(len(pv), dtype=np.float32)
+                            if has_flank:
+                                for j in range(k_end, l_mono):
+                                    lf += beta_pad[j, COMPLEMENT_LUT[c_codes[pv - j]]]
+                            if has_fdinuc:
+                                for j in range(max(0, k_end - 1), l_din - 1):
+                                    b_a = COMPLEMENT_LUT[c_codes[pv - j]].astype(np.int32)
+                                    b_b = COMPLEMENT_LUT[c_codes[pv - j - 1]].astype(np.int32)
+                                    lf += gamma_pad[j, b_a * 5 + b_b]
+                            w *= np.exp(lf)
+                        if has_cgi:
+                            w *= eval_cgi_mult_np(pv + coff, cgi_starts_np, cgi_ends_np, cgi_depletion_weight).astype(np.float32)
+                        w_minus[pv] = w
+
+            w_both = np.maximum(w_plus, w_minus)
+            sum_w += 0.5 * float(w_plus.astype(np.float64).sum() + w_minus.astype(np.float64).sum())
+            b0 = coff // B
+            b1 = (coff + clen - 1) // B + 1
+            nb_c = b1 - b0
+            pad_left = coff - b0 * B
+            buf = np.zeros(nb_c * B, dtype=np.float32)
+            buf[pad_left : pad_left + clen] = w_both
+            m_c = buf.reshape(nb_c, B).max(axis=1)
+            block_max[b0:b1] = np.maximum(block_max[b0:b1], m_c)
+
+    # Float32 safety guard (1 + 1e-5) guarantees W_base / M_b <= 1.0 everywhere!
+    block_max *= np.float32(1.0 + 1e-5)
+    widths = np.full(n_blocks, B, dtype=np.float64)
+    if n_blocks > 0:
+        widths[-1] = float(total_len - (n_blocks - 1) * B)
+    sum_m_valid = float(np.dot(block_max.astype(np.float64), widths))
+    exact_acc = float(sum_w / max(sum_m_valid, 1e-30))
+    w_max_genome = float(block_max.max()) if len(block_max) > 0 else 0.0
+
+    diag: Dict[str, Any] = {
+        "fingerprint": fp,
+        "block_size": B,
+        "n_blocks": n_blocks,
+        "k_valid": k_valid,
+        "w_max_genome": round(w_max_genome, 6),
+        "exact_block_accept_rate": round(exact_acc, 6),
+        "build_sec": round(time.perf_counter() - t0, 2),
+        "loaded_from_cache": False,
+    }
+    if cache_dir is not None:
+        import json
+
+        cdir = Path(cache_dir)
+        cdir.mkdir(parents=True, exist_ok=True)
+        tmp_npy = cdir / f"block_max_{fp}.{os.getpid()}.tmp.npy"
+        np.save(tmp_npy, block_max)
+        tmp_npy.replace(cdir / f"block_max_{fp}.npy")
+        (cdir / f"block_max_{fp}.json").write_text(json.dumps(diag, indent=2) + "\n", encoding="utf-8")
+    return block_max, diag
+
+
+def build_pool_row_max(
+    pool: np.ndarray,
+    read_length: int,
+    w_end: Optional[np.ndarray],
+    w_comp: Optional[np.ndarray],
+    *,
+    gc_min: int = 6,
+    gc_max: int = 36,
+    cpg_max: int = 2,
+    flank_log_weights: Optional[np.ndarray] = None,
+    flank_dinuc_log_weights: Optional[np.ndarray] = None,
+    device: str = "cpu",
+) -> Tuple[np.ndarray, float]:
+    """Compute exact per-row maximum `M_row[n_rep]` over ALL directed SE windows in a 2D sequence pool.
+
+    Returns `(row_max_f32[n_rep], exact_accept_rate_uniform_rows)`.
+    """
+    n_rep, l_rep = pool.shape
+    rl = int(read_length)
+    if n_rep == 0 or l_rep < rl:
+        return np.zeros(n_rep, dtype=np.float32), 0.0
+
+    has_end = w_end is not None and len(w_end) > 0
+    k_end = 7 if (has_end and len(w_end) == N_END7) else (6 if (has_end and len(w_end) == N_END6) else 0)
+    has_comp = w_comp is not None and np.asarray(w_comp).size > 0
+    has_flank = flank_log_weights is not None and np.asarray(flank_log_weights).size > 0
+    has_fdinuc = flank_dinuc_log_weights is not None and np.asarray(flank_dinuc_log_weights).size > 0
+    l_mono = int(np.asarray(flank_log_weights).shape[0]) if has_flank else 0
+    l_din = (int(np.asarray(flank_dinuc_log_weights).shape[0]) + 1) if has_fdinuc else 0
+    k_valid = min(rl, max(50, l_mono, l_din, k_end))
+    max_off = l_rep - rl + 1
+
+    we_f32 = np.asarray(w_end, dtype=np.float32) if has_end else None
+    wc_f32 = np.asarray(w_comp, dtype=np.float32) if has_comp else None
+    beta_pad = np.zeros((k_valid, 5), dtype=np.float32)
+    if has_flank:
+        b_in = np.asarray(flank_log_weights, dtype=np.float32)
+        lim = min(k_valid, b_in.shape[0])
+        beta_pad[:lim, :4] = b_in[:lim]
+        if k_end > 0:
+            beta_pad[:k_end, :] = 0.0
+    gamma_pad = np.zeros((max(1, k_valid - 1), 25), dtype=np.float32)
+    if has_fdinuc:
+        g_in = np.asarray(flank_dinuc_log_weights, dtype=np.float32)
+        lim = min(k_valid - 1, g_in.shape[0])
+        for a in range(4):
+            for b in range(4):
+                gamma_pad[:lim, a * 5 + b] = g_in[:lim, (a << 2) | b]
+        if k_end > 1:
+            gamma_pad[: k_end - 1, :] = 0.0
+
+    row_max = np.zeros(n_rep, dtype=np.float32)
+    sum_w = 0.0
+    use_gpu = isinstance(device, str) and device.startswith("cuda")
+    if use_gpu:
+        import torch
+
+        dev = torch.device(device)
+        pool_t = torch.from_numpy(np.ascontiguousarray(pool, dtype=np.uint8)).to(dev)
+        we_t = torch.from_numpy(we_f32).to(dev) if we_f32 is not None else None
+        wc_t = torch.from_numpy(wc_f32).to(dev) if wc_f32 is not None else None
+        beta_t = torch.from_numpy(beta_pad).to(dev) if has_flank else None
+        gamma_t = torch.from_numpy(gamma_pad).to(dev) if has_fdinuc else None
+        comp_lut = torch.tensor([3, 2, 1, 0, 4], device=dev, dtype=torch.uint8)
+        r_k = torch.arange(k_valid, device=dev, dtype=torch.long)
+        with torch.inference_mode():
+            rm_t = torch.zeros(n_rep, device=dev, dtype=torch.float32)
+            # Iterate over offsets (typically <= 200-400) vectorized across all n_rep rows!
+            for off in range(max_off):
+                x_p = pool_t[:, off : off + k_valid]
+                x_m = comp_lut[pool_t[:, off + rl - 1 - r_k].long()]
+                for xv in (x_p, x_m):
+                    ok = (xv < 4).all(dim=1)
+                    if not ok.any():
+                        continue
+                    xs = xv[ok]
+                    w = torch.ones(xs.shape[0], device=dev, dtype=torch.float32)
+                    if we_t is not None:
+                        ke = xs[:, 0].to(torch.int64)
+                        for pos in range(1, k_end):
+                            ke = (ke << 2) | xs[:, pos].to(torch.int64)
+                        w = w * we_t[ke]
+                    if wc_t is not None:
+                        x50 = xs[:, :50]
+                        gb = ((x50 == 1) | (x50 == 2)).sum(dim=1).clamp(gc_min, gc_max) - gc_min
+                        cb = ((x50[:, :-1] == 1) & (x50[:, 1:] == 2)).sum(dim=1).clamp(max=cpg_max)
+                        w = w * wc_t[gb.long(), cb.long()]
+                    if has_flank or has_fdinuc:
+                        lf = torch.zeros(xs.shape[0], device=dev, dtype=torch.float32)
+                        if beta_t is not None:
+                            for j in range(k_end, min(k_valid, l_mono)):
+                                lf = lf + beta_t[j, xs[:, j].long()]
+                        if gamma_t is not None:
+                            for j in range(max(0, k_end - 1), min(k_valid - 1, l_din - 1)):
+                                lf = lf + gamma_t[j, xs[:, j].long() * 5 + xs[:, j + 1].long()]
+                        w = w * torch.exp(lf)
+                    w_full = torch.zeros(n_rep, device=dev, dtype=torch.float32)
+                    w_full[ok] = w
+                    rm_t = torch.maximum(rm_t, w_full)
+                    sum_w += 0.5 * float(w.double().sum().item())
+            row_max = rm_t.cpu().numpy()
+    else:
+        r_k = np.arange(k_valid, dtype=np.int64)
+        for off in range(max_off):
+            x_p = pool[:, off : off + k_valid]
+            x_m = COMPLEMENT_LUT[pool[:, off + rl - 1 - r_k]]
+            for xv in (x_p, x_m):
+                ok = (xv < 4).all(axis=1)
+                if not ok.any():
+                    continue
+                xs = xv[ok]
+                w = np.ones(len(xs), dtype=np.float32)
+                if we_f32 is not None:
+                    ke = xs[:, 0].astype(np.int32)
+                    for pos in range(1, k_end):
+                        ke = (ke << 2) | xs[:, pos].astype(np.int32)
+                    w *= we_f32[ke]
+                if wc_f32 is not None:
+                    x50 = xs[:, :50]
+                    gb = np.clip(((x50 == 1) | (x50 == 2)).sum(axis=1), gc_min, gc_max) - gc_min
+                    cb = np.minimum(((x50[:, :-1] == 1) & (x50[:, 1:] == 2)).sum(axis=1), cpg_max)
+                    w *= wc_f32[gb, cb]
+                if has_flank or has_fdinuc:
+                    lf = np.zeros(len(xs), dtype=np.float32)
+                    if has_flank:
+                        for j in range(k_end, min(k_valid, l_mono)):
+                            lf += beta_pad[j, xs[:, j]]
+                    if has_fdinuc:
+                        for j in range(max(0, k_end - 1), min(k_valid - 1, l_din - 1)):
+                            lf += gamma_pad[j, xs[:, j].astype(np.int32) * 5 + xs[:, j + 1].astype(np.int32)]
+                    w *= np.exp(lf)
+                w_full = np.zeros(n_rep, dtype=np.float32)
+                w_full[ok] = w
+                row_max = np.maximum(row_max, w_full)
+                sum_w += 0.5 * float(w.astype(np.float64).sum())
+
+    row_max *= np.float32(1.0 + 1e-5)
+    acc = float(sum_w / max(float(row_max.astype(np.float64).sum()) * max_off, 1e-30))
+    return row_max, acc
+
+
+def fit_joint_end7_comp_flank_table(
+    real_end7_counts: np.ndarray,
+    real_comp_counts: np.ndarray,
+    real_posbase_counts: np.ndarray,
+    proposal_samples_by_source: Mapping[str, Mapping[str, np.ndarray]],
+    source_rates: Mapping[str, float],
+    *,
+    gc_min: int = 6,
+    gc_max: int = 36,
+    cpg_max: int = 2,
+    pseudocount: float = 0.5,
+    flank_l2: float = 0.0,
+    flank_damping: float = 0.4,
+    n_iters: int = 80,
+    device: str = "cuda:0",
+    real_dinuc_counts: Optional[np.ndarray] = None,
+    fit_dinuc: bool = False,
+    dinuc_l2: float = 0.0,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Dict[str, Any]]:
+    """Joint GPU-accelerated mixture-aware IPF fitting `(w_end7, w_comp, flank_log_weights [, flank_dinuc])`.
+
+    Each entry in `proposal_samples_by_source[src_name]` must provide:
+      - `"k7"`: uint16/int32 `[N_s]` 7-mer indices `0..16383`
+      - `"comp"`: uint8/int32 `[N_s]` flattened `GC x CpG` bin indices `0..n_comp-1`
+      - `"flank"`: uint8 `[N_s, L_flank - 7]` bases at offsets `7..L_flank-1`
+      - optional `"base_weight"`: float32 `[N_s]` importance / CGI / pileup weight (defaults to 1.0)
+      - optional `"b6"`: uint8 `[N_s]` base at offset 6 (only needed if `fit_dinuc=True`)
+    """
+    import torch
+
+    n_gc = int(gc_max) - int(gc_min) + 1
+    n_cpg = int(cpg_max) + 1
+    n_comp = n_gc * n_cpg
+
+    re = np.asarray(real_end7_counts, dtype=np.float64)
+    rc = np.asarray(real_comp_counts, dtype=np.float64).reshape(-1)
+    rpb = np.asarray(real_posbase_counts, dtype=np.float64)
+    if re.shape != (N_END7,):
+        raise ValueError(f"real_end7_counts must have shape ({N_END7},), got {re.shape}")
+    if rc.shape != (n_comp,):
+        raise ValueError(f"real_comp_counts must have {n_comp} entries, got {real_comp_counts.shape}")
+    if rpb.ndim != 2 or rpb.shape[1] != 4 or rpb.shape[0] < 8:
+        raise ValueError(f"real_posbase_counts must have shape (L>=8, 4), got {rpb.shape}")
+    l_flank = int(rpb.shape[0])
+    n_fpos = l_flank - 7
+
+    if fit_dinuc:
+        if real_dinuc_counts is None:
+            raise ValueError("real_dinuc_counts is required when fit_dinuc=True")
+        rdn = np.asarray(real_dinuc_counts, dtype=np.float64)
+        if rdn.shape != (l_flank - 1, 16):
+            raise ValueError(f"real_dinuc_counts must have shape {(l_flank - 1, 16)}, got {rdn.shape}")
+
+    active: list[Tuple[str, float, Mapping[str, np.ndarray]]] = []
+    for sname, sdict in proposal_samples_by_source.items():
+        r_s = float(source_rates.get(sname, 0.0))
+        if r_s > 0.0 and len(sdict["k7"]) > 0:
+            active.append((sname, r_s, sdict))
+    if not active:
+        raise ValueError("No active proposal sources")
+    r_tot = sum(r for _, r, _ in active)
+    active = [(nm, r / r_tot, sd) for nm, r, sd in active]
+
+    dev = torch.device(device if (isinstance(device, str) and device.startswith("cuda") and torch.cuda.is_available()) else "cpu")
+
+    with torch.inference_mode():
+        # Stage samples on device
+        src_gpu = []
+        pres_e_c = torch.zeros(N_END7, device=dev, dtype=torch.float64)
+        pres_c_c = torch.zeros(n_comp, device=dev, dtype=torch.float64)
+        for nm, r_s, sd in active:
+            k7_t = torch.from_numpy(np.ascontiguousarray(sd["k7"], dtype=np.int32)).to(dev, dtype=torch.long)
+            cb_t = torch.from_numpy(np.ascontiguousarray(sd["comp"], dtype=np.int32)).to(dev, dtype=torch.long)
+            fl_t = torch.from_numpy(np.ascontiguousarray(sd["flank"][:, :n_fpos], dtype=np.uint8)).to(dev)
+            if "base_weight" in sd and sd["base_weight"] is not None:
+                bw_t = torch.from_numpy(np.ascontiguousarray(sd["base_weight"], dtype=np.float32)).to(dev)
+            else:
+                bw_t = torch.ones(k7_t.shape[0], device=dev, dtype=torch.float32)
+            bw_t = bw_t / bw_t.double().sum().clamp(min=1e-30).float()
+            pres_e_c += torch.bincount(k7_t, weights=bw_t.double(), minlength=N_END7)
+            pres_c_c += torch.bincount(cb_t, weights=bw_t.double(), minlength=n_comp)
+            b6_t = (
+                torch.from_numpy(np.ascontiguousarray(sd["b6"], dtype=np.uint8)).to(dev)
+                if (fit_dinuc and "b6" in sd and sd["b6"] is not None)
+                else (k7_t & 3).to(torch.uint8)
+            )
+            src_gpu.append((nm, r_s, k7_t, cb_t, fl_t, bw_t, b6_t))
+
+        pres_e_np = (pres_e_c.cpu().numpy() > 0.0)
+        pres_c_np = (pres_c_c.cpu().numpy() > 0.0)
+        n_pe = int(pres_e_np.sum())
+        n_pc = int(pres_c_np.sum())
+
+        alpha = float(pseudocount)
+        pe_np = np.zeros(N_END7, dtype=np.float64)
+        pe_np[pres_e_np] = (re[pres_e_np] + alpha) / (float(re[pres_e_np].sum()) + n_pe * alpha)
+        pc_np = np.zeros(n_comp, dtype=np.float64)
+        pc_np[pres_c_np] = (rc[pres_c_np] + alpha) / (float(rc[pres_c_np].sum()) + n_pc * alpha)
+        pb_t_np = (rpb[7:l_flank] + alpha) / (rpb[7:l_flank].sum(axis=1, keepdims=True) + 4.0 * alpha)
+
+        pe_t = torch.from_numpy(pe_np).to(dev)
+        pc_t = torch.from_numpy(pc_np).to(dev)
+        pb_tgt = torch.from_numpy(pb_t_np).to(dev)  # [n_fpos, 4]
+        pres_e_t = torch.from_numpy(pres_e_np).to(dev)
+        pres_c_t = torch.from_numpy(pres_c_np).to(dev)
+
+        if fit_dinuc:
+            dn_t_np = (rdn[6 : l_flank - 1] + alpha) / (rdn[6 : l_flank - 1].sum(axis=1, keepdims=True) + 16.0 * alpha)
+            dn_tgt = torch.from_numpy(dn_t_np).to(dev)  # [n_fpos, 16] for pairs (6,7)..(L-2,L-1)
+
+        we_t = torch.where(pres_e_t, torch.ones(N_END7, device=dev, dtype=torch.float64), torch.zeros(N_END7, device=dev, dtype=torch.float64))
+        wc_t = torch.where(pres_c_t, torch.ones(n_comp, device=dev, dtype=torch.float64), torch.zeros(n_comp, device=dev, dtype=torch.float64))
+        beta_t = torch.zeros((n_fpos, 4), device=dev, dtype=torch.float64)
+        gamma_t = torch.zeros((n_fpos, 16), device=dev, dtype=torch.float64)
+
+        pos_idx_t = torch.arange(n_fpos, device=dev, dtype=torch.long).unsqueeze(0)
+        eps_t = torch.tensor(1e-30, device=dev, dtype=torch.float64)
+        flank_l2_f = float(flank_l2)
+        dinuc_l2_f = float(dinuc_l2)
+        damp = float(flank_damping)
+
+        def _accum_pb(fl_t, wn, mpb_out):
+            n_s = int(fl_t.shape[0])
+            step_c = 2_000_000
+            for c0 in range(0, n_s, step_c):
+                c1 = min(n_s, c0 + step_c)
+                sub_f = fl_t[c0:c1]
+                sub_w = wn[c0:c1]
+                for b in range(4):
+                    mpb_out[:, b] += (sub_f == b).double().T @ sub_w
+
+        def _accum_dn(fl_t, b6_t, wn, mdn_out):
+            n_s = int(fl_t.shape[0])
+            step_c = 1_000_000
+            for c0 in range(0, n_s, step_c):
+                c1 = min(n_s, c0 + step_c)
+                sub_f = fl_t[c0:c1]
+                sub_b6 = b6_t[c0:c1]
+                sub_w = wn[c0:c1]
+                prev_all = torch.cat([sub_b6.unsqueeze(1), sub_f[:, :-1]], dim=1).long()
+                d16 = (prev_all << 2) | sub_f.long()
+                for d_i in range(16):
+                    mdn_out[:, d_i] += (d16 == d_i).double().T @ sub_w
+
+        def _compute_source_weights():
+            w_list = []
+            zs: Dict[str, float] = {}
+            we_f = we_t.float()
+            wc_f = wc_t.float()
+            beta_f = beta_t.float()
+            gamma_f = gamma_t.float() if fit_dinuc else None
+            step_c = 4_000_000
+            for nm, r_s, k7_t, cb_t, fl_t, bw_t, b6_t in src_gpu:
+                n_s = int(k7_t.shape[0])
+                w_eff = torch.empty(n_s, device=dev, dtype=torch.float64)
+                for c0 in range(0, n_s, step_c):
+                    c1 = min(n_s, c0 + step_c)
+                    sub_f = fl_t[c0:c1]
+                    lf = beta_f[pos_idx_t, sub_f.long()].sum(dim=1)
+                    if fit_dinuc and gamma_f is not None:
+                        prev_all = torch.cat([b6_t[c0:c1].unsqueeze(1), sub_f[:, :-1]], dim=1).long()
+                        d16 = (prev_all << 2) | sub_f.long()
+                        lf = lf + gamma_f[pos_idx_t, d16].sum(dim=1)
+                    w_raw = we_f[k7_t[c0:c1]] * wc_f[cb_t[c0:c1]] * torch.exp(lf)
+                    w_eff[c0:c1] = (bw_t[c0:c1] * w_raw).double()
+                z_s = float(w_eff.sum().item())
+                zs[nm] = z_s
+                if z_s > 0.0:
+                    w_norm = w_eff * (r_s / z_s)
+                else:
+                    w_norm = torch.zeros_like(w_eff)
+                w_list.append((nm, k7_t, cb_t, fl_t, b6_t, w_norm))
+            return w_list, zs
+
+        for _ in range(int(n_iters)):
+            # 1. Update w_end7
+            w_list, _ = _compute_source_weights()
+            me_t = torch.zeros(N_END7, device=dev, dtype=torch.float64)
+            for _, k7_t, _, _, _, wn in w_list:
+                me_t += torch.bincount(k7_t, weights=wn, minlength=N_END7)
+            me_t /= me_t.sum().clamp(min=1e-30)
+            we_t = torch.where(pres_e_t & (me_t > 0.0), we_t * (pe_t / torch.maximum(me_t, eps_t)), torch.zeros_like(we_t))
+
+            # 2. Update w_comp
+            w_list, _ = _compute_source_weights()
+            mc_t = torch.zeros(n_comp, device=dev, dtype=torch.float64)
+            for _, _, cb_t, _, _, wn in w_list:
+                mc_t += torch.bincount(cb_t, weights=wn, minlength=n_comp)
+            mc_t /= mc_t.sum().clamp(min=1e-30)
+            wc_t = torch.where(pres_c_t & (mc_t > 0.0), wc_t * (pc_t / torch.maximum(mc_t, eps_t)), torch.zeros_like(wc_t))
+
+            # 3. Update flank mononucleotide beta[7..L-1, 4] (simultaneous damped coordinate step + L2 ridge)
+            w_list, _ = _compute_source_weights()
+            mpb = torch.zeros((n_fpos, 4), device=dev, dtype=torch.float64)
+            for _, _, _, fl_t, _, wn in w_list:
+                _accum_pb(fl_t, wn, mpb)
+            mpb /= mpb.sum(dim=1, keepdim=True).clamp(min=1e-30)
+            step_b = damp * torch.log(torch.maximum(pb_tgt, eps_t) / torch.maximum(mpb, eps_t))
+            beta_t = beta_t + step_b
+            if flank_l2_f > 0.0:
+                beta_t = beta_t / (1.0 + flank_l2_f)
+            beta_t = beta_t - beta_t.mean(dim=1, keepdim=True)
+
+            # 4. Optional dinucleotide flank gamma[6..L-2, 16]
+            if fit_dinuc:
+                w_list, _ = _compute_source_weights()
+                mdn = torch.zeros((n_fpos, 16), device=dev, dtype=torch.float64)
+                for _, _, _, fl_t, b6_t, wn in w_list:
+                    _accum_dn(fl_t, b6_t, wn, mdn)
+                mdn /= mdn.sum(dim=1, keepdim=True).clamp(min=1e-30)
+                step_g = 0.5 * damp * torch.log(torch.maximum(dn_tgt, eps_t) / torch.maximum(mdn, eps_t))
+                gamma_t = gamma_t + step_g
+                if dinuc_l2_f > 0.0:
+                    gamma_t = gamma_t / (1.0 + dinuc_l2_f)
+                gamma_t = gamma_t - gamma_t.mean(dim=1, keepdim=True)
+
+        # Final marginal diagnostics
+        w_list, zs = _compute_source_weights()
+        me_t = torch.zeros(N_END7, device=dev, dtype=torch.float64)
+        mc_t = torch.zeros(n_comp, device=dev, dtype=torch.float64)
+        mpb = torch.zeros((n_fpos, 4), device=dev, dtype=torch.float64)
+        for _, k7_t, cb_t, fl_t, _, wn in w_list:
+            me_t += torch.bincount(k7_t, weights=wn, minlength=N_END7)
+            mc_t += torch.bincount(cb_t, weights=wn, minlength=n_comp)
+            _accum_pb(fl_t, wn, mpb)
+        me_t /= me_t.sum().clamp(min=1e-30)
+        mc_t /= mc_t.sum().clamp(min=1e-30)
+        mpb /= mpb.sum(dim=1, keepdim=True).clamp(min=1e-30)
+
+        e7_l1 = float((me_t - pe_t).abs().sum().item())
+        comp_l1 = float((mc_t - pc_t).abs().sum().item())
+        pb_max_err = float((mpb - pb_tgt).abs().max().item())
+
+        we_np = we_t.cpu().numpy()
+        wc_np = wc_t.cpu().numpy()
+        beta_full = np.zeros((l_flank, 4), dtype=np.float64)
+        beta_full[7:l_flank, :] = beta_t.cpu().numpy()
+        if fit_dinuc:
+            gamma_full = np.zeros((l_flank - 1, 16), dtype=np.float64)
+            gamma_full[6 : l_flank - 1, :] = gamma_t.cpu().numpy()
+        else:
+            gamma_full = np.zeros((0, 0), dtype=np.float64)
+
+    # Canonical gauge normalization
+    we_s = float(we_np[pres_e_np].mean())
+    wc_s = float(wc_np[pres_c_np].mean())
+    if we_s > 0.0:
+        we_np /= we_s
+        zs = {k: v / we_s for k, v in zs.items()}
+    if wc_s > 0.0:
+        wc_np /= wc_s
+        zs = {k: v / wc_s for k, v in zs.items()}
+    wc_2d = wc_np.reshape(n_gc, n_cpg)
+
+    _, w_max_dp = compute_exact_combined_max(
+        we_np, wc_2d, gc_min=gc_min, gc_max=gc_max, cpg_max=cpg_max,
+        flank_log_weights=beta_full,
+        flank_dinuc_log_weights=gamma_full if fit_dinuc else None,
+    )
+    per_src_dp_acc = {nm: round(float(zs[nm] / w_max_dp), 6) for nm, _, _ in active}
+    mix_dp_acc = sum(r_s * (zs[nm] / w_max_dp) for nm, r_s, _ in active)
+
+    diag: Dict[str, Any] = {
+        "n_end7_present": n_pe,
+        "n_end7_total": N_END7,
+        "n_comp_present": n_pc,
+        "n_comp_total": n_comp,
+        "l_flank": l_flank,
+        "fit_dinuc": bool(fit_dinuc),
+        "flank_l2": flank_l2_f,
+        "gc_min": int(gc_min),
+        "gc_max": int(gc_max),
+        "cpg_max": int(cpg_max),
+        "w_end7_max": round(float(we_np.max()), 6),
+        "w_comp_max": round(float(wc_2d.max()), 6),
+        "flank_beta_abs_max": round(float(np.abs(beta_full).max()), 6),
+        "w_max_true_dp": round(float(w_max_dp), 6),
+        "expected_dp_accept_rate_by_source": per_src_dp_acc,
+        "expected_dp_accept_rate_mixture": round(float(mix_dp_acc), 6),
+        "ipf_end7_l1_err": round(e7_l1, 8),
+        "ipf_comp_l1_err": round(comp_l1, 8),
+        "ipf_posbase_max_abs_err": round(pb_max_err, 8),
+        "source_rates": {nm: round(r_s, 6) for nm, r_s, _ in active},
+    }
+    return we_np, wc_2d, beta_full, gamma_full, diag

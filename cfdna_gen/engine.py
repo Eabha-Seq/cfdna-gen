@@ -162,19 +162,29 @@ def _rand_human_dinuc_continue_gpu(prev_base, n_cols: int, device, gen, cond_cdf
 
 @dataclass
 class _ExactAcceptanceSpec:
-    """Unified exact acceptance specification: single combined weight `w_end * w_comp` and true `w_max`."""
+    """Unified exact acceptance specification: single combined weight `w_end * w_comp * exp(flank) * cgi`."""
 
     k_end: int  # 0 (none), 6 (4096), or 7 (16384)
-    w_end: Optional[np.ndarray]  # raw non-negative (4096,) or (16384,) float64
+    w_end: Optional[np.ndarray]  # effective non-negative (4096,) or (16384,) float64
+    w_end_base: Optional[np.ndarray]  # base non-negative (4096,) or (16384,) without shift/delta_t
+    r_end4_lut: Optional[np.ndarray]  # (256,) residual exp(shift)/max(exp(shift)) in (0, 1]
     w_comp: Optional[np.ndarray]  # raw non-negative (n_gc, n_cpg) float64
     gc_min: int
     gc_max: int
     cpg_max: int
-    m_comp_by_end: Optional[np.ndarray]  # max feasible w_comp for each end k-mer
+    flank_log_weights: Optional[np.ndarray]  # (L_flank, 4) float64 or None
+    flank_dinuc_log_weights: Optional[np.ndarray]  # (L_flank-1, 16) float64 or None
+    k_valid: int  # max(50, L_flank)
+    cgi_starts: Optional[np.ndarray]  # sorted global starts for public CGI track or None
+    cgi_ends: Optional[np.ndarray]  # sorted global ends for public CGI track or None
+    cgi_depletion_weight: float
+    has_flank: bool
+    has_cgi: bool
+    m_comp_by_end: Optional[np.ndarray]  # exact DP tail max per prefix k
     w_max_true: float
     p1_lut: Optional[np.ndarray]  # (w_end * m_comp_by_end) / w_max_true in [0, 1]
-    comp_scale: Optional[np.ndarray]  # 1 / m_comp_by_end so p1 * (w_comp * comp_scale) == W / w_max_true
-    w_comp_norm: Optional[np.ndarray]  # w_comp / w_max_true when w_end is None
+    comp_scale: Optional[np.ndarray]  # 1 / m_comp_by_end so p1 * (w_tail * comp_scale) == W / w_max_true
+    w_comp_norm: Optional[np.ndarray]  # w_comp / w_max_true when w_end is None and not has_flank
     w_comp_max: float
 
 
@@ -248,35 +258,58 @@ def _build_exact_acceptance_spec(
     contributor: Optional[ContributorSpec] = None,
     delta_t_end4: Optional[np.ndarray] = None,
 ) -> Optional[_ExactAcceptanceSpec]:
-    """Build exact combined acceptance spec (`end7` or `end6` x `comp_gc_cpg_weights`) with true `w_max`."""
+    """Build exact combined acceptance spec (`end7/end6 x comp x flank x cgi`) with true DP `w_max`."""
+    from .end_model import compute_exact_combined_max
+
     raw7 = getattr(profile, "end7_weights", None)
     raw6 = getattr(profile, "end6_weights", None)
     raw_c = getattr(profile, "comp_gc_cpg_weights", None)
+    raw_f = getattr(profile, "flank_log_weights", None)
+    raw_fd = getattr(profile, "flank_dinuc_log_weights", None)
+    raw_cgi = getattr(profile, "cgi_intervals_global", None)
+    cgi_w = float(getattr(profile, "cgi_depletion_weight", 1.0))
 
     has7 = raw7 is not None and len(raw7) > 0
     has6 = (not has7) and raw6 is not None and len(raw6) > 0
     has_c = raw_c is not None and np.asarray(raw_c).size > 0
-    if not has7 and not has6 and not has_c:
+    has_f = raw_f is not None and np.asarray(raw_f).size > 0
+    has_fd = raw_fd is not None and np.asarray(raw_fd).size > 0
+    has_cgi = raw_cgi is not None and np.asarray(raw_cgi).size > 0 and abs(cgi_w - 1.0) > 1e-12
+    if not has7 and not has6 and not has_c and not has_f and not has_fd and not has_cgi:
         return None
+    if has_cgi and (cgi_w <= 0.0 or cgi_w > 1.0 + 1e-12):
+        raise ValueError(f"cgi_depletion_weight must be in (0, 1], got {cgi_w}")
 
     k_end = 7 if has7 else (6 if has6 else 0)
+    w_end_base: Optional[np.ndarray] = None
     w_end: Optional[np.ndarray] = None
+    r_end4_lut: Optional[np.ndarray] = None
     if k_end > 0:
-        w_end = np.asarray(raw7 if has7 else raw6, dtype=np.float64).copy()
+        w_end_base = np.asarray(raw7 if has7 else raw6, dtype=np.float64).copy()
         n_exp = 16384 if k_end == 7 else 4096
-        if w_end.shape != (n_exp,):
-            raise ValueError(f"end{k_end}_weights must have shape ({n_exp},), got {w_end.shape}")
-        if not np.all(np.isfinite(w_end)) or np.any(w_end < 0.0):
+        if w_end_base.shape != (n_exp,):
+            raise ValueError(f"end{k_end}_weights must have shape ({n_exp},), got {w_end_base.shape}")
+        if not np.all(np.isfinite(w_end_base)) or np.any(w_end_base < 0.0):
             raise ValueError(f"end{k_end}_weights must be finite and non-negative")
         shift4 = 2 * (k_end - 4)  # 6 for 7-mer, 4 for 6-mer
         k4_map = np.arange(n_exp, dtype=np.int32) >> shift4
+        shift_e4 = np.zeros(256, dtype=np.float64)
+        has_shift = False
         if contributor is not None:
             if contributor.role == "fetal" and np.any(profile.fetal_end4_shift):
-                w_end *= np.exp(np.asarray(profile.fetal_end4_shift, dtype=np.float64)[k4_map])
+                shift_e4 += np.asarray(profile.fetal_end4_shift, dtype=np.float64)
+                has_shift = True
             elif contributor.role == "ctdna" and np.any(profile.ctdna_end4_shift):
-                w_end *= np.exp(np.asarray(profile.ctdna_end4_shift, dtype=np.float64)[k4_map])
+                shift_e4 += np.asarray(profile.ctdna_end4_shift, dtype=np.float64)
+                has_shift = True
         if delta_t_end4 is not None and np.any(delta_t_end4):
-            w_end *= np.exp(np.asarray(delta_t_end4, dtype=np.float64)[k4_map])
+            shift_e4 += np.asarray(delta_t_end4, dtype=np.float64)
+            has_shift = True
+        if has_shift:
+            w_end = w_end_base * np.exp(shift_e4[k4_map])
+            r_end4_lut = np.exp(shift_e4 - float(shift_e4.max()))
+        else:
+            w_end = w_end_base.copy()
 
     gc_min = int(getattr(profile, "comp_gc_min", 6))
     gc_max = int(getattr(profile, "comp_gc_max", 36))
@@ -295,100 +328,112 @@ def _build_exact_acceptance_spec(
         if w_comp_max <= 0.0:
             raise ValueError("comp_gc_cpg_weights must have max > 0")
 
-    if w_end is not None and w_comp is not None:
-        n_end = len(w_end)
-        ks = np.arange(n_end, dtype=np.int32)
-        b_cols = [(ks >> (2 * (k_end - 1 - pos))) & 3 for pos in range(k_end)]
-        k_gc = np.zeros(n_end, dtype=np.int32)
-        for bc in b_cols:
-            k_gc += ((bc == 1) | (bc == 2)).astype(np.int32)
-        k_cpg = np.zeros(n_end, dtype=np.int32)
-        for pos in range(k_end - 1):
-            k_cpg += ((b_cols[pos] == 1) & (b_cols[pos + 1] == 2)).astype(np.int32)
-        rem_bp = 50 - k_end
-        n_gc = gc_max - gc_min + 1
-        m_comp = np.zeros(n_end, dtype=np.float64)
-        for g_k in range(k_end + 1):
-            gl = min(n_gc - 1, max(0, g_k - gc_min))
-            gh = max(0, min(n_gc - 1, g_k + rem_bp - gc_min))
-            for c_k in range(k_end // 2 + 1):
-                cl = min(c_k, cpg_max)
-                m = (k_gc == g_k) & (k_cpg == c_k)
-                if m.any():
-                    m_comp[m] = float(w_comp[gl : gh + 1, cl:].max())
-        w_max_true = float((w_end * m_comp).max())
-        if w_max_true <= 0.0:
-            raise ValueError("Combined (w_end * w_comp) acceptance table has max <= 0")
-        p1_lut = (w_end * m_comp) / w_max_true
-        comp_scale = np.where(m_comp > 0.0, 1.0 / np.maximum(m_comp, 1e-30), 0.0)
+    flank_lw: Optional[np.ndarray] = None
+    if has_f:
+        flank_lw = np.asarray(raw_f, dtype=np.float64).copy()
+        if flank_lw.ndim != 2 or flank_lw.shape[1] != 4:
+            raise ValueError(f"flank_log_weights must have shape (L, 4), got {flank_lw.shape}")
+        if k_end > 0:
+            flank_lw[:k_end, :] = 0.0
+    flank_dn: Optional[np.ndarray] = None
+    if has_fd:
+        flank_dn = np.asarray(raw_fd, dtype=np.float64).copy()
+        if flank_dn.ndim != 2 or flank_dn.shape[1] != 16:
+            raise ValueError(f"flank_dinuc_log_weights must have shape (L-1, 16), got {flank_dn.shape}")
+        if k_end > 1:
+            flank_dn[: k_end - 1, :] = 0.0
+
+    has_flank = has_f or has_fd
+    l_mono = int(flank_lw.shape[0]) if flank_lw is not None else 0
+    l_din = (int(flank_dn.shape[0]) + 1) if flank_dn is not None else 0
+    k_valid = max(50, l_mono, l_din, k_end)
+
+    cgi_starts: Optional[np.ndarray] = None
+    cgi_ends: Optional[np.ndarray] = None
+    if has_cgi:
+        cgi_arr = np.asarray(raw_cgi, dtype=np.int64)
+        if cgi_arr.ndim != 2 or cgi_arr.shape[1] != 2:
+            raise ValueError(f"cgi_intervals_global must have shape (N, 2), got {cgi_arr.shape}")
+        cgi_starts = np.ascontiguousarray(cgi_arr[:, 0])
+        cgi_ends = np.ascontiguousarray(cgi_arr[:, 1])
+
+    if w_end is None and w_comp is None and not has_flank:
+        # Pure CGI weight only (<= 1.0)
         return _ExactAcceptanceSpec(
-            k_end=k_end,
-            w_end=w_end,
-            w_comp=w_comp,
-            gc_min=gc_min,
-            gc_max=gc_max,
-            cpg_max=cpg_max,
-            m_comp_by_end=m_comp,
-            w_max_true=w_max_true,
-            p1_lut=p1_lut,
-            comp_scale=comp_scale,
-            w_comp_norm=None,
-            w_comp_max=w_comp_max,
+            k_end=0, w_end=None, w_end_base=None, r_end4_lut=None, w_comp=None,
+            gc_min=gc_min, gc_max=gc_max, cpg_max=cpg_max,
+            flank_log_weights=None, flank_dinuc_log_weights=None, k_valid=k_valid,
+            cgi_starts=cgi_starts, cgi_ends=cgi_ends, cgi_depletion_weight=cgi_w,
+            has_flank=False, has_cgi=True,
+            m_comp_by_end=None, w_max_true=1.0, p1_lut=None, comp_scale=None, w_comp_norm=None, w_comp_max=1.0,
         )
-    elif w_end is not None:
-        w_max_true = float(w_end.max())
-        if w_max_true <= 0.0:
-            raise ValueError(f"end{k_end}_weights must have max > 0")
-        p1_lut = w_end / w_max_true
+
+    m_tail, w_max_true = compute_exact_combined_max(
+        w_end,
+        w_comp,
+        gc_min=gc_min,
+        gc_max=gc_max,
+        cpg_max=cpg_max,
+        flank_log_weights=flank_lw,
+        flank_dinuc_log_weights=flank_dn,
+    )
+    if w_end is not None:
+        assert m_tail is not None
+        p1_lut = (w_end * m_tail) / w_max_true
+        need_stage2_tail = (w_comp is not None) or has_flank
+        comp_scale = np.where(m_tail > 0.0, 1.0 / np.maximum(m_tail, 1e-30), 0.0) if need_stage2_tail else None
         return _ExactAcceptanceSpec(
-            k_end=k_end,
-            w_end=w_end,
-            w_comp=None,
-            gc_min=gc_min,
-            gc_max=gc_max,
-            cpg_max=cpg_max,
-            m_comp_by_end=np.ones(len(w_end), dtype=np.float64),
-            w_max_true=w_max_true,
-            p1_lut=p1_lut,
-            comp_scale=None,
-            w_comp_norm=None,
-            w_comp_max=1.0,
+            k_end=k_end, w_end=w_end, w_end_base=w_end_base, r_end4_lut=r_end4_lut,
+            w_comp=w_comp, gc_min=gc_min, gc_max=gc_max, cpg_max=cpg_max,
+            flank_log_weights=flank_lw, flank_dinuc_log_weights=flank_dn, k_valid=k_valid,
+            cgi_starts=cgi_starts, cgi_ends=cgi_ends, cgi_depletion_weight=cgi_w,
+            has_flank=has_flank, has_cgi=has_cgi,
+            m_comp_by_end=m_tail, w_max_true=w_max_true,
+            p1_lut=p1_lut, comp_scale=comp_scale, w_comp_norm=None, w_comp_max=w_comp_max,
         )
     else:
-        assert w_comp is not None
+        w_comp_norm = (w_comp / w_max_true) if (w_comp is not None and not has_flank) else None
         return _ExactAcceptanceSpec(
-            k_end=0,
-            w_end=None,
-            w_comp=w_comp,
-            gc_min=gc_min,
-            gc_max=gc_max,
-            cpg_max=cpg_max,
-            m_comp_by_end=None,
-            w_max_true=w_comp_max,
-            p1_lut=None,
-            comp_scale=None,
-            w_comp_norm=w_comp / w_comp_max,
-            w_comp_max=w_comp_max,
+            k_end=0, w_end=None, w_end_base=None, r_end4_lut=None,
+            w_comp=w_comp, gc_min=gc_min, gc_max=gc_max, cpg_max=cpg_max,
+            flank_log_weights=flank_lw, flank_dinuc_log_weights=flank_dn, k_valid=k_valid,
+            cgi_starts=cgi_starts, cgi_ends=cgi_ends, cgi_depletion_weight=cgi_w,
+            has_flank=has_flank, has_cgi=has_cgi,
+            m_comp_by_end=None, w_max_true=w_max_true,
+            p1_lut=None, comp_scale=None, w_comp_norm=w_comp_norm, w_comp_max=w_comp_max,
         )
 
 
-def _eval_exact_weight_np(x50: np.ndarray, spec: _ExactAcceptanceSpec) -> np.ndarray:
-    """Evaluate exact unnormalized combined weight `W(x) = w_end[k(x)] * w_comp[gb(x), cb(x)]`."""
-    n = len(x50)
+def _eval_exact_weight_np(
+    x: np.ndarray,
+    spec: _ExactAcceptanceSpec,
+    *,
+    use_base_end: bool = False,
+) -> np.ndarray:
+    """Evaluate exact unnormalized combined weight `W(x) = w_end * w_comp * exp(flank)`."""
+    from .end_model import eval_flank_logw_np
+
+    n = len(x)
     out = np.zeros(n, dtype=np.float64)
     if n == 0:
         return out
-    ok = (x50[:, :50] < 4).all(axis=1)
+    kv = min(x.shape[1], spec.k_valid)
+    ok = (x[:, :kv] < 4).all(axis=1)
     if not ok.any():
         return out
-    xs = x50[ok, :50]
+    xs = x[ok, :kv]
     w = np.ones(len(xs), dtype=np.float64)
-    if spec.w_end is not None:
+    we = spec.w_end_base if (use_base_end and spec.w_end_base is not None) else spec.w_end
+    if we is not None:
         ke = _encode_endk_np(xs[:, : spec.k_end], spec.k_end)
-        w *= spec.w_end[ke]
-    if spec.w_comp is not None:
+        w *= we[ke]
+    if spec.w_comp is not None and kv >= 50:
         gb, cb = _comp_bin_np(xs, spec.gc_min, spec.gc_max, spec.cpg_max)
         w *= spec.w_comp[gb, cb]
+    if spec.has_flank:
+        fl_w = spec.flank_log_weights[:kv] if spec.flank_log_weights is not None else None
+        fd_w = spec.flank_dinuc_log_weights[: max(0, kv - 1)] if spec.flank_dinuc_log_weights is not None else None
+        w *= np.exp(eval_flank_logw_np(xs, fl_w, fd_w, k_end=spec.k_end))
     out[ok] = w
     return out
 
@@ -682,17 +727,30 @@ def _sample_accepted_unmapped_np(
             ke_s = ke[m1]
             tail = _rand_human_dinuc_continue_np(pref_s[:, -1], rl - k_end, rng)
             cand = np.concatenate([pref_s, tail], axis=1)
-            if w_comp is not None and comp_scale is not None:
-                gb, cb = _comp_bin_np(cand, gc_min, gc_max, cpg_max)
-                m2 = rng.random(len(cand)) < (w_comp[gb, cb] * comp_scale[ke_s])
+            if comp_scale is not None and (w_comp is not None or acc_spec.has_flank):
+                w_tail = np.ones(len(cand), dtype=np.float64)
+                if w_comp is not None:
+                    gb, cb = _comp_bin_np(cand, gc_min, gc_max, cpg_max)
+                    w_tail *= w_comp[gb, cb]
+                if acc_spec.has_flank:
+                    from .end_model import eval_flank_logw_np
+                    kv = min(rl, acc_spec.k_valid)
+                    fl_w = acc_spec.flank_log_weights[:kv] if acc_spec.flank_log_weights is not None else None
+                    fd_w = acc_spec.flank_dinuc_log_weights[: max(0, kv - 1)] if acc_spec.flank_dinuc_log_weights is not None else None
+                    w_tail *= np.exp(eval_flank_logw_np(cand[:, :kv], fl_w, fd_w, k_end=k_end))
+                m2 = rng.random(len(cand)) < (w_tail * comp_scale[ke_s])
                 if not m2.any():
                     continue
                 cand = cand[m2]
         else:
             cand = _rand_human_dinuc_np(batch, rl, rng)
-            assert w_comp_norm is not None
-            gb, cb = _comp_bin_np(cand, gc_min, gc_max, cpg_max)
-            m2 = rng.random(len(cand)) < w_comp_norm[gb, cb]
+            if acc_spec.has_flank:
+                w_c = _eval_exact_weight_np(cand, acc_spec)
+                m2 = rng.random(len(cand)) < (w_c / acc_spec.w_max_true)
+            else:
+                assert w_comp_norm is not None
+                gb, cb = _comp_bin_np(cand, gc_min, gc_max, cpg_max)
+                m2 = rng.random(len(cand)) < w_comp_norm[gb, cb]
             if not m2.any():
                 continue
             cand = cand[m2]
@@ -799,7 +857,7 @@ def _apply_seq_pool_np(
     w_comp_norm = acc_spec.w_comp_norm
     gc_min, gc_max, cpg_max = acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max
     k_idx = np.arange(k_end, dtype=np.int64)[None, :] if k_end > 0 else None
-    k_valid = min(50, rl)
+    k_valid = min(acc_spec.k_valid, rl)
 
     batch = min(200_000, max(16_384, k_r * 20))
     if max_loops_cfg is not None:
@@ -813,6 +871,65 @@ def _apply_seq_pool_np(
     have = 0
     loops = 0
     max_off_se = max(1, l_rep - rl + 1)
+
+    # Exact per-row max proposal when flank is active and sat_div == 0 (fast ~15-25% exact acceptance!)
+    if acc_spec.has_flank and sat_div == 0.0 and r2 is None:
+        from .end_model import build_pool_row_max
+
+        row_max, _ = build_pool_row_max(
+            pool, rl, acc_spec.w_end_base, acc_spec.w_comp,
+            gc_min=gc_min, gc_max=gc_max, cpg_max=cpg_max,
+            flank_log_weights=acc_spec.flank_log_weights,
+            flank_dinuc_log_weights=acc_spec.flank_dinuc_log_weights,
+            device="cpu",
+        )
+        prior_w = np.asarray(weights, dtype=np.float64) if (weights is not None and len(weights) == n_rep and float(np.sum(weights)) > 0.0) else np.ones(n_rep, dtype=np.float64)
+        eff_w = prior_w * row_max.astype(np.float64)
+        eff_sum = float(eff_w.sum())
+        if eff_sum <= 0.0:
+            raise RuntimeError(
+                f"Pool {pool_label!r} rejection sampling exhausted loop budget (0/{max_loops} loops): "
+                f"all rows have zero acceptance weight. Refusing to emit unscored pool reads."
+            )
+        cdf_rm = np.cumsum(eff_w / eff_sum)
+        cdf_rm[-1] = 1.0
+        r_e4 = acc_spec.r_end4_lut
+        while have < k_r and loops < max_loops:
+            loops += 1
+            p_idx = np.clip(np.searchsorted(cdf_rm, rng.random(batch), side="right"), 0, n_rep - 1)
+            st_r = rng.random(batch) < 0.5
+            off_r = rng.integers(0, max_off_se, size=batch, dtype=np.int64)
+            end_r = off_r + rl - 1
+            left_s = pool[p_idx[:, None], off_r[:, None] + r_idx]
+            right_s = COMPLEMENT_LUT[pool[p_idx[:, None], end_r[:, None] - r_idx]]
+            r1_s = np.where(st_r[:, None], left_s, right_s)
+            ok_acgt = (r1_s[:, :k_valid] < 4).all(axis=1)
+            if not ok_acgt.any():
+                continue
+            r1_s = r1_s[ok_acgt]
+            p_sub = p_idx[ok_acgt]
+            w_b = _eval_exact_weight_np(r1_s, acc_spec, use_base_end=True)
+            p_acc = w_b / np.maximum(row_max[p_sub].astype(np.float64), 1e-30)
+            if r_e4 is not None:
+                k4 = (
+                    (r1_s[:, 0].astype(np.int32) << 6)
+                    | (r1_s[:, 1].astype(np.int32) << 4)
+                    | (r1_s[:, 2].astype(np.int32) << 2)
+                    | r1_s[:, 3].astype(np.int32)
+                )
+                p_acc *= r_e4[k4]
+            m_acc = rng.random(len(r1_s)) < p_acc
+            if not m_acc.any():
+                continue
+            acc_r1.append(r1_s[m_acc])
+            have += int(m_acc.sum())
+        if have < k_r:
+            raise RuntimeError(
+                f"Pool {pool_label!r} rejection sampling exhausted loop budget ({loops}/{max_loops} loops): "
+                f"accepted {have:,}/{k_r:,}. Refusing to emit unscored pool reads."
+            )
+        r1[idx_r] = np.vstack(acc_r1)[:k_r]
+        return mask
 
     while have < k_r and loops < max_loops:
         loops += 1
@@ -876,12 +993,23 @@ def _apply_seq_pool_np(
         if ke is not None:
             ke = ke[ok_acgt]
 
-        if w_comp is not None:
-            gb, cb = _comp_bin_np(r1_s, gc_min, gc_max, cpg_max)
+        if w_comp is not None or acc_spec.has_flank:
             if comp_scale is not None and ke is not None:
-                p2 = w_comp[gb, cb] * comp_scale[ke]
+                w_tail = np.ones(len(r1_s), dtype=np.float64)
+                if w_comp is not None:
+                    gb, cb = _comp_bin_np(r1_s, gc_min, gc_max, cpg_max)
+                    w_tail *= w_comp[gb, cb]
+                if acc_spec.has_flank:
+                    from .end_model import eval_flank_logw_np
+                    fl_w = acc_spec.flank_log_weights[:k_valid] if acc_spec.flank_log_weights is not None else None
+                    fd_w = acc_spec.flank_dinuc_log_weights[: max(0, k_valid - 1)] if acc_spec.flank_dinuc_log_weights is not None else None
+                    w_tail *= np.exp(eval_flank_logw_np(r1_s[:, :k_valid], fl_w, fd_w, k_end=k_end))
+                p2 = w_tail * comp_scale[ke]
+            elif acc_spec.has_flank:
+                p2 = _eval_exact_weight_np(r1_s, acc_spec) / acc_spec.w_max_true
             else:
                 assert w_comp_norm is not None
+                gb, cb = _comp_bin_np(r1_s, gc_min, gc_max, cpg_max)
                 p2 = w_comp_norm[gb, cb]
             m2 = rng.random(len(r1_s)) < p2
             if not m2.any():
@@ -1164,26 +1292,24 @@ def _render_chunk_sequences_np(
                 lo_pg = max(acc_spec.k_end if acc_spec is not None else 1, rl // 2)
                 hi_pg = max(lo_pg + 1, rl - 4)
                 p_starts = rng.integers(lo_pg, hi_pg, size=len(idx_p))
-                if acc_spec is not None and acc_spec.w_comp is not None:
-                    # Ensure any poly-G tail encroaching into bases <50 also obeys w_comp acceptance!
-                    wc = acc_spec.w_comp
-                    wc_max = acc_spec.w_comp_max
+                if acc_spec is not None and (acc_spec.w_comp is not None or acc_spec.has_flank):
+                    # Ensure any poly-G tail encroaching into bases <k_valid also obeys exact acceptance!
+                    kv_pg = min(rl, acc_spec.k_valid)
                     max_try = max(64, int(max_loops_cfg) if max_loops_cfg is not None else 256)
                     for j_p, ri in enumerate(idx_p):
                         s0 = int(p_starts[j_p])
-                        if s0 < 50:
+                        if s0 < kv_pg:
                             accepted_pg = False
                             for _ in range(max_try):
-                                cand = r1[ri : ri + 1, :50].copy()
-                                if s0 < 50:
+                                cand = r1[ri : ri + 1, :kv_pg].copy()
+                                if s0 < kv_pg:
                                     cand[0, s0:] = 2
-                                gb, cb = _comp_bin_np(cand, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
-                                w_c = float(wc[int(gb[0]), int(cb[0])])
-                                if w_c > 0.0 and rng.random() < (w_c / wc_max):
+                                w_c = float(_eval_exact_weight_np(cand, acc_spec)[0])
+                                if w_c > 0.0 and rng.random() < (w_c / acc_spec.w_max_true):
                                     accepted_pg = True
                                     break
                                 s0 = int(rng.integers(lo_pg, hi_pg))
-                                if s0 >= 50:
+                                if s0 >= kv_pg:
                                     accepted_pg = True
                                     break
                             if not accepted_pg:
@@ -1347,12 +1473,79 @@ class FastCfDNAEngine:
 
         self.device = None
         self._genome_gpu = None
+        self._block_max_cache: Dict[str, Tuple[np.ndarray, int, Dict[str, Any]]] = {}
+        self._block_max_gpu_cache: Dict[str, Any] = {}
+        self._pool_row_max_cache: Dict[str, Tuple[np.ndarray, Any]] = {}
         if self.backend == "cuda":
             self.device = torch.device(device if device is not None else "cuda:0")
             # Transfer flat uint8 genome once into GPU VRAM (~3.1 GB for hg38, fits easily on >=8GB GPUs)
             self._genome_gpu = torch.from_numpy(np.array(self.genome.codes, dtype=np.uint8, copy=True)).to(self.device)
             self._pos_idx50 = torch.arange(50, device=self.device, dtype=torch.long)
             self._d_arange = torch.arange(6, device=self.device, dtype=torch.long).unsqueeze(0)
+
+    def _get_genome_block_max(self, acc_spec: _ExactAcceptanceSpec) -> Tuple[np.ndarray, int, Dict[str, Any]]:
+        """Get or build exact genome-wide per-block max `M_b` for base sequence model (cached)."""
+        from .end_model import _block_max_fingerprint, build_genome_block_max
+
+        B = max(1, int(getattr(self.profile, "proposal_block_size", 250)))
+        cgi_iv = getattr(self.profile, "cgi_intervals_global", None) if acc_spec.has_cgi else None
+        fp = _block_max_fingerprint(
+            self.genome.total_length, self.genome.n_contigs, B,
+            acc_spec.w_end_base, acc_spec.w_comp,
+            acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max,
+            acc_spec.flank_log_weights, acc_spec.flank_dinuc_log_weights,
+            cgi_iv, acc_spec.cgi_depletion_weight,
+        )
+        if fp not in self._block_max_cache:
+            dev_s = str(self.device) if (self.backend == "cuda" and self.device is not None) else "cpu"
+            bmax, diag = build_genome_block_max(
+                self.genome,
+                acc_spec.w_end_base,
+                acc_spec.w_comp,
+                gc_min=acc_spec.gc_min,
+                gc_max=acc_spec.gc_max,
+                cpg_max=acc_spec.cpg_max,
+                flank_log_weights=acc_spec.flank_log_weights,
+                flank_dinuc_log_weights=acc_spec.flank_dinuc_log_weights,
+                cgi_intervals_global=cgi_iv,
+                cgi_depletion_weight=acc_spec.cgi_depletion_weight,
+                block_size=B,
+                device=dev_s,
+                cache_dir=getattr(self.profile, "proposal_cache_dir", None),
+            )
+            self._block_max_cache[fp] = (bmax, B, diag)
+        return self._block_max_cache[fp]
+
+    @staticmethod
+    def _dosage_to_block_density(
+        dosage: _ExactDosageSampler,
+        n_blocks: int,
+        block_size: int,
+        total_len: int,
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Map exact piecewise-constant dosage intervals onto per-block max density `d_block_max`."""
+        starts = dosage.starts
+        ends = dosage.ends
+        w_iv = np.empty(len(dosage.cdf), dtype=np.float64)
+        w_iv[0] = dosage.cdf[0]
+        if len(w_iv) > 1:
+            w_iv[1:] = dosage.cdf[1:] - dosage.cdf[:-1]
+        dens_iv = w_iv / np.maximum(ends - starts, 1).astype(np.float64)
+
+        d_bmax = np.zeros(n_blocks, dtype=np.float64)
+        b0s = starts // block_size
+        b1s = (ends - 1) // block_size
+        # Boundary blocks get exact max over overlapping intervals; interior blocks get exact slice assign
+        np.maximum.at(d_bmax, b0s, dens_iv)
+        np.maximum.at(d_bmax, b1s, dens_iv)
+        wide = np.nonzero(b1s > b0s + 1)[0]
+        for idx_i in wide:
+            d_bmax[int(b0s[idx_i]) + 1 : int(b1s[idx_i])] = dens_iv[idx_i]
+
+        widths = np.full(n_blocks, float(block_size), dtype=np.float64)
+        if n_blocks > 0:
+            widths[-1] = float(total_len - (n_blocks - 1) * block_size)
+        return d_bmax, dens_iv, widths
 
     def _prepare_maternal_carriers(self, hooks: ConditionHooks) -> List[ContributorSpec]:
         """
@@ -1539,10 +1732,11 @@ class FastCfDNAEngine:
         st_2n = np.concatenate([np.ones(n_ps, dtype=bool), np.zeros(n_ps, dtype=bool)])
         p5_2n = np.where(st_2n, ps_2n, np.clip(ps_2n + rl_p - 1, 0, g_lim))
         step = np.where(st_2n, 1, -1)
-        idx50 = np.clip(p5_2n[:, None] + step[:, None] * np.arange(50, dtype=np.int64)[None, :], 0, g_lim)
-        raw = self.genome.codes[idx50]
-        x50 = np.where(st_2n[:, None], raw, COMPLEMENT_LUT[raw])
-        w_acc = _eval_exact_weight_np(x50, acc_spec)
+        kv_p = min(rl_p, acc_spec.k_valid)
+        idx_kv = np.clip(p5_2n[:, None] + step[:, None] * np.arange(kv_p, dtype=np.int64)[None, :], 0, g_lim)
+        raw = self.genome.codes[idx_kv]
+        x_kv = np.where(st_2n[:, None], raw, COMPLEMENT_LUT[raw])
+        w_acc = _eval_exact_weight_np(x_kv, acc_spec)
         prior_2n = np.concatenate([0.5 * pw, 0.5 * pw])
         post = prior_2n * w_acc
         tot = float(post.sum())
@@ -1613,6 +1807,8 @@ class FastCfDNAEngine:
         pos_idx4 = np.arange(4, dtype=np.int64)[None, :]
         k_end = acc_spec.k_end if acc_spec is not None else 0
         pos_idx_ke = np.arange(k_end, dtype=np.int64)[None, :] if k_end > 0 else None
+        k_valid_se = acc_spec.k_valid if acc_spec is not None else 50
+        pos_idx_kv = np.arange(k_valid_se, dtype=np.int64)[None, :]
         pos_idx50 = np.arange(50, dtype=np.int64)[None, :]
         d_idx6 = np.arange(6, dtype=np.int64)[None, :]
         p_idx50 = np.arange(50, dtype=np.int64)[None, :]
@@ -1649,11 +1845,88 @@ class FastCfDNAEngine:
         if cfg_max_loops is not None:
             max_loops = max(1, int(cfg_max_loops))
         else:
-            has_comp = acc_spec is not None and acc_spec.w_comp is not None
+            has_comp = acc_spec is not None and (acc_spec.w_comp is not None or acc_spec.has_flank)
             base_min = 800 if (use_sym or has_comp or k_end == 7) else 400
             max_loops = max(base_min, int(math.ceil(n_unique / max(cand_batch * 0.0005, 1.0))))
         loops = 0
-        while have < n_unique and loops < max_loops:
+
+        # Exact precomputed genome-wide block-max proposal (M2.3a/c acceptance guard >= 2%)
+        use_block_max = (
+            read_centric_se
+            and acc_spec is not None
+            and len(focus_regions) == 0
+            and int(getattr(self.profile, "proposal_block_size", 250)) > 0
+            and (acc_spec.has_flank or acc_spec.has_cgi)
+            and n_unique > 0
+        )
+        if use_block_max:
+            from .end_model import eval_cgi_mult_np
+
+            assert acc_spec is not None
+            block_max, B_blk, _ = self._get_genome_block_max(acc_spec)
+            n_blocks = len(block_max)
+            d_bmax, dens_iv, widths_b = self._dosage_to_block_density(
+                dosage, n_blocks, B_blk, self.genome.total_length
+            )
+            pi_b = d_bmax * block_max.astype(np.float64) * widths_b
+            pi_sum = float(pi_b.sum())
+            if pi_sum <= 0.0:
+                raise RuntimeError(
+                    f"Exact block-max proposal has zero total weight for contributor {contributor.name!r}."
+                )
+            cdf_b = np.cumsum(pi_b / pi_sum)
+            cdf_b[-1] = 1.0
+            r_e4 = acc_spec.r_end4_lut
+            n_iv = len(dosage.starts)
+            while have < n_unique and loops < max_loops:
+                loops += 1
+                b_idx = np.clip(np.searchsorted(cdf_b, rng.random(cand_batch), side="right"), 0, n_blocks - 1)
+                w_b_len = widths_b[b_idx]
+                off_b = np.floor(rng.random(cand_batch) * w_b_len).astype(np.int64)
+                p5_c = b_idx.astype(np.int64) * B_blk + off_b
+                st_c = rng.integers(0, 2, size=cand_batch, dtype=np.uint8).astype(bool)
+
+                # Exact dosage density check (handles partial boundary / CNV blocks without approximation)
+                iv = np.searchsorted(dosage.ends, p5_c, side="right")
+                in_iv = (iv < n_iv) & (p5_c >= dosage.starts[np.minimum(iv, n_iv - 1)])
+                if not in_iv.any():
+                    continue
+                b_idx, p5_c, st_c, iv = b_idx[in_iv], p5_c[in_iv], st_c[in_iv], iv[in_iv]
+                p_dos = dens_iv[iv] / np.maximum(d_bmax[b_idx], 1e-30)
+
+                x_kv = _extract_se_win_np(p5_c, st_c, pos_idx_kv)
+                ok_acgt = (x_kv < 4).all(axis=1)
+                if not ok_acgt.any():
+                    continue
+                b_idx, p5_c, st_c, p_dos, x_kv = b_idx[ok_acgt], p5_c[ok_acgt], st_c[ok_acgt], p_dos[ok_acgt], x_kv[ok_acgt]
+
+                w_base = _eval_exact_weight_np(x_kv, acc_spec, use_base_end=True)
+                if acc_spec.has_cgi:
+                    w_base *= eval_cgi_mult_np(p5_c, acc_spec.cgi_starts, acc_spec.cgi_ends, acc_spec.cgi_depletion_weight)
+                p_acc = p_dos * (w_base / np.maximum(block_max[b_idx].astype(np.float64), 1e-30))
+                if r_e4 is not None:
+                    k4 = (
+                        (x_kv[:, 0].astype(np.int32) << 6)
+                        | (x_kv[:, 1].astype(np.int32) << 4)
+                        | (x_kv[:, 2].astype(np.int32) << 2)
+                        | x_kv[:, 3].astype(np.int32)
+                    )
+                    p_acc *= r_e4[k4]
+                m1 = rng.random(len(p5_c)) < p_acc
+                if not m1.any():
+                    continue
+                s1_p5, s1_st, x50 = p5_c[m1], st_c[m1], x_kv[m1, :50]
+                if has_stage2:
+                    e2 = self._score_stage2_np(x50, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
+                    m2 = rng.random(len(s1_p5)) < np.exp(e2 - eff_cap)
+                    if not m2.any():
+                        continue
+                    s1_p5, s1_st = s1_p5[m2], s1_st[m2]
+                acc_pos.append(s1_p5)
+                acc_st.append(s1_st)
+                have += len(s1_p5)
+
+        while (not use_block_max) and have < n_unique and loops < max_loops:
             loops += 1
             pos = dosage.propose_np(cand_batch, rng)
             st_c = rng.integers(0, 2, size=cand_batch, dtype=np.uint8).astype(bool)
@@ -1688,26 +1961,39 @@ class FastCfDNAEngine:
                     s1_p5, s1_st = pos[m1], st_c[m1]
                 if len(s1_p5) == 0:
                     continue
-                x = _extract_se_win_np(s1_p5, s1_st, pos_idx50)
+                x = _extract_se_win_np(s1_p5, s1_st, pos_idx_kv)
                 ok_acgt = (x < 4).all(axis=1)
                 s1_p5, s1_st, x = s1_p5[ok_acgt], s1_st[ok_acgt], x[ok_acgt]
                 if ke_s1 is not None:
                     ke_s1 = ke_s1[ok_acgt]
                 if len(s1_p5) == 0:
                     continue
-                if acc_spec is not None and acc_spec.w_comp is not None:
-                    gb, cb = _comp_bin_np(x, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
+                if acc_spec is not None and (acc_spec.w_comp is not None or acc_spec.has_flank or acc_spec.has_cgi):
                     if acc_spec.comp_scale is not None and ke_s1 is not None:
-                        p_comp = acc_spec.w_comp[gb, cb] * acc_spec.comp_scale[ke_s1]
-                    else:
-                        assert acc_spec.w_comp_norm is not None
+                        w_tail = np.ones(len(s1_p5), dtype=np.float64)
+                        if acc_spec.w_comp is not None:
+                            gb, cb = _comp_bin_np(x, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
+                            w_tail *= acc_spec.w_comp[gb, cb]
+                        if acc_spec.has_flank:
+                            from .end_model import eval_flank_logw_np
+                            w_tail *= np.exp(eval_flank_logw_np(x, acc_spec.flank_log_weights, acc_spec.flank_dinuc_log_weights, k_end=k_end))
+                        p_comp = w_tail * acc_spec.comp_scale[ke_s1]
+                    elif acc_spec.has_flank:
+                        p_comp = _eval_exact_weight_np(x, acc_spec) / acc_spec.w_max_true
+                    elif acc_spec.w_comp_norm is not None:
+                        gb, cb = _comp_bin_np(x, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
                         p_comp = acc_spec.w_comp_norm[gb, cb]
+                    else:
+                        p_comp = np.ones(len(s1_p5), dtype=np.float64)
+                    if acc_spec.has_cgi:
+                        from .end_model import eval_cgi_mult_np
+                        p_comp = p_comp * eval_cgi_mult_np(s1_p5, acc_spec.cgi_starts, acc_spec.cgi_ends, acc_spec.cgi_depletion_weight)
                     mc = rng.random(len(s1_p5)) < p_comp
                     if not mc.any():
                         continue
                     s1_p5, s1_st, x = s1_p5[mc], s1_st[mc], x[mc]
                 if has_stage2:
-                    e2 = self._score_stage2_np(x, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
+                    e2 = self._score_stage2_np(x[:, :50], t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
                     p2 = np.exp(e2 - eff_cap)
                     m2 = rng.random(len(s1_p5)) < p2
                     if not m2.any():
@@ -2131,6 +2417,28 @@ class FastCfDNAEngine:
 
         pos_idx4_t = torch.arange(4, device=device, dtype=torch.long)
         pos_idx_ke_t = torch.arange(k_end, device=device, dtype=torch.long) if k_end > 0 else None
+        k_valid_se = acc_spec.k_valid if acc_spec is not None else 50
+        pos_idx_kv_t = torch.arange(k_valid_se, device=device, dtype=torch.long)
+        flank_log_t = (
+            torch.from_numpy(acc_spec.flank_log_weights.astype(np.float32)).to(device=device)
+            if (acc_spec is not None and acc_spec.flank_log_weights is not None)
+            else None
+        )
+        flank_dn_t = (
+            torch.from_numpy(acc_spec.flank_dinuc_log_weights.astype(np.float32)).to(device=device)
+            if (acc_spec is not None and acc_spec.flank_dinuc_log_weights is not None)
+            else None
+        )
+        cgi_s_t = (
+            torch.from_numpy(acc_spec.cgi_starts).to(device=device)
+            if (acc_spec is not None and acc_spec.cgi_starts is not None)
+            else None
+        )
+        cgi_e_t = (
+            torch.from_numpy(acc_spec.cgi_ends).to(device=device)
+            if (acc_spec is not None and acc_spec.cgi_ends is not None)
+            else None
+        )
 
         def _extract_se_win_t(p5_t, st_t, offs_t):
             step = torch.where(st_t, torch.ones_like(p5_t), -torch.ones_like(p5_t))
@@ -2154,11 +2462,130 @@ class FastCfDNAEngine:
         if cfg_max_loops is not None:
             max_loops = max(1, int(cfg_max_loops))
         else:
-            has_comp = acc_spec is not None and acc_spec.w_comp is not None
+            has_comp = acc_spec is not None and (acc_spec.w_comp is not None or acc_spec.has_flank)
             base_min = 800 if (use_sym or has_comp or k_end == 7) else 400
             max_loops = max(base_min, int(math.ceil(n_unique / max(cand_batch * 0.0005, 1.0))))
         loops = 0
-        while have < n_unique and loops < max_loops:
+
+        # Exact precomputed genome-wide block-max proposal on GPU (M2.3a/c acceptance guard >= 2%)
+        use_block_max = (
+            read_centric_se
+            and acc_spec is not None
+            and len(focus_regions) == 0
+            and int(getattr(self.profile, "proposal_block_size", 250)) > 0
+            and (acc_spec.has_flank or acc_spec.has_cgi)
+            and n_unique > 0
+        )
+        if use_block_max:
+            from .end_model import eval_cgi_mult_torch, eval_flank_logw_torch
+
+            assert acc_spec is not None
+            block_max_np, B_blk, bm_diag = self._get_genome_block_max(acc_spec)
+            fp_bm = bm_diag["fingerprint"]
+            n_blocks = len(block_max_np)
+            if fp_bm not in self._block_max_gpu_cache:
+                bmax_gpu = torch.from_numpy(block_max_np).to(device=device)
+                widths_gpu = torch.full((n_blocks,), float(B_blk), device=device, dtype=torch.float32)
+                if n_blocks > 0:
+                    widths_gpu[-1] = float(self.genome.total_length - (n_blocks - 1) * B_blk)
+                b_start_gpu = torch.arange(n_blocks, device=device, dtype=torch.long) * B_blk
+                self._block_max_gpu_cache[fp_bm] = (bmax_gpu, widths_gpu, bmax_gpu.double() * widths_gpu.double(), b_start_gpu)
+            bmax_t, widths_t, bmax_w_f64_t, b_start_t = self._block_max_gpu_cache[fp_bm]
+
+            # Pure-GPU exact per-block max dosage density & CDF (<2 ms, zero 250 MB host copies!)
+            w_iv_np = np.empty(len(dosage.cdf), dtype=np.float64)
+            w_iv_np[0] = dosage.cdf[0]
+            if len(w_iv_np) > 1:
+                w_iv_np[1:] = dosage.cdf[1:] - dosage.cdf[:-1]
+            dens_iv_np = w_iv_np / np.maximum(dosage.ends - dosage.starts, 1).astype(np.float64)
+            d_starts_t = torch.from_numpy(dosage.starts).to(device=device)
+            d_ends_t = torch.from_numpy(dosage.ends).to(device=device)
+            dens_iv_t = torch.from_numpy(dens_iv_np.astype(np.float32)).to(device=device)
+            n_iv = int(d_starts_t.numel())
+
+            iv0 = torch.searchsorted(d_ends_t, b_start_t, right=True)
+            in0 = (iv0 < n_iv) & (b_start_t >= d_starts_t[iv0.clamp(max=n_iv - 1)])
+            d_bmax_t = torch.where(in0, dens_iv_t[iv0.clamp(max=n_iv - 1)], torch.zeros(1, device=device, dtype=torch.float32))
+            b0s_t = torch.div(d_starts_t, B_blk, rounding_mode="floor").clamp(max=n_blocks - 1)
+            b1s_t = torch.div(d_ends_t - 1, B_blk, rounding_mode="floor").clamp(max=n_blocks - 1)
+            d_bmax_t.scatter_reduce_(0, b0s_t, dens_iv_t, reduce="amax", include_self=True)
+            d_bmax_t.scatter_reduce_(0, b1s_t, dens_iv_t, reduce="amax", include_self=True)
+
+            pi_b_t = d_bmax_t.double() * bmax_w_f64_t
+            cdf_b_t = torch.cumsum(pi_b_t, dim=0)
+            pi_sum = float(cdf_b_t[-1].item())
+            if pi_sum <= 0.0:
+                raise RuntimeError(
+                    f"GPU exact block-max proposal has zero total weight for contributor {contributor.name!r}."
+                )
+            cdf_b_t /= pi_sum
+            cdf_b_t[-1] = 1.0
+            w_end_base_t = (
+                torch.from_numpy(acc_spec.w_end_base.astype(np.float32)).to(device=device)
+                if acc_spec.w_end_base is not None
+                else None
+            )
+            r_end4_t = (
+                torch.from_numpy(acc_spec.r_end4_lut.astype(np.float32)).to(device=device)
+                if acc_spec.r_end4_lut is not None
+                else None
+            )
+            bm_batch = min(2_500_000, max(131_072, n_unique * 4))
+            while have < n_unique and loops < max_loops:
+                loops += 1
+                u_b = torch.rand(bm_batch, device=device, generator=gen, dtype=torch.float64)
+                b_idx = torch.searchsorted(cdf_b_t, u_b, right=True).clamp(max=n_blocks - 1)
+                off_b = torch.floor(
+                    torch.rand(bm_batch, device=device, generator=gen) * widths_t[b_idx]
+                ).to(torch.long)
+                p5_c = b_idx * B_blk + off_b
+                st_c = torch.randint(0, 2, (bm_batch,), device=device, generator=gen, dtype=torch.bool)
+
+                iv = torch.searchsorted(d_ends_t, p5_c, right=True)
+                in_iv = (iv < n_iv) & (p5_c >= d_starts_t[iv.clamp(max=n_iv - 1)])
+                if not in_iv.any():
+                    continue
+                b_idx, p5_c, st_c, iv = b_idx[in_iv], p5_c[in_iv], st_c[in_iv], iv[in_iv]
+                p_dos = dens_iv_t[iv] / d_bmax_t[b_idx].clamp(min=1e-30)
+
+                x_kv = _extract_se_win_t(p5_c, st_c, pos_idx_kv_t)
+                ok_acgt = (x_kv < 4).all(dim=1)
+                if not ok_acgt.any():
+                    continue
+                b_idx, p5_c, st_c, p_dos, x_kv = b_idx[ok_acgt], p5_c[ok_acgt], st_c[ok_acgt], p_dos[ok_acgt], x_kv[ok_acgt]
+
+                w_base = torch.ones(p5_c.numel(), device=device, dtype=torch.float32)
+                if w_end_base_t is not None and k_end > 0:
+                    ke = _encode_endk_torch(x_kv[:, :k_end], k_end)
+                    w_base = w_base * w_end_base_t[ke]
+                if w_comp_t is not None:
+                    gb, cb = _comp_bin_torch(x_kv, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
+                    w_base = w_base * w_comp_t[gb, cb]
+                if acc_spec.has_flank:
+                    w_base = w_base * torch.exp(eval_flank_logw_torch(x_kv, flank_log_t, flank_dn_t, k_end=k_end))
+                if acc_spec.has_cgi:
+                    w_base = w_base * eval_cgi_mult_torch(p5_c, cgi_s_t, cgi_e_t, acc_spec.cgi_depletion_weight)
+
+                p_acc = p_dos * (w_base / bmax_t[b_idx].clamp(min=1e-30))
+                if r_end4_t is not None:
+                    xi4 = x_kv[:, :4].to(torch.int64)
+                    k4 = (xi4[:, 0] << 6) | (xi4[:, 1] << 4) | (xi4[:, 2] << 2) | xi4[:, 3]
+                    p_acc = p_acc * r_end4_t[k4]
+                m1 = torch.rand(p5_c.numel(), device=device, generator=gen) < p_acc
+                if not m1.any():
+                    continue
+                s1_p5, s1_st, x50 = p5_c[m1], st_c[m1], x_kv[m1, :50]
+                if has_stage2:
+                    e2 = score_s2(x50)
+                    m2 = torch.rand(s1_p5.numel(), device=device, generator=gen) < torch.exp(e2 - eff_cap)
+                    if not m2.any():
+                        continue
+                    s1_p5, s1_st = s1_p5[m2], s1_st[m2]
+                acc_pos.append(s1_p5)
+                acc_st.append(s1_st)
+                have += int(s1_p5.numel())
+
+        while (not use_block_max) and have < n_unique and loops < max_loops:
             loops += 1
             pos = dosage.propose_torch(cand_batch, device, gen)
             st_c = torch.randint(0, 2, (cand_batch,), device=device, generator=gen, dtype=torch.bool)
@@ -2187,26 +2614,44 @@ class FastCfDNAEngine:
                     s1_p5, s1_st = pos[m1], st_c[m1]
                 if s1_p5.numel() == 0:
                     continue
-                x50 = _extract_se_win_t(s1_p5, s1_st, self._pos_idx50)
-                ok_acgt = (x50 < 4).all(dim=1)
-                s1_p5, s1_st, x50 = s1_p5[ok_acgt], s1_st[ok_acgt], x50[ok_acgt]
+                x_kv = _extract_se_win_t(s1_p5, s1_st, pos_idx_kv_t)
+                ok_acgt = (x_kv < 4).all(dim=1)
+                s1_p5, s1_st, x_kv = s1_p5[ok_acgt], s1_st[ok_acgt], x_kv[ok_acgt]
                 if ke_s1 is not None:
                     ke_s1 = ke_s1[ok_acgt]
                 if s1_p5.numel() == 0:
                     continue
-                if acc_spec is not None and w_comp_t is not None:
-                    gb, cb = _comp_bin_torch(x50, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
+                if acc_spec is not None and (w_comp_t is not None or acc_spec.has_flank or acc_spec.has_cgi):
                     if comp_scale_t is not None and ke_s1 is not None:
-                        p_comp = w_comp_t[gb, cb] * comp_scale_t[ke_s1]
-                    else:
-                        assert w_comp_norm_t is not None
+                        w_tail = torch.ones(s1_p5.numel(), device=device, dtype=torch.float32)
+                        if w_comp_t is not None:
+                            gb, cb = _comp_bin_torch(x_kv, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
+                            w_tail = w_tail * w_comp_t[gb, cb]
+                        if acc_spec.has_flank:
+                            from .end_model import eval_flank_logw_torch
+                            w_tail = w_tail * torch.exp(eval_flank_logw_torch(x_kv, flank_log_t, flank_dn_t, k_end=k_end))
+                        p_comp = w_tail * comp_scale_t[ke_s1]
+                    elif acc_spec.has_flank:
+                        from .end_model import eval_flank_logw_torch
+                        w_tot = torch.exp(eval_flank_logw_torch(x_kv, flank_log_t, flank_dn_t, k_end=k_end))
+                        if w_comp_t is not None:
+                            gb, cb = _comp_bin_torch(x_kv, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
+                            w_tot = w_tot * w_comp_t[gb, cb]
+                        p_comp = w_tot / float(acc_spec.w_max_true)
+                    elif w_comp_norm_t is not None:
+                        gb, cb = _comp_bin_torch(x_kv, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
                         p_comp = w_comp_norm_t[gb, cb]
+                    else:
+                        p_comp = torch.ones(s1_p5.numel(), device=device, dtype=torch.float32)
+                    if acc_spec.has_cgi:
+                        from .end_model import eval_cgi_mult_torch
+                        p_comp = p_comp * eval_cgi_mult_torch(s1_p5, cgi_s_t, cgi_e_t, acc_spec.cgi_depletion_weight)
                     mc = torch.rand(s1_p5.numel(), device=device, generator=gen) < p_comp
                     if not mc.any():
                         continue
-                    s1_p5, s1_st, x50 = s1_p5[mc], s1_st[mc], x50[mc]
+                    s1_p5, s1_st, x_kv = s1_p5[mc], s1_st[mc], x_kv[mc]
                 if has_stage2:
-                    e2 = score_s2(x50)
+                    e2 = score_s2(x_kv[:, :50])
                     p2 = torch.exp(e2 - eff_cap)
                     m2 = torch.rand(s1_p5.numel(), device=device, generator=gen) < p2
                     if not m2.any():
@@ -2800,9 +3245,79 @@ class FastCfDNAEngine:
             if (acc_spec_gpu is not None and acc_spec_gpu.w_comp_norm is not None)
             else None
         )
+        w_end_base_gpu = (
+            torch.from_numpy(acc_spec_gpu.w_end_base.astype(np.float32)).to(device=device)
+            if (acc_spec_gpu is not None and acc_spec_gpu.w_end_base is not None)
+            else None
+        )
+        r_end4_gpu = (
+            torch.from_numpy(acc_spec_gpu.r_end4_lut.astype(np.float32)).to(device=device)
+            if (acc_spec_gpu is not None and acc_spec_gpu.r_end4_lut is not None)
+            else None
+        )
+        flank_log_gpu = (
+            torch.from_numpy(acc_spec_gpu.flank_log_weights.astype(np.float32)).to(device=device)
+            if (acc_spec_gpu is not None and acc_spec_gpu.flank_log_weights is not None)
+            else None
+        )
+        flank_dn_gpu = (
+            torch.from_numpy(acc_spec_gpu.flank_dinuc_log_weights.astype(np.float32)).to(device=device)
+            if (acc_spec_gpu is not None and acc_spec_gpu.flank_dinuc_log_weights is not None)
+            else None
+        )
         k_idx_gpu = torch.arange(k_end_gpu, device=device, dtype=torch.long) if k_end_gpu > 0 else None
         max_loops_cfg_gpu = getattr(p, "max_rejection_loops", None)
         n_unscored_gpu = 0
+
+        # Precompute exact per-row max M_row for GPU pools when flank is active and sat_div == 0
+        def _prep_pool_rowmax_gpu(pool_np, w_np, rate: float, div_r: float, tag: str):
+            if (
+                acc_spec_gpu is None
+                or not acc_spec_gpu.has_flank
+                or div_r > 0.0
+                or paired
+                or rate <= 0.0
+                or pool_np is None
+                or getattr(pool_np, "ndim", 0) != 2
+                or pool_np.shape[0] <= 0
+                or pool_np.shape[1] < rl
+            ):
+                return None, None
+            from .end_model import _block_max_fingerprint, build_pool_row_max
+
+            fp_p = _block_max_fingerprint(
+                pool_np.shape[0] * 100000 + pool_np.shape[1], rl, hash(tag) & 0xFFFF,
+                acc_spec_gpu.w_end_base, acc_spec_gpu.w_comp,
+                acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max,
+                acc_spec_gpu.flank_log_weights, acc_spec_gpu.flank_dinuc_log_weights,
+                None, 1.0,
+            ) + f"_{id(pool_np)}"
+            if fp_p not in self._pool_row_max_cache:
+                rm_np, _ = build_pool_row_max(
+                    pool_np, rl, acc_spec_gpu.w_end_base, acc_spec_gpu.w_comp,
+                    gc_min=acc_spec_gpu.gc_min, gc_max=acc_spec_gpu.gc_max, cpg_max=acc_spec_gpu.cpg_max,
+                    flank_log_weights=acc_spec_gpu.flank_log_weights,
+                    flank_dinuc_log_weights=acc_spec_gpu.flank_dinuc_log_weights,
+                    device=str(device),
+                )
+                self._pool_row_max_cache[fp_p] = (rm_np, torch.from_numpy(rm_np).to(device=device))
+            rm_np, rm_t = self._pool_row_max_cache[fp_p]
+            n_r = pool_np.shape[0]
+            prior_w = np.asarray(w_np, dtype=np.float64) if (w_np is not None and len(w_np) == n_r and float(np.sum(w_np)) > 0.0) else np.ones(n_r, dtype=np.float64)
+            eff_w = prior_w * rm_np.astype(np.float64)
+            es = float(eff_w.sum())
+            if es <= 0.0:
+                return rm_t, None
+            cdf_rm = np.cumsum(eff_w / es)
+            cdf_rm[-1] = 1.0
+            return rm_t, torch.from_numpy(cdf_rm.astype(np.float64)).to(device=device)
+
+        rep_rm_gpu, rep_cdf_rm_gpu = _prep_pool_rowmax_gpu(
+            getattr(p, "repeat_pool", None), getattr(p, "repeat_pool_weights", None), rep_rate, sat_div_rate, "rep"
+        )
+        lmq_rm_gpu, lmq_cdf_rm_gpu = _prep_pool_rowmax_gpu(
+            getattr(p, "low_mapq_pool", None), getattr(p, "low_mapq_weights", None), low_mapq_rate, 0.0, "lmq"
+        )
 
         stats: Dict[str, Any] = {
             "mean_fragment_length": float(fl_all.float().mean().cpu()),
@@ -2904,7 +3419,8 @@ class FastCfDNAEngine:
                     return seq_r
 
                 def _apply_pool_gpu(
-                    r1_t, r2_t, pool_gpu, cdf_gpu, rate: float, div_rate: float = 0.0, exclude_mask=None, label: str = "pool"
+                    r1_t, r2_t, pool_gpu, cdf_gpu, rate: float, div_rate: float = 0.0, exclude_mask=None, label: str = "pool",
+                    rm_gpu=None, cdf_rm_gpu=None,
                 ):
                     nonlocal n_unscored_gpu
                     if pool_gpu is None or rate <= 0.0:
@@ -2967,10 +3483,66 @@ class FastCfDNAEngine:
                         max_lp = max(800, int(math.ceil(k_r / max(batch_p * 0.0005, 1.0))))
                     fl_pool_t = fl[idx_r].clamp(min=rl, max=l_rep) if r2_t is not None else None
                     max_off_se = max(1, l_rep - rl + 1)
-                    k_valid_p = min(50, rl)
+                    k_valid_p = min(acc_spec_gpu.k_valid, rl)
                     acc_r1_t, acc_r2_t = [], []
                     have_p = 0
                     loops_p = 0
+
+                    # Exact per-row max proposal on GPU when flank is active and div_rate == 0
+                    if rm_gpu is not None and r2_t is None and div_rate == 0.0:
+                        if cdf_rm_gpu is None:
+                            raise RuntimeError(
+                                f"GPU pool {label!r} rejection sampling exhausted loop budget (0/{max_lp} loops): "
+                                "all rows have zero acceptance weight. Refusing to emit unscored pool reads."
+                            )
+                        from .end_model import eval_flank_logw_torch
+
+                        while have_p < k_r and loops_p < max_lp:
+                            loops_p += 1
+                            p_idx = torch.searchsorted(
+                                cdf_rm_gpu, torch.rand(batch_p, device=device, generator=gen, dtype=torch.float64), right=True
+                            ).clamp(max=n_rep - 1)
+                            st_r = torch.rand(batch_p, device=device, generator=gen) < 0.5
+                            off_r = torch.randint(0, max_off_se, (batch_p,), device=device, generator=gen)
+                            end_r = off_r + rl - 1
+                            left_s = pool_gpu[p_idx.unsqueeze(1), off_r.unsqueeze(1) + r_idx.unsqueeze(0)]
+                            right_s = comp_lut[pool_gpu[p_idx.unsqueeze(1), end_r.unsqueeze(1) - r_idx.unsqueeze(0)].long()]
+                            r1_s = torch.where(st_r.unsqueeze(1), left_s, right_s)
+                            ok_acgt = (r1_s[:, :k_valid_p] < 4).all(dim=1)
+                            if not ok_acgt.any():
+                                continue
+                            r1_s = r1_s[ok_acgt]
+                            p_sub = p_idx[ok_acgt]
+                            w_b = torch.ones(r1_s.shape[0], device=device, dtype=torch.float32)
+                            if w_end_base_gpu is not None and k_end_gpu > 0:
+                                ke = _encode_endk_torch(r1_s[:, :k_end_gpu], k_end_gpu)
+                                w_b = w_b * w_end_base_gpu[ke]
+                            if w_comp_gpu is not None:
+                                gb, cb = _comp_bin_torch(r1_s, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
+                                w_b = w_b * w_comp_gpu[gb, cb]
+                            if acc_spec_gpu.has_flank:
+                                fl_g = flank_log_gpu[:k_valid_p] if flank_log_gpu is not None else None
+                                fd_g = flank_dn_gpu[: max(0, k_valid_p - 1)] if flank_dn_gpu is not None else None
+                                w_b = w_b * torch.exp(eval_flank_logw_torch(r1_s[:, :k_valid_p], fl_g, fd_g, k_end=k_end_gpu))
+                            p_acc = w_b / rm_gpu[p_sub].clamp(min=1e-30)
+                            if r_end4_gpu is not None:
+                                xi4 = r1_s[:, :4].to(torch.int64)
+                                k4 = (xi4[:, 0] << 6) | (xi4[:, 1] << 4) | (xi4[:, 2] << 2) | xi4[:, 3]
+                                p_acc = p_acc * r_end4_gpu[k4]
+                            m_acc = torch.rand(r1_s.shape[0], device=device, generator=gen) < p_acc
+                            if not m_acc.any():
+                                continue
+                            r1_acc = r1_s[m_acc]
+                            acc_r1_t.append(r1_acc)
+                            have_p += int(r1_acc.shape[0])
+                        if have_p < k_r:
+                            raise RuntimeError(
+                                f"GPU pool {label!r} rejection sampling exhausted loop budget ({loops_p}/{max_lp} loops): "
+                                f"accepted {have_p:,}/{k_r:,}. Refusing to emit unscored pool reads."
+                            )
+                        r1_t[idx_r] = torch.cat(acc_r1_t, dim=0)[:k_r]
+                        return r1_t, r2_t, mask
+
                     while have_p < k_r and loops_p < max_lp:
                         loops_p += 1
                         if cdf_gpu is not None:
@@ -3036,12 +3608,30 @@ class FastCfDNAEngine:
                         if ke is not None:
                             ke = ke[ok_acgt]
 
-                        if w_comp_gpu is not None:
-                            gb, cb = _comp_bin_torch(r1_s, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
+                        if w_comp_gpu is not None or acc_spec_gpu.has_flank:
                             if comp_scale_gpu is not None and ke is not None:
-                                p2 = w_comp_gpu[gb, cb] * comp_scale_gpu[ke]
+                                w_tail = torch.ones(r1_s.shape[0], device=device, dtype=torch.float32)
+                                if w_comp_gpu is not None:
+                                    gb, cb = _comp_bin_torch(r1_s, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
+                                    w_tail = w_tail * w_comp_gpu[gb, cb]
+                                if acc_spec_gpu.has_flank:
+                                    from .end_model import eval_flank_logw_torch
+                                    fl_g = flank_log_gpu[:k_valid_p] if flank_log_gpu is not None else None
+                                    fd_g = flank_dn_gpu[: max(0, k_valid_p - 1)] if flank_dn_gpu is not None else None
+                                    w_tail = w_tail * torch.exp(eval_flank_logw_torch(r1_s[:, :k_valid_p], fl_g, fd_g, k_end=k_end_gpu))
+                                p2 = w_tail * comp_scale_gpu[ke]
+                            elif acc_spec_gpu.has_flank:
+                                from .end_model import eval_flank_logw_torch
+                                fl_g = flank_log_gpu[:k_valid_p] if flank_log_gpu is not None else None
+                                fd_g = flank_dn_gpu[: max(0, k_valid_p - 1)] if flank_dn_gpu is not None else None
+                                w_tot = torch.exp(eval_flank_logw_torch(r1_s[:, :k_valid_p], fl_g, fd_g, k_end=k_end_gpu))
+                                if w_comp_gpu is not None:
+                                    gb, cb = _comp_bin_torch(r1_s, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
+                                    w_tot = w_tot * w_comp_gpu[gb, cb]
+                                p2 = w_tot / float(acc_spec_gpu.w_max_true)
                             else:
                                 assert w_comp_norm_gpu is not None
+                                gb, cb = _comp_bin_torch(r1_s, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
                                 p2 = w_comp_norm_gpu[gb, cb]
                             m2 = torch.rand(r1_s.shape[0], device=device, generator=gen) < p2
                             if not m2.any():
@@ -3066,10 +3656,12 @@ class FastCfDNAEngine:
                     return r1_t, r2_t, mask
 
                 r1, r2, rep_m = _apply_pool_gpu(
-                    r1, r2, rep_pool_gpu, rep_cdf_gpu, rep_rate, div_rate=sat_div_rate, label="repeat_pool"
+                    r1, r2, rep_pool_gpu, rep_cdf_gpu, rep_rate, div_rate=sat_div_rate, label="repeat_pool",
+                    rm_gpu=rep_rm_gpu, cdf_rm_gpu=rep_cdf_rm_gpu,
                 )
                 r1, r2, _ = _apply_pool_gpu(
-                    r1, r2, low_mapq_pool_gpu, low_mapq_cdf_gpu, low_mapq_rate, div_rate=0.0, exclude_mask=rep_m, label="low_mapq_pool"
+                    r1, r2, low_mapq_pool_gpu, low_mapq_cdf_gpu, low_mapq_rate, div_rate=0.0, exclude_mask=rep_m, label="low_mapq_pool",
+                    rm_gpu=lmq_rm_gpu, cdf_rm_gpu=lmq_cdf_rm_gpu,
                 )
 
                 # Vectorized GPU 1-2bp indels (interior [7, rl-4) to preserve full 5' 7-mer 0..6)
@@ -3154,30 +3746,28 @@ class FastCfDNAEngine:
                             lo_pg = max(k_end_gpu if acc_spec_gpu is not None else 1, rl // 2)
                             hi_pg = max(lo_pg + 1, rl - 4)
                             p_starts = torch.randint(lo_pg, hi_pg, (n,), device=device, generator=gen)
-                            if acc_spec_gpu is not None and acc_spec_gpu.w_comp is not None:
-                                # Re-accept any poly-G tail encroaching into <50 bp on CPU (tiny fraction <0.1%)
+                            if acc_spec_gpu is not None and (acc_spec_gpu.w_comp is not None or acc_spec_gpu.has_flank):
+                                # Re-accept any poly-G tail encroaching into <k_valid on CPU (tiny fraction <0.1%)
+                                kv_pg = min(rl, acc_spec_gpu.k_valid)
                                 idx_pg_np = torch.nonzero(pg_m, as_tuple=False).squeeze(1).cpu().numpy()
                                 ps_np = p_starts[pg_m].cpu().numpy()
-                                r1_pg_np = r1[pg_m, :50].cpu().numpy()
-                                wc_np = acc_spec_gpu.w_comp
-                                wc_max_np = acc_spec_gpu.w_comp_max
+                                r1_pg_np = r1[pg_m, :kv_pg].cpu().numpy()
                                 rng_pg = np.random.default_rng(seed + start + 31337)
                                 max_try_pg = max(64, int(max_loops_cfg_gpu) if max_loops_cfg_gpu is not None else 256)
                                 for j_p in range(len(idx_pg_np)):
                                     s0 = int(ps_np[j_p])
-                                    if s0 < 50:
+                                    if s0 < kv_pg:
                                         ok_pg = False
                                         for _ in range(max_try_pg):
                                             cand = r1_pg_np[j_p : j_p + 1].copy()
-                                            if s0 < 50:
+                                            if s0 < kv_pg:
                                                 cand[0, s0:] = 2
-                                            gb_p, cb_p = _comp_bin_np(cand, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
-                                            w_c = float(wc_np[int(gb_p[0]), int(cb_p[0])])
-                                            if w_c > 0.0 and rng_pg.random() < (w_c / wc_max_np):
+                                            w_c = float(_eval_exact_weight_np(cand, acc_spec_gpu)[0])
+                                            if w_c > 0.0 and rng_pg.random() < (w_c / acc_spec_gpu.w_max_true):
                                                 ok_pg = True
                                                 break
                                             s0 = int(rng_pg.integers(lo_pg, hi_pg))
-                                            if s0 >= 50:
+                                            if s0 >= kv_pg:
                                                 ok_pg = True
                                                 break
                                         if not ok_pg:
@@ -3216,17 +3806,37 @@ class FastCfDNAEngine:
                             pref_s, ke_s = pref[m1], ke[m1]
                             tail = _rand_human_dinuc_continue_gpu(pref_s[:, -1], rl - k_end_gpu, device, gen, cond_cdf_t=dinuc_cdf_gpu)
                             cand = torch.cat([pref_s, tail], dim=1)
-                            if w_comp_gpu is not None and comp_scale_gpu is not None:
-                                gb, cb = _comp_bin_torch(cand, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
-                                m2 = torch.rand(cand.shape[0], device=device, generator=gen) < (w_comp_gpu[gb, cb] * comp_scale_gpu[ke_s])
+                            if comp_scale_gpu is not None and (w_comp_gpu is not None or acc_spec_gpu.has_flank):
+                                w_tail = torch.ones(cand.shape[0], device=device, dtype=torch.float32)
+                                if w_comp_gpu is not None:
+                                    gb, cb = _comp_bin_torch(cand, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
+                                    w_tail = w_tail * w_comp_gpu[gb, cb]
+                                if acc_spec_gpu.has_flank:
+                                    from .end_model import eval_flank_logw_torch
+                                    kv_u = min(rl, acc_spec_gpu.k_valid)
+                                    fl_g = flank_log_gpu[:kv_u] if flank_log_gpu is not None else None
+                                    fd_g = flank_dn_gpu[: max(0, kv_u - 1)] if flank_dn_gpu is not None else None
+                                    w_tail = w_tail * torch.exp(eval_flank_logw_torch(cand[:, :kv_u], fl_g, fd_g, k_end=k_end_gpu))
+                                m2 = torch.rand(cand.shape[0], device=device, generator=gen) < (w_tail * comp_scale_gpu[ke_s])
                                 if not m2.any():
                                     continue
                                 cand = cand[m2]
                         else:
                             cand = _rand_human_dinuc_gpu(batch_u, rl, device, gen, cond_cdf_t=dinuc_cdf_gpu)
-                            assert w_comp_norm_gpu is not None
-                            gb, cb = _comp_bin_torch(cand, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
-                            m2 = torch.rand(cand.shape[0], device=device, generator=gen) < w_comp_norm_gpu[gb, cb]
+                            if acc_spec_gpu.has_flank:
+                                from .end_model import eval_flank_logw_torch
+                                kv_u = min(rl, acc_spec_gpu.k_valid)
+                                fl_g = flank_log_gpu[:kv_u] if flank_log_gpu is not None else None
+                                fd_g = flank_dn_gpu[: max(0, kv_u - 1)] if flank_dn_gpu is not None else None
+                                w_tot = torch.exp(eval_flank_logw_torch(cand[:, :kv_u], fl_g, fd_g, k_end=k_end_gpu))
+                                if w_comp_gpu is not None:
+                                    gb, cb = _comp_bin_torch(cand, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
+                                    w_tot = w_tot * w_comp_gpu[gb, cb]
+                                m2 = torch.rand(cand.shape[0], device=device, generator=gen) < (w_tot / float(acc_spec_gpu.w_max_true))
+                            else:
+                                assert w_comp_norm_gpu is not None
+                                gb, cb = _comp_bin_torch(cand, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
+                                m2 = torch.rand(cand.shape[0], device=device, generator=gen) < w_comp_norm_gpu[gb, cb]
                             if not m2.any():
                                 continue
                             cand = cand[m2]

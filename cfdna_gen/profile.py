@@ -211,6 +211,16 @@ class FragmentomicsProfile:
     comp_gc_min: int = 6
     comp_gc_max: int = 36
     comp_cpg_max: int = 2
+    # M2.3 interior flank log-weights (L_flank, 4) over offsets 7..L_flank-1 (rows 0..6 zero)
+    # and optional periodic dinucleotide log-weights (L_flank - 1, 16)
+    flank_log_weights: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
+    flank_dinuc_log_weights: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
+    # M2.3c optional public-track NDR depletion (e.g. UCSC cpgIslandExt global [start, end) intervals)
+    cgi_intervals_global: np.ndarray = field(default_factory=lambda: np.zeros((0, 2), dtype=np.int64))
+    cgi_depletion_weight: float = 1.0
+    # M2.3 exact precomputed genome-wide block-max proposal settings (0 disables block-max precompute)
+    proposal_block_size: int = 250
+    proposal_cache_dir: Optional[str] = None
     max_rejection_loops: Optional[int] = None
 
     # Coverage / aligner survival & regional 100kb bin coverage calibration
@@ -603,6 +613,9 @@ class FragmentomicsProfile:
             "end6_weights": np.asarray(self.end6_weights, dtype=np.float64),
             "end7_weights": np.asarray(self.end7_weights, dtype=np.float64),
             "comp_gc_cpg_weights": np.asarray(self.comp_gc_cpg_weights, dtype=np.float64),
+            "flank_log_weights": np.asarray(self.flank_log_weights, dtype=np.float64),
+            "flank_dinuc_log_weights": np.asarray(self.flank_dinuc_log_weights, dtype=np.float64),
+            "cgi_intervals_global": np.asarray(self.cgi_intervals_global, dtype=np.int64),
             "q_mean_r1": self.q_mean_r1.astype(np.float32),
             "q_mean_r2": self.q_mean_r2.astype(np.float32),
             "adapter1": self.adapter1.astype(np.uint8),
@@ -677,6 +690,11 @@ class FragmentomicsProfile:
             "comp_gc_min": int(self.comp_gc_min),
             "comp_gc_max": int(self.comp_gc_max),
             "comp_cpg_max": int(self.comp_cpg_max),
+            "cgi_depletion_weight": float(self.cgi_depletion_weight),
+            "proposal_block_size": int(self.proposal_block_size),
+            "proposal_cache_dir": (
+                None if self.proposal_cache_dir is None else str(self.proposal_cache_dir)
+            ),
             "max_rejection_loops": (
                 None if self.max_rejection_loops is None else int(self.max_rejection_loops)
             ),
@@ -775,6 +793,21 @@ class FragmentomicsProfile:
             if "comp_gc_cpg_weights" in arrs.files
             else np.zeros((0, 0), dtype=np.float64)
         )
+        flank_log_weights = (
+            arrs["flank_log_weights"].astype(np.float64)
+            if "flank_log_weights" in arrs.files
+            else np.zeros((0, 0), dtype=np.float64)
+        )
+        flank_dinuc_log_weights = (
+            arrs["flank_dinuc_log_weights"].astype(np.float64)
+            if "flank_dinuc_log_weights" in arrs.files
+            else np.zeros((0, 0), dtype=np.float64)
+        )
+        cgi_intervals_global = (
+            arrs["cgi_intervals_global"].astype(np.int64)
+            if "cgi_intervals_global" in arrs.files
+            else np.zeros((0, 2), dtype=np.int64)
+        )
         return cls(
             name=meta["name"],
             platform=meta["platform"],
@@ -799,6 +832,12 @@ class FragmentomicsProfile:
             comp_gc_min=int(meta.get("comp_gc_min", 6)),
             comp_gc_max=int(meta.get("comp_gc_max", 36)),
             comp_cpg_max=int(meta.get("comp_cpg_max", 2)),
+            flank_log_weights=flank_log_weights,
+            flank_dinuc_log_weights=flank_dinuc_log_weights,
+            cgi_intervals_global=cgi_intervals_global,
+            cgi_depletion_weight=float(meta.get("cgi_depletion_weight", 1.0)),
+            proposal_block_size=int(meta.get("proposal_block_size", 250)),
+            proposal_cache_dir=meta.get("proposal_cache_dir", None),
             max_rejection_loops=(
                 None
                 if meta.get("max_rejection_loops") is None

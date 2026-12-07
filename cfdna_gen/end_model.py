@@ -149,10 +149,8 @@ def compute_exact_combined_max(
     rem_bp = 50 - k_end
     m_comp = np.zeros(n_end, dtype=np.float64)
     for g_k in range(k_end + 1):
-        g_lo_b = max(0, g_k - int(gc_min))
-        g_hi_b = min(n_gc - 1, g_k + rem_bp - int(gc_min))
-        if g_hi_b < g_lo_b:
-            continue
+        g_lo_b = min(n_gc - 1, max(0, g_k - int(gc_min)))
+        g_hi_b = max(0, min(n_gc - 1, g_k + rem_bp - int(gc_min)))
         for c_k in range(k_end // 2 + 1):
             c_lo_b = min(c_k, int(cpg_max))
             mask = (k_gc == g_k) & (k_cpg == c_k)

@@ -309,10 +309,8 @@ def _build_exact_acceptance_spec(
         n_gc = gc_max - gc_min + 1
         m_comp = np.zeros(n_end, dtype=np.float64)
         for g_k in range(k_end + 1):
-            gl = max(0, g_k - gc_min)
-            gh = min(n_gc - 1, g_k + rem_bp - gc_min)
-            if gh < gl:
-                continue
+            gl = min(n_gc - 1, max(0, g_k - gc_min))
+            gh = max(0, min(n_gc - 1, g_k + rem_bp - gc_min))
             for c_k in range(k_end // 2 + 1):
                 cl = min(c_k, cpg_max)
                 m = (k_gc == g_k) & (k_cpg == c_k)

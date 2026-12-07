@@ -470,3 +470,9 @@ def test_m2_profile_roundtrip_and_fetal_end4_shift(tmp_path):
             2_000, hooks=hooks, seed=2651, enable_latents=False
         )
         assert len(res["r1_codes"]) == 2_000
+
+    # Verify degenerate 1-bin comp (gc_min=0, gc_max=0, cpg_max=0) clamps properly in compute_exact_combined_max
+    w7_deg = np.linspace(0.5, 9.0, N_END7, dtype=np.float64)
+    m_deg, w_deg = compute_exact_combined_max(w7_deg, np.array([[1.0]]), gc_min=0, gc_max=0, cpg_max=0)
+    assert m_deg is not None and np.all(m_deg == 1.0)
+    assert abs(w_deg - 9.0) < 1e-12

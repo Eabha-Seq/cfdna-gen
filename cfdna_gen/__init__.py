@@ -35,6 +35,7 @@ from .calibrate import (
     select_post_pca_rank_cv,
 )
 from .engine import FastCfDNAEngine, GenerationResult
+from .fast_features import FEATURE_BLOCK_SLICES, extract_features_from_fastq, extract_features_from_rendered
 from .generate import CfDNAGenerator
 from .genome import GRCH38_CONTIG_LENGTHS, GRCH38_PAR_REGIONS, PackedGenome
 from .hooks import (
@@ -73,6 +74,9 @@ __all__ = [
     # v2 Ultra-Fast Physics Engine
     "FastCfDNAEngine",
     "GenerationResult",
+    "FEATURE_BLOCK_SLICES",
+    "extract_features_from_fastq",
+    "extract_features_from_rendered",
     "PackedGenome",
     "GRCH38_CONTIG_LENGTHS",
     "GRCH38_PAR_REGIONS",

@@ -471,17 +471,17 @@ def _cpu_worker_plan_render_and_gz(task):
     return cid_out, gz1, gz2, tgz, float(fl.mean()), float(fl.var())
 
 
-def _cpu_worker_render_and_gz(task):
-    """
-    Pure-CPU worker: receives pre-planned chunk arrays `(chunk_id, start_id, gpos, fl, st, cid, sbits)`,
-    slices R1/R2 from mmap genome, applies procedural haplotypes + condition alterations +
-    coupled Q/context errors + adapter read-through + FASTQ ASCII packing + direct in-worker gzip!
-    """
-    chunk_id, start_id, gpos, fl, st, cid, sbits = task
-    genome = _CPU_W_GENOME
-    cfg = _CPU_W_CFG
-    assert genome is not None and cfg is not None
-
+def _render_chunk_sequences_np(
+    gpos: np.ndarray,
+    fl: np.ndarray,
+    st: np.ndarray,
+    cid: np.ndarray,
+    sbits: np.ndarray,
+    genome: PackedGenome,
+    cfg: Dict[str, Any],
+    chunk_id: int,
+) -> Tuple[np.ndarray, np.ndarray, Optional[Tuple[np.ndarray, np.ndarray]]]:
+    """Render `(r1, q1, r2_q)` uint8 base & Phred+33 arrays for one planned chunk."""
     n = len(gpos)
     rl = cfg["read_length"]
     paired = cfg["paired"]
@@ -702,6 +702,24 @@ def _cpu_worker_render_and_gz(task):
 
     r1, q1 = synth_q_err(r1, cfg["q_mean_r1"], cfg["err_scale_r1"], sc1, pg1_mask)
     r2_q = synth_q_err(r2, cfg["q_mean_r2"], cfg["err_scale_r2"], sc2, pg2_mask) if r2 is not None else None
+    return r1, q1, r2_q
+
+
+def _cpu_worker_render_and_gz(task):
+    """
+    Pure-CPU worker: receives pre-planned chunk arrays `(chunk_id, start_id, gpos, fl, st, cid, sbits)`,
+    slices R1/R2 from mmap genome, applies procedural haplotypes + condition alterations +
+    coupled Q/context errors + adapter read-through + FASTQ ASCII packing + direct in-worker gzip!
+    """
+    chunk_id, start_id, gpos, fl, st, cid, sbits = task
+    genome = _CPU_W_GENOME
+    cfg = _CPU_W_CFG
+    assert genome is not None and cfg is not None
+
+    n = len(gpos)
+    rl = cfg["read_length"]
+    contributors: List[ContributorSpec] = cfg["contributors"]
+    r1, q1, r2_q = _render_chunk_sequences_np(gpos, fl, st, cid, sbits, genome, cfg, chunk_id)
 
     # Fused ASCII FASTQ packing (zero-leakage neutral instrument headers)
     hdr = np.frombuffer(cfg["header_prefix"].encode("ascii"), dtype=np.uint8)
@@ -2387,3 +2405,156 @@ class FastCfDNAEngine:
             n_sequences, hooks=hooks, seed=seed, enable_latents=False, fragment_lengths=fragment_lengths
         )
         return res["sequences"]
+
+    def generate_fast_features(
+        self,
+        n_fragments: Optional[int],
+        hooks: Optional[ConditionHooks] = None,
+        seed: int = 42,
+        enable_latents: bool = True,
+        chunk_size: int = 100_000,
+        max_reads: int = 500_000,
+        k: int = 50,
+        sort_by_coord: bool = False,
+        compute_strand_split: bool = False,
+    ) -> Dict[str, Any]:
+        """Dev-only FASTQ-equivalent 862-feature generator (in-memory, zero alignment/disk I/O).
+
+        Executes the exact same planning + rendering sequence as `generate_fastq(..., workers=1)`
+        and computes the 862-dim feature vector via `extract_features_from_rendered`.
+        """
+        from .fast_features import extract_features_from_rendered
+
+        if hooks is None:
+            hooks = ConditionHooks.euploid()
+        hooks.validate()
+        contribs = self._prepare_maternal_carriers(hooks)
+
+        rng = np.random.default_rng(seed)
+        theta_sample, dup_rate = self.profile.sample_cohort_theta(rng, enable_latents=enable_latents)
+        qc_s = self.profile.sample_qc_latents(rng, enable_latents=enable_latents)
+        if n_fragments is None:
+            if qc_s.get("target_fragments") is None:
+                raise ValueError(
+                    "n_fragments=None requires 'log_depth' in profile.qc_latent_names with enable_latents=True"
+                )
+            n_fragments = int(qc_s["target_fragments"])
+        else:
+            n_fragments = int(n_fragments)
+        if enable_latents and "dup_mean" in self.profile.qc_latent_names:
+            dup_rate = float(qc_s["dup_mean"])
+
+        counts = self._allocate_counts(n_fragments, contribs)
+        bin_scales = self.profile.sample_bin_scales(rng, enable_latents=enable_latents)
+        p = self.profile
+        q_sstd = float(getattr(p, "q_sample_std", 0.0))
+        if enable_latents and q_sstd > 0.0:
+            q_delta_r1 = float(rng.normal(0.0, q_sstd))
+            q_delta_r2 = float(q_delta_r1 + rng.normal(0.0, q_sstd * 0.5))
+        else:
+            q_delta_r1 = 0.0
+            q_delta_r2 = 0.0
+
+        female_floor = p.female_chry_floor
+        dosages = [
+            _ExactDosageSampler(
+                self.genome, c, p, female_chry_floor=female_floor, bin_scale_by_contig=bin_scales
+            )
+            for c in contribs
+        ]
+
+        seq_indel_rate = float(qc_s.get("seq_indel_rate", getattr(p, "seq_indel_rate", 0.0)))
+        cfg_dict = {
+            "read_length": p.read_length,
+            "paired": p.paired,
+            "seed": seed,
+            "contributors": contribs,
+            "profile": p,
+            "hooks": hooks,
+            "theta_sample": theta_sample,
+            "dup_rate": dup_rate,
+            "bin_scales": bin_scales,
+            "snp_rate": p.germline_haploid_snp_rate,
+            "indel_rate": float(getattr(p, "germline_indel_rate", 0.0)) + seq_indel_rate,
+            "softclip_3p_rate": float(qc_s.get("softclip_3p_rate", getattr(p, "softclip_3p_rate", 0.0))),
+            "unmapped_rate": float(qc_s.get("unmapped_rate", getattr(p, "unmapped_rate", 0.0))),
+            "repeat_pool": getattr(p, "repeat_pool", None),
+            "repeat_pool_weights": getattr(p, "repeat_pool_weights", None),
+            "repeat_pool_rate": float(qc_s.get("repeat_pool_rate", getattr(p, "repeat_pool_rate", 0.0))),
+            "low_mapq_pool": getattr(p, "low_mapq_pool", None),
+            "low_mapq_weights": getattr(p, "low_mapq_weights", None),
+            "low_mapq_rate": float(qc_s.get("low_mapq_rate", getattr(p, "low_mapq_rate", 0.0))),
+            "pileup_rate": float(qc_s.get("pileup_rate", getattr(p, "pileup_rate", 0.0))),
+            "satellite_divergence_rate": float(getattr(p, "satellite_divergence_rate", 0.0)),
+            "compress": False,
+            "adapter1": p.adapter1[: p.read_length],
+            "adapter2": p.adapter2[: p.read_length],
+            "polyg_rate": float(qc_s.get("polyg_rate", getattr(p, "polyg_rate", 0.0))),
+            "polyg_mode": str(getattr(p, "polyg_mode", "tail")),
+            "transition_prob": p.transition_prob,
+            "ggc_error_boost": p.ggc_error_boost,
+            "q_ar1_rho": p.q_ar1_rho,
+            "q_noise_std": p.q_noise_std,
+            "q_glitch_prob": p.q_glitch_prob,
+            "q_mean_r1": (p.q_mean_r1[: p.read_length] + q_delta_r1).astype(np.float32),
+            "q_mean_r2": (p.q_mean_r2[: p.read_length] + q_delta_r2).astype(np.float32),
+            "err_scale_r1": float(qc_s.get("err_scale_r1", p.err_scale_r1)),
+            "err_scale_r2": float(qc_s.get("err_scale_r2", p.err_scale_r2)),
+            "header_prefix": p.header_prefix,
+            "write_truth": False,
+        }
+
+        rng_perm = np.random.default_rng(seed + 17)
+        gp_list, fl_list, st_list, cid_list, sb_list = [], [], [], [], []
+        for idx, (c, cnt, d) in enumerate(zip(contribs, counts, dosages)):
+            if cnt <= 0:
+                continue
+            gp, fl, st, sb = self._plan_contributor_np(
+                cnt, d, theta_sample, p.e2_cap, c, dup_rate,
+                np.random.default_rng(seed + idx * 7919), hooks.focus_regions,
+                pileup_rate=cfg_dict["pileup_rate"],
+            )
+            gp_list.append(gp)
+            fl_list.append(fl)
+            st_list.append(st)
+            cid_list.append(np.full(len(gp), idx, dtype=np.int32))
+            sb_list.append(sb)
+
+        gpos_all = np.concatenate(gp_list)
+        fl_all = np.concatenate(fl_list)
+        st_all = np.concatenate(st_list)
+        cid_all = np.concatenate(cid_list)
+        sb_all = np.concatenate(sb_list)
+
+        perm = rng_perm.permutation(len(gpos_all))
+        gpos_all, fl_all, st_all, cid_all, sb_all = (
+            gpos_all[perm], fl_all[perm], st_all[perm], cid_all[perm], sb_all[perm],
+        )
+
+        eff_chunk = min(chunk_size, max(8192, n_fragments))
+        r1_parts: List[np.ndarray] = []
+        cid_blk = 0
+        for s0 in range(0, n_fragments, eff_chunk):
+            e0 = min(n_fragments, s0 + eff_chunk)
+            r1_c, _, _ = _render_chunk_sequences_np(
+                gpos_all[s0:e0], fl_all[s0:e0], st_all[s0:e0], cid_all[s0:e0], sb_all[s0:e0],
+                self.genome, cfg_dict, cid_blk,
+            )
+            r1_parts.append(r1_c[:, :k].copy())
+            cid_blk += 1
+
+        r1_k = np.vstack(r1_parts)
+        chrom_ids = None
+        pos0 = None
+        if sort_by_coord:
+            chrom_ids, pos0 = self.genome.locate(gpos_all)
+        return extract_features_from_rendered(
+            r1_k,
+            strand=st_all,
+            chrom_ids=chrom_ids,
+            pos0=pos0,
+            max_reads=max_reads,
+            k=k,
+            sort_by_coord=sort_by_coord,
+            compute_strand_split=compute_strand_split,
+        )

@@ -17,13 +17,16 @@ Provides:
 
 from ._version import __version__
 from .calibrate import (
+    CHM13_SATELLITE_CLASSES,
     ProfileCalibrator,
     assert_zero_leakage,
     build_biophysical_cov_basis,
+    build_chm13_satellite_pool,
     build_grch38_low_mapq_pool,
     build_repeat_pool_from_fasta,
     calibrate_aligner_survival,
     calibrate_post_alignment_theta,
+    classify_censat_bed_name,
     compute_feature_vector,
     evaluate_realism,
     fit_bin_coverage,
@@ -31,6 +34,7 @@ from .calibrate import (
     fit_closed_loop_pipeline_theta,
     fit_pileup_hotspots,
     fit_qc_latents,
+    load_ucsc_cpg_islands,
     log_calibration_inputs,
     select_post_pca_rank_cv,
 )
@@ -165,6 +169,10 @@ __all__ = [
     "select_post_pca_rank_cv",
     "fit_qc_latents",
     "fit_closed_loop_pipeline_theta",
+    "CHM13_SATELLITE_CLASSES",
+    "classify_censat_bed_name",
+    "build_chm13_satellite_pool",
+    "load_ucsc_cpg_islands",
     "build_repeat_pool_from_fasta",
     "build_grch38_low_mapq_pool",
     "fit_pileup_hotspots",

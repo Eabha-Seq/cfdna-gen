@@ -2138,6 +2138,233 @@ def build_repeat_pool_from_fasta(
     return pool, weights.astype(np.float64)
 
 
+CHM13_SATELLITE_CLASSES: Tuple[str, ...] = ("HSAT2", "HSAT3", "alpha", "beta", "other_sat")
+
+
+def classify_censat_bed_name(raw_name: str) -> Optional[str]:
+    """
+    Map a T2T-CHM13 v2.0 CenSat BED annotation name into one of five repeat classes:
+      ``"HSAT2"``, ``"HSAT3"``, ``"alpha"``, ``"beta"``, ``"other_sat"``.
+    Returns ``None`` for non-satellite transition regions (e.g. ``ct``).
+    """
+    pref = raw_name.strip().split("_")[0].split("(")[0].lower()
+    if pref == "hsat2":
+        return "HSAT2"
+    if pref == "hsat3":
+        return "HSAT3"
+    if pref in ("hor", "mon", "dhor"):
+        return "alpha"
+    if pref == "bsat":
+        return "beta"
+    if pref in ("hsat1a", "hsat1b", "gsat", "rdna", "censat"):
+        return "other_sat"
+    return None
+
+
+def build_chm13_satellite_pool(
+    chm13_fasta: Union[str, Path],
+    censat_bed: Union[str, Path],
+    class_fractions: Optional[Dict[str, float]] = None,
+    n_per_class: int = 3000,
+    seq_len: int = 300,
+    seed: int = 42,
+    filter_fn: Optional[Callable[[str, np.ndarray], np.ndarray]] = None,
+) -> Tuple[np.ndarray, np.ndarray, Dict[str, Any]]:
+    """
+    Build a commercially clean satellite repeat pool from public T2T-CHM13 v2.0
+    FASTA + CenSat BED annotations (CC0 1.0 Public Domain; zero patient sequences).
+
+    Samples N-free ``seq_len``-bp windows proportionally to interval span within each
+    requested class (``HSAT2``, ``HSAT3``, ``alpha``, ``beta``, ``other_sat``).
+    Optional ``filter_fn(cls_name, tiles_uint8) -> bool_mask`` can retain only tiles
+    matching a downstream criterion (e.g. GRCh38 MAPQ==0 / unmapped).
+
+    Returns ``(pool_uint8[N, seq_len], weights_float64[N], metadata_dict)``.
+    """
+    fa_path = Path(chm13_fasta)
+    bed_path = Path(censat_bed)
+    seq_len = int(seq_len)
+    n_per_class = int(n_per_class)
+    if seq_len < 50:
+        raise ValueError(f"seq_len must be >= 50, got {seq_len}")
+    if n_per_class <= 0:
+        raise ValueError(f"n_per_class must be > 0, got {n_per_class}")
+
+    if class_fractions is None:
+        fracs = {c: 1.0 / len(CHM13_SATELLITE_CLASSES) for c in CHM13_SATELLITE_CLASSES}
+    else:
+        fracs = {c: max(0.0, float(class_fractions.get(c, 0.0))) for c in CHM13_SATELLITE_CLASSES}
+    active_classes = [c for c in CHM13_SATELLITE_CLASSES if fracs[c] > 0.0]
+    if not active_classes:
+        raise ValueError("At least one satellite class must have a positive fraction")
+
+    bed_opener = gzip.open if bed_path.suffix == ".gz" else open
+    raw_by_chr: Dict[str, List[Tuple[int, int, str]]] = {}
+    tot_bp: Dict[str, int] = {c: 0 for c in active_classes}
+    with bed_opener(bed_path, "rt", encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip() or line.startswith(("track", "browser", "#")):
+                continue
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) < 4:
+                continue
+            cls = classify_censat_bed_name(parts[3])
+            if cls is None or cls not in tot_bp:
+                continue
+            s, e = int(parts[1]), int(parts[2])
+            if e - s < seq_len:
+                continue
+            raw_by_chr.setdefault(normalize_contig_name(parts[0]), []).append((s, e, cls))
+            tot_bp[cls] += e - s
+
+    rng = np.random.default_rng(int(seed))
+    candidates: Dict[str, List[np.ndarray]] = {c: [] for c in active_classes}
+    oversample = 1.5 if filter_fn is None else 3.0
+
+    def _flush_contig(cname: Optional[str], buf: List[bytes]) -> None:
+        if cname is None:
+            return
+        norm = normalize_contig_name(cname)
+        ivs = raw_by_chr.get(norm)
+        if not ivs:
+            return
+        raw = b"".join(buf)
+        if len(raw) < seq_len:
+            return
+        arr = _ASCII_TO_CODE[np.frombuffer(raw, dtype=np.uint8)]
+        arr_len = len(arr)
+        arange_l = np.arange(seq_len, dtype=np.int64)[None, :]
+        for s, e, cls in ivs:
+            s0 = max(0, s)
+            e0 = min(arr_len, e)
+            span = e0 - s0
+            if span < seq_len or tot_bp[cls] <= 0:
+                continue
+            n_want = max(1, int(round(n_per_class * oversample * (span / float(tot_bp[cls])))))
+            starts = rng.integers(s0, e0 - seq_len + 1, size=n_want, dtype=np.int64)
+            sub = arr[starts[:, None] + arange_l]
+            ok = (sub < 4).all(axis=1)
+            if ok.any():
+                candidates[cls].append(sub[ok])
+
+    fa_opener = gzip.open if fa_path.suffix == ".gz" else open
+    cur_name: Optional[str] = None
+    cur_buf: List[bytes] = []
+    with fa_opener(fa_path, "rb") as fh:
+        for line in fh:
+            if not line:
+                continue
+            if line[0] == 62:  # '>'
+                _flush_contig(cur_name, cur_buf)
+                cur_name = line[1:].split()[0].decode("ascii", errors="ignore")
+                cur_buf = []
+            else:
+                cur_buf.append(line.strip())
+    _flush_contig(cur_name, cur_buf)
+
+    rows: List[np.ndarray] = []
+    wts: List[np.ndarray] = []
+    class_counts: Dict[str, int] = {}
+    tot_f = sum(fracs[c] for c in active_classes if candidates[c])
+    if tot_f <= 0.0:
+        return (
+            np.zeros((0, seq_len), dtype=np.uint8),
+            np.zeros(0, dtype=np.float64),
+            {"class_counts": {}, "class_fractions": {}},
+        )
+
+    for c in active_classes:
+        if not candidates[c]:
+            continue
+        arr_c = np.vstack(candidates[c]).astype(np.uint8)
+        arr_c = arr_c[rng.permutation(len(arr_c))]
+        if filter_fn is not None:
+            keep = np.asarray(filter_fn(c, arr_c), dtype=bool)
+            arr_c = arr_c[keep]
+        if len(arr_c) == 0:
+            continue
+        if len(arr_c) > n_per_class:
+            arr_c = arr_c[:n_per_class]
+        rows.append(arr_c)
+        wts.append(np.full(len(arr_c), (fracs[c] / tot_f) / len(arr_c), dtype=np.float64))
+        class_counts[c] = int(len(arr_c))
+
+    if not rows:
+        return (
+            np.zeros((0, seq_len), dtype=np.uint8),
+            np.zeros(0, dtype=np.float64),
+            {"class_counts": {}, "class_fractions": {}},
+        )
+
+    pool = np.ascontiguousarray(np.vstack(rows), dtype=np.uint8)
+    weights = np.concatenate(wts).astype(np.float64)
+    weights /= float(weights.sum())
+    realized_fracs = {c: float(fracs[c] / sum(fracs[k] for k in class_counts)) for c in class_counts}
+    meta = {
+        "source": str(fa_path.name),
+        "annotation": str(bed_path.name),
+        "seq_len": seq_len,
+        "n_rows": int(len(pool)),
+        "class_counts": class_counts,
+        "class_fractions": realized_fracs,
+    }
+    return pool, weights, meta
+
+
+def load_ucsc_cpg_islands(
+    cpg_path: Union[str, Path],
+    genome: PackedGenome,
+    pad_bp: int = 0,
+) -> np.ndarray:
+    """
+    Parse a public UCSC ``cpgIslandExt.txt(.gz)`` table or 3-column BED file and map
+    canonical contigs into sorted, non-overlapping global 0-based ``[M, 2] int64``
+    half-open intervals on ``genome`` (ready for ``FragmentomicsProfile.cgi_intervals_global``).
+    """
+    p = Path(cpg_path)
+    opener = gzip.open if p.suffix == ".gz" else open
+    pad = max(0, int(pad_bp))
+    raw_ivs: List[Tuple[int, int]] = []
+    with opener(p, "rt", encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip() or line.startswith(("#", "track", "browser")):
+                continue
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) < 3:
+                continue
+            # Support both UCSC cpgIslandExt (bin, chrom, start, end, ...) and BED (chrom, start, end, ...)
+            if len(parts) >= 4 and parts[0].isdigit() and parts[2].isdigit() and parts[3].isdigit():
+                chrom, s_str, e_str = parts[1], parts[2], parts[3]
+            elif parts[1].isdigit() and parts[2].isdigit():
+                chrom, s_str, e_str = parts[0], parts[1], parts[2]
+            else:
+                continue
+            norm = normalize_contig_name(chrom)
+            ci = genome._name_to_idx.get(chrom, genome._name_to_idx.get(norm))
+            if ci is None:
+                continue
+            clen = int(genome.lengths[ci])
+            off = int(genome.offsets[ci])
+            s0 = max(0, int(s_str) - pad)
+            e0 = min(clen, int(e_str) + pad)
+            if e0 > s0:
+                raw_ivs.append((off + s0, off + e0))
+
+    if not raw_ivs:
+        return np.zeros((0, 2), dtype=np.int64)
+
+    raw_ivs.sort()
+    merged: List[Tuple[int, int]] = [raw_ivs[0]]
+    for s, e in raw_ivs[1:]:
+        ps, pe = merged[-1]
+        if s <= pe:
+            if e > pe:
+                merged[-1] = (ps, e)
+        else:
+            merged.append((s, e))
+    return np.asarray(merged, dtype=np.int64)
+
+
 def _renormalize_panel_blocks(mu: np.ndarray, clip_hp: bool = False) -> np.ndarray:
     """Renormalize the 5 probability-simplex blocks of the 861-dim feature vector."""
     out = np.asarray(mu, dtype=np.float64).copy()

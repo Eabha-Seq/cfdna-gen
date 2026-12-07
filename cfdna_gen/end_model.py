@@ -1554,6 +1554,7 @@ def fit_joint_end7_comp_flank_table(
     real_dinuc_counts: Optional[np.ndarray] = None,
     fit_dinuc: bool = False,
     dinuc_l2: float = 0.0,
+    real_interior_dinuc16: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Dict[str, Any]]:
     """Joint GPU-accelerated mixture-aware IPF fitting `(w_end7, w_comp, flank_log_weights [, flank_dinuc])`.
 
@@ -1563,6 +1564,11 @@ def fit_joint_end7_comp_flank_table(
       - `"flank"`: uint8 `[N_s, L_flank - 7]` bases at offsets `7..L_flank-1`
       - optional `"base_weight"`: float32 `[N_s]` importance / CGI / pileup weight (defaults to 1.0)
       - optional `"b6"`: uint8 `[N_s]` base at offset 6 (only needed if `fit_dinuc=True`)
+
+    If `real_interior_dinuc16` (shape `(16,)`) is provided (and `fit_dinuc=False`), fits a
+    shared 15-DOF interior dinucleotide log-potential across offsets `6..48` (tiled into
+    `flank_dinuc_log_weights` of shape `(49, 16)`, zero on `0..5`) matching the exact 50-bp
+    sliding-4-mer dinucleotide marginal jointly with `w_end7`, `w_comp`, and `flank_log_weights`.
     """
     import torch
 
@@ -1582,12 +1588,21 @@ def fit_joint_end7_comp_flank_table(
     l_flank = int(rpb.shape[0])
     n_fpos = l_flank - 7
 
+    fit_int_dn16 = real_interior_dinuc16 is not None
+    if fit_dinuc and fit_int_dn16:
+        raise ValueError("Pass either fit_dinuc=True or real_interior_dinuc16, not both")
     if fit_dinuc:
         if real_dinuc_counts is None:
             raise ValueError("real_dinuc_counts is required when fit_dinuc=True")
         rdn = np.asarray(real_dinuc_counts, dtype=np.float64)
         if rdn.shape != (l_flank - 1, 16):
             raise ValueError(f"real_dinuc_counts must have shape {(l_flank - 1, 16)}, got {rdn.shape}")
+    if fit_int_dn16:
+        if l_flank < 50:
+            raise ValueError(f"real_interior_dinuc16 requires l_flank >= 50, got {l_flank}")
+        rdn16 = np.asarray(real_interior_dinuc16, dtype=np.float64)
+        if rdn16.shape != (16,) or float(rdn16.sum()) <= 0.0:
+            raise ValueError(f"real_interior_dinuc16 must be positive shape (16,), got {rdn16.shape}")
 
     active: list[Tuple[str, float, Mapping[str, np.ndarray]]] = []
     for sname, sdict in proposal_samples_by_source.items():
@@ -1646,6 +1661,49 @@ def fit_joint_end7_comp_flank_table(
             dn_t_np = (rdn[6 : l_flank - 1] + alpha) / (rdn[6 : l_flank - 1].sum(axis=1, keepdims=True) + 16.0 * alpha)
             dn_tgt = torch.from_numpy(dn_t_np).to(dev)  # [n_fpos, 16] for pairs (6,7)..(L-2,L-1)
 
+        if fit_int_dn16:
+            dn16_tgt_np = rdn16 / float(rdn16.sum())
+            dn16_tgt = torch.from_numpy(dn16_tgt_np).to(dev)
+            gamma16_t = torch.zeros(16, device=dev, dtype=torch.float64)
+            # Precompute exact uint8 [N_s, 16] interior dinuc counts (steps 6..48, 43 steps)
+            # and 3x-scaled 141-slot kmer4-equivalent dinuc counts (steps 0..48) once per source!
+            # Weights on steps 0..48: [1, 2, 3, ..., 3, 2, 1] (sums to 141 = 47 * 3).
+            int_dn_list = []
+            k4_dn_list = []
+            step_p = 2_000_000
+            end_shifts = (10, 8, 6, 4, 2, 0)
+            end_mults = (1, 2, 3, 3, 3, 3)
+            for _, _, k7_t, _, fl_t, _, b6_t in src_gpu:
+                n_s = int(k7_t.shape[0])
+                icnt = torch.zeros((n_s, 16), device=dev, dtype=torch.uint8)
+                kcnt = torch.zeros((n_s, 16), device=dev, dtype=torch.uint8)
+                for c0 in range(0, n_s, step_p):
+                    c1 = min(n_s, c0 + step_p)
+                    sk7 = k7_t[c0:c1]
+                    sfl = fl_t[c0:c1, :43]  # offsets 7..49 (43 bases)
+                    sb6 = b6_t[c0:c1]
+                    prev_i = torch.cat([sb6.unsqueeze(1), sfl[:, :-1]], dim=1).long()
+                    d_int = (prev_i << 2) | sfl.long()  # [m, 43] for pairs (6,7)..(48,49)
+                    # Interior counts (steps 6..48, uniform weight 1)
+                    for d_i in range(16):
+                        m_int = (d_int == d_i)
+                        icnt[c0:c1, d_i] = m_int.sum(dim=1).to(torch.uint8)
+                        # Exact 141-slot kmer4-matched weight: steps 6..46 get 3, step 47 gets 2, step 48 gets 1
+                        kw = (
+                            m_int[:, :41].sum(dim=1) * 3
+                            + m_int[:, 41].long() * 2
+                            + m_int[:, 42].long()
+                        )
+                        for sh, mult in zip(end_shifts, end_mults):
+                            kw = kw + (((sk7 >> sh) & 15) == d_i).long() * mult
+                        kcnt[c0:c1, d_i] = kw.to(torch.uint8)
+                int_dn_list.append(icnt)
+                k4_dn_list.append(kcnt)
+        else:
+            gamma16_t = None
+            int_dn_list = []
+            k4_dn_list = []
+
         we_t = torch.where(pres_e_t, torch.ones(N_END7, device=dev, dtype=torch.float64), torch.zeros(N_END7, device=dev, dtype=torch.float64))
         wc_t = torch.where(pres_c_t, torch.ones(n_comp, device=dev, dtype=torch.float64), torch.zeros(n_comp, device=dev, dtype=torch.float64))
         beta_t = torch.zeros((n_fpos, 4), device=dev, dtype=torch.float64)
@@ -1687,10 +1745,12 @@ def fit_joint_end7_comp_flank_table(
             wc_f = wc_t.float()
             beta_f = beta_t.float()
             gamma_f = gamma_t.float() if fit_dinuc else None
+            g16_f = gamma16_t.float() if (fit_int_dn16 and gamma16_t is not None) else None
             step_c = 4_000_000
-            for nm, r_s, k7_t, cb_t, fl_t, bw_t, b6_t in src_gpu:
+            for s_i, (nm, r_s, k7_t, cb_t, fl_t, bw_t, b6_t) in enumerate(src_gpu):
                 n_s = int(k7_t.shape[0])
                 w_eff = torch.empty(n_s, device=dev, dtype=torch.float64)
+                icnt_s = int_dn_list[s_i] if fit_int_dn16 else None
                 for c0 in range(0, n_s, step_c):
                     c1 = min(n_s, c0 + step_c)
                     sub_f = fl_t[c0:c1]
@@ -1699,6 +1759,8 @@ def fit_joint_end7_comp_flank_table(
                         prev_all = torch.cat([b6_t[c0:c1].unsqueeze(1), sub_f[:, :-1]], dim=1).long()
                         d16 = (prev_all << 2) | sub_f.long()
                         lf = lf + gamma_f[pos_idx_t, d16].sum(dim=1)
+                    elif fit_int_dn16 and g16_f is not None and icnt_s is not None:
+                        lf = lf + icnt_s[c0:c1].float() @ g16_f
                     w_raw = we_f[k7_t[c0:c1]] * wc_f[cb_t[c0:c1]] * torch.exp(lf)
                     w_eff[c0:c1] = (bw_t[c0:c1] * w_raw).double()
                 z_s = float(w_eff.sum().item())
@@ -1739,7 +1801,7 @@ def fit_joint_end7_comp_flank_table(
                 beta_t = beta_t / (1.0 + flank_l2_f)
             beta_t = beta_t - beta_t.mean(dim=1, keepdim=True)
 
-            # 4. Optional dinucleotide flank gamma[6..L-2, 16]
+            # 4. Optional dinucleotide flank gamma[6..L-2, 16] OR shared 15-DOF interior 16-dinuc
             if fit_dinuc:
                 w_list, _ = _compute_source_weights()
                 mdn = torch.zeros((n_fpos, 16), device=dev, dtype=torch.float64)
@@ -1751,16 +1813,37 @@ def fit_joint_end7_comp_flank_table(
                 if dinuc_l2_f > 0.0:
                     gamma_t = gamma_t / (1.0 + dinuc_l2_f)
                 gamma_t = gamma_t - gamma_t.mean(dim=1, keepdim=True)
+            elif fit_int_dn16 and gamma16_t is not None:
+                w_list, _ = _compute_source_weights()
+                mdn16 = torch.zeros(16, device=dev, dtype=torch.float64)
+                for s_i, (_, _, _, _, _, wn) in enumerate(w_list):
+                    kc = k4_dn_list[s_i]
+                    n_s = int(kc.shape[0])
+                    for c0 in range(0, n_s, 4_000_000):
+                        c1 = min(n_s, c0 + 4_000_000)
+                        mdn16 += kc[c0:c1].double().T @ wn[c0:c1]
+                mdn16 /= mdn16.sum().clamp(min=1e-30)
+                step_g16 = 0.25 * damp * torch.log(torch.maximum(dn16_tgt, eps_t) / torch.maximum(mdn16, eps_t))
+                gamma16_t = gamma16_t + step_g16
+                if dinuc_l2_f > 0.0:
+                    gamma16_t = gamma16_t / (1.0 + dinuc_l2_f)
+                gamma16_t = gamma16_t - gamma16_t.mean()
 
         # Final marginal diagnostics
         w_list, zs = _compute_source_weights()
         me_t = torch.zeros(N_END7, device=dev, dtype=torch.float64)
         mc_t = torch.zeros(n_comp, device=dev, dtype=torch.float64)
         mpb = torch.zeros((n_fpos, 4), device=dev, dtype=torch.float64)
-        for _, k7_t, cb_t, fl_t, _, wn in w_list:
+        mdn16_f = torch.zeros(16, device=dev, dtype=torch.float64)
+        for s_i, (_, k7_t, cb_t, fl_t, _, wn) in enumerate(w_list):
             me_t += torch.bincount(k7_t, weights=wn, minlength=N_END7)
             mc_t += torch.bincount(cb_t, weights=wn, minlength=n_comp)
             _accum_pb(fl_t, wn, mpb)
+            if fit_int_dn16:
+                kc = k4_dn_list[s_i]
+                for c0 in range(0, int(kc.shape[0]), 4_000_000):
+                    c1 = min(int(kc.shape[0]), c0 + 4_000_000)
+                    mdn16_f += kc[c0:c1].double().T @ wn[c0:c1]
         me_t /= me_t.sum().clamp(min=1e-30)
         mc_t /= mc_t.sum().clamp(min=1e-30)
         mpb /= mpb.sum(dim=1, keepdim=True).clamp(min=1e-30)
@@ -1768,6 +1851,10 @@ def fit_joint_end7_comp_flank_table(
         e7_l1 = float((me_t - pe_t).abs().sum().item())
         comp_l1 = float((mc_t - pc_t).abs().sum().item())
         pb_max_err = float((mpb - pb_tgt).abs().max().item())
+        dn16_l1 = 0.0
+        if fit_int_dn16:
+            mdn16_f /= mdn16_f.sum().clamp(min=1e-30)
+            dn16_l1 = float((mdn16_f - dn16_tgt).abs().sum().item())
 
         we_np = we_t.cpu().numpy()
         wc_np = wc_t.cpu().numpy()
@@ -1776,6 +1863,9 @@ def fit_joint_end7_comp_flank_table(
         if fit_dinuc:
             gamma_full = np.zeros((l_flank - 1, 16), dtype=np.float64)
             gamma_full[6 : l_flank - 1, :] = gamma_t.cpu().numpy()
+        elif fit_int_dn16 and gamma16_t is not None:
+            gamma_full = np.zeros((49, 16), dtype=np.float64)
+            gamma_full[6:49, :] = gamma16_t.cpu().numpy()[None, :]
         else:
             gamma_full = np.zeros((0, 0), dtype=np.float64)
 
@@ -1790,10 +1880,11 @@ def fit_joint_end7_comp_flank_table(
         zs = {k: v / wc_s for k, v in zs.items()}
     wc_2d = wc_np.reshape(n_gc, n_cpg)
 
+    has_gamma_out = bool(fit_dinuc or fit_int_dn16)
     _, w_max_dp = compute_exact_combined_max(
         we_np, wc_2d, gc_min=gc_min, gc_max=gc_max, cpg_max=cpg_max,
         flank_log_weights=beta_full,
-        flank_dinuc_log_weights=gamma_full if fit_dinuc else None,
+        flank_dinuc_log_weights=gamma_full if has_gamma_out else None,
     )
     per_src_dp_acc = {nm: round(float(zs[nm] / w_max_dp), 6) for nm, _, _ in active}
     mix_dp_acc = sum(r_s * (zs[nm] / w_max_dp) for nm, r_s, _ in active)
@@ -1805,6 +1896,7 @@ def fit_joint_end7_comp_flank_table(
         "n_comp_total": n_comp,
         "l_flank": l_flank,
         "fit_dinuc": bool(fit_dinuc),
+        "fit_interior_dinuc16": bool(fit_int_dn16),
         "flank_l2": flank_l2_f,
         "gc_min": int(gc_min),
         "gc_max": int(gc_max),
@@ -1812,12 +1904,14 @@ def fit_joint_end7_comp_flank_table(
         "w_end7_max": round(float(we_np.max()), 6),
         "w_comp_max": round(float(wc_2d.max()), 6),
         "flank_beta_abs_max": round(float(np.abs(beta_full).max()), 6),
+        "interior_dinuc16_abs_max": round(float(np.abs(gamma_full).max()), 6) if fit_int_dn16 else 0.0,
         "w_max_true_dp": round(float(w_max_dp), 6),
         "expected_dp_accept_rate_by_source": per_src_dp_acc,
         "expected_dp_accept_rate_mixture": round(float(mix_dp_acc), 6),
         "ipf_end7_l1_err": round(e7_l1, 8),
         "ipf_comp_l1_err": round(comp_l1, 8),
         "ipf_posbase_max_abs_err": round(pb_max_err, 8),
+        "ipf_interior_dinuc16_l1_err": round(dn16_l1, 8),
         "source_rates": {nm: round(r_s, 6) for nm, r_s, _ in active},
     }
     return we_np, wc_2d, beta_full, gamma_full, diag

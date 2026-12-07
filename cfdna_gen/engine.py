@@ -1055,6 +1055,67 @@ def _sample_accepted_unmapped_np(
     return np.vstack(acc_parts)[:k_u], 0
 
 
+def _sample_polyg_early_np(
+    k_ep: int,
+    rl: int,
+    start_probs: np.ndarray,
+    acc_spec: Optional[_ExactAcceptanceSpec],
+    rng: np.random.Generator,
+    max_loops_cfg: Optional[int] = None,
+) -> Tuple[np.ndarray, np.ndarray, int]:
+    """Sample `k_ep` early-onset NextSeq empty-cluster poly-G reads under exact `W(x)/W_max_true`.
+
+    Each read retains `s` uniform random early-cycle bases (`s ~ start_probs`, typically `0..5`)
+    followed by pure `'G'` (`2`) across `s..rl`, matching NextSeq two-channel dark-cycle poly-G.
+    When `acc_spec` is active, every emitted read is scored under exact `W(x)/W_max_true` (0 unscored).
+    """
+    probs = np.asarray(start_probs, dtype=np.float64).reshape(-1)
+    if len(probs) == 0 or float(probs.sum()) <= 0.0:
+        probs = np.array([0.22, 0.48, 0.10, 0.09, 0.07, 0.04], dtype=np.float64)
+    probs = np.maximum(probs, 0.0)
+    probs = probs / float(probs.sum())
+    cdf = np.cumsum(probs)
+    n_s = len(probs)
+    pos_grid = np.arange(rl, dtype=np.int64)[None, :]
+
+    if acc_spec is None:
+        s_draw = np.clip(np.searchsorted(cdf, rng.random(k_ep), side="right"), 0, n_s - 1)
+        out = np.full((k_ep, rl), 2, dtype=np.uint8)
+        if n_s > 1:
+            pref = rng.integers(0, 4, size=(k_ep, min(n_s - 1, rl)), dtype=np.uint8)
+            m_p = pos_grid[:, : pref.shape[1]] < s_draw[:, None]
+            out[:, : pref.shape[1]] = np.where(m_p, pref, np.uint8(2))
+        return out, s_draw.astype(np.int64), k_ep
+
+    kv = min(rl, acc_spec.k_valid)
+    batch = max(512, min(65_536, k_ep * 48))
+    max_loops = max(64, int(max_loops_cfg)) if max_loops_cfg is not None else 512
+    acc_seqs: List[np.ndarray] = []
+    acc_s: List[np.ndarray] = []
+    have = 0
+    for _ in range(max_loops):
+        s_b = np.clip(np.searchsorted(cdf, rng.random(batch), side="right"), 0, n_s - 1)
+        cand = np.full((batch, rl), 2, dtype=np.uint8)
+        if n_s > 1:
+            pw = min(n_s - 1, rl)
+            pref = rng.integers(0, 4, size=(batch, pw), dtype=np.uint8)
+            cand[:, :pw] = np.where(pos_grid[:, :pw] < s_b[:, None], pref, np.uint8(2))
+        w = _eval_exact_weight_np(cand[:, :kv], acc_spec)
+        keep = (w > 0.0) & (rng.random(batch) < (w / acc_spec.w_max_true))
+        if keep.any():
+            acc_seqs.append(cand[keep])
+            acc_s.append(s_b[keep])
+            have += int(keep.sum())
+            if have >= k_ep:
+                break
+    if have < k_ep:
+        raise RuntimeError(
+            f"Early-onset poly-G exact rejection sampling exhausted loop budget ({have}/{k_ep} accepted); "
+            "refusing to emit unscored reads."
+        )
+    return np.vstack(acc_seqs)[:k_ep], np.concatenate(acc_s)[:k_ep].astype(np.int64), 0
+
+
 def _apply_seq_pool_np(
     r1: np.ndarray,
     r2: Optional[np.ndarray],
@@ -1579,6 +1640,8 @@ def _render_chunk_sequences_np(
     # 2-color poly-G artifact injection under exact acceptance when `acc_spec` is active
     polyg_rate = float(cfg["polyg_rate"])
     polyg_mode = str(cfg.get("polyg_mode", "tail"))
+    polyg_early_rate = float(cfg.get("polyg_early_rate", 0.0))
+    polyg_early_probs = cfg.get("polyg_early_start_probs", None)
     pg1_mask = None
     pg2_mask = None
     if polyg_rate > 0.0:
@@ -1600,7 +1663,11 @@ def _render_chunk_sequences_np(
             else:
                 pg1_mask = np.zeros((n, rl), dtype=bool)
                 idx_p = np.nonzero(pg_m)[0]
-                lo_pg = max(acc_spec.k_end if acc_spec is not None else 1, rl // 2)
+                lo_pg = (
+                    max(50, rl // 2)
+                    if (polyg_early_rate > 0.0 and rl > 54)
+                    else max(acc_spec.k_end if acc_spec is not None else 1, rl // 2)
+                )
                 hi_pg = max(lo_pg + 1, rl - 4)
                 p_starts = rng.integers(lo_pg, hi_pg, size=len(idx_p))
                 if acc_spec is not None and (acc_spec.w_comp is not None or acc_spec.has_flank):
@@ -1636,6 +1703,27 @@ def _render_chunk_sequences_np(
                     for ri, s0 in zip(idx_p, p_starts):
                         r2[ri, int(s0) :] = 2
                         pg2_mask[ri, int(s0) :] = True
+
+    if polyg_early_rate > 0.0:
+        ep_m = rng.random(n) < polyg_early_rate
+        if ep_m.any():
+            idx_ep = np.nonzero(ep_m)[0]
+            ep_seqs, ep_s, ep_unsc = _sample_polyg_early_np(
+                len(idx_ep), rl, polyg_early_probs, acc_spec, rng, max_loops_cfg=max_loops_cfg
+            )
+            if counters is not None and ep_unsc > 0:
+                counters["n_unscored_reads"] = counters.get("n_unscored_reads", 0) + ep_unsc
+            if pg1_mask is None:
+                pg1_mask = np.zeros((n, rl), dtype=bool)
+            for j_e, ri in enumerate(idx_ep):
+                r1[ri] = ep_seqs[j_e]
+                pg1_mask[ri, int(ep_s[j_e]) :] = True
+            if r2 is not None:
+                if pg2_mask is None:
+                    pg2_mask = np.zeros((n, rl), dtype=bool)
+                for j_e, ri in enumerate(idx_ep):
+                    r2[ri] = ep_seqs[j_e]
+                    pg2_mask[ri, int(ep_s[j_e]) :] = True
 
     # Realistic unmapped reads (CpG-depleted human Markov-1 background under exact acceptance)
     unmapped_rate = float(cfg.get("unmapped_rate", 0.0))
@@ -3765,6 +3853,7 @@ class FastCfDNAEngine:
             "low_mapq_rate": float(qc_s["low_mapq_rate"]),
             "pileup_rate": float(qc_s["pileup_rate"]),
             "polyg_rate": float(qc_s["polyg_rate"]),
+            "polyg_early_rate": float(qc_s.get("polyg_early_rate", getattr(self.profile, "polyg_early_rate", 0.0))),
             "err_scale_r1": float(qc_s["err_scale_r1"]),
             "err_scale_r2": float(qc_s["err_scale_r2"]),
             "seq_indel_rate": float(qc_s["seq_indel_rate"]),
@@ -3936,6 +4025,11 @@ class FastCfDNAEngine:
         err_scale_r2 = float(qc.get("err_scale_r2", p.err_scale_r2))
         polyg_rate = float(qc.get("polyg_rate", getattr(p, "polyg_rate", 0.0)))
         polyg_mode = str(getattr(p, "polyg_mode", "tail"))
+        polyg_early_rate = float(qc.get("polyg_early_rate", getattr(p, "polyg_early_rate", 0.0)))
+        polyg_early_probs = np.asarray(
+            getattr(p, "polyg_early_start_probs", np.array([0.22, 0.48, 0.10, 0.09, 0.07, 0.04], dtype=np.float64)),
+            dtype=np.float64,
+        )
 
         hdr_bytes = p.header_prefix.encode("ascii")
         hlen = len(hdr_bytes)
@@ -4594,7 +4688,11 @@ class FastCfDNAEngine:
                             if r2 is not None:
                                 r2[pg_m, :] = 2
                         else:
-                            lo_pg = max(k_end_gpu if acc_spec_gpu is not None else 1, rl // 2)
+                            lo_pg = (
+                                max(50, rl // 2)
+                                if (polyg_early_rate > 0.0 and rl > 54)
+                                else max(k_end_gpu if acc_spec_gpu is not None else 1, rl // 2)
+                            )
                             hi_pg = max(lo_pg + 1, rl - 4)
                             p_starts = torch.randint(lo_pg, hi_pg, (n,), device=device, generator=gen)
                             if acc_spec_gpu is not None and (acc_spec_gpu.w_comp is not None or acc_spec_gpu.has_flank):
@@ -4631,6 +4729,29 @@ class FastCfDNAEngine:
                             if r2 is not None:
                                 pg2_mask = pg1_mask
                                 r2 = torch.where(pg2_mask, torch.tensor(2, device=device, dtype=torch.uint8), r2)
+
+                if polyg_early_rate > 0.0:
+                    ep_m = torch.rand(n, device=device, generator=gen) < polyg_early_rate
+                    if ep_m.any():
+                        idx_ep = torch.nonzero(ep_m, as_tuple=False).squeeze(1)
+                        k_ep = int(idx_ep.numel())
+                        rng_ep = np.random.default_rng(seed + start + 61337)
+                        ep_seqs, ep_s, ep_unsc = _sample_polyg_early_np(
+                            k_ep, rl, polyg_early_probs, acc_spec_gpu, rng_ep, max_loops_cfg=max_loops_cfg_gpu
+                        )
+                        n_unscored_gpu += int(ep_unsc)
+                        ep_t = torch.from_numpy(ep_seqs).to(device=device, dtype=torch.uint8)
+                        ep_s_t = torch.from_numpy(ep_s).to(device=device, dtype=torch.long)
+                        r1[idx_ep] = ep_t
+                        ep_sub_m = r_idx.unsqueeze(0) >= ep_s_t.unsqueeze(1)
+                        if pg1_mask is None:
+                            pg1_mask = torch.zeros((n, rl), device=device, dtype=torch.bool)
+                        pg1_mask[idx_ep] = ep_sub_m
+                        if r2 is not None:
+                            r2[idx_ep] = ep_t
+                            if pg2_mask is None:
+                                pg2_mask = torch.zeros((n, rl), device=device, dtype=torch.bool)
+                            pg2_mask[idx_ep] = ep_sub_m
 
                 def _sample_unmapped_gpu(k_u: int):
                     nonlocal n_unscored_gpu
@@ -4997,6 +5118,11 @@ class FastCfDNAEngine:
             "adapter2": p.adapter2[: p.read_length],
             "polyg_rate": float(qc.get("polyg_rate", getattr(p, "polyg_rate", 0.0))),
             "polyg_mode": str(getattr(p, "polyg_mode", "tail")),
+            "polyg_early_rate": float(qc.get("polyg_early_rate", getattr(p, "polyg_early_rate", 0.0))),
+            "polyg_early_start_probs": np.asarray(
+                getattr(p, "polyg_early_start_probs", np.array([0.22, 0.48, 0.10, 0.09, 0.07, 0.04], dtype=np.float64)),
+                dtype=np.float64,
+            ),
             "transition_prob": p.transition_prob,
             "ggc_error_boost": p.ggc_error_boost,
             "err_ctx_rate": getattr(p, "err_ctx_rate", None),
@@ -5453,6 +5579,11 @@ class FastCfDNAEngine:
             "adapter2": p.adapter2[: p.read_length],
             "polyg_rate": float(qc_s.get("polyg_rate", getattr(p, "polyg_rate", 0.0))),
             "polyg_mode": str(getattr(p, "polyg_mode", "tail")),
+            "polyg_early_rate": float(qc_s.get("polyg_early_rate", getattr(p, "polyg_early_rate", 0.0))),
+            "polyg_early_start_probs": np.asarray(
+                getattr(p, "polyg_early_start_probs", np.array([0.22, 0.48, 0.10, 0.09, 0.07, 0.04], dtype=np.float64)),
+                dtype=np.float64,
+            ),
             "transition_prob": p.transition_prob,
             "ggc_error_boost": p.ggc_error_boost,
             "err_ctx_rate": getattr(p, "err_ctx_rate", None),

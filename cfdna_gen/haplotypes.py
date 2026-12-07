@@ -342,3 +342,284 @@ def apply_procedural_haplotypes_torch(
     )
     out_alt = comp_lut[alt_b.long()] if is_rev else alt_b
     return torch.where(is_snp, out_alt, bases)
+
+
+class SampleHaplotypeTable:
+    """Deterministic zero-patient-data per-sample haploid SNP tables for pre-acceptance germline scoring.
+
+    Generates exact sorted ``(snp_pos, snp_alt)`` arrays for the 4 haploid genomes
+    ``(H_m1, H_m2, H_p1, H_p2)`` via geometric inter-SNP spacing (~65 ms total on GRCh38,
+    bit-identical between CPU and CUDA). Allows O(1) ``searchsorted`` per read during
+    pre-acceptance rejection sampling AND identical allele rendering on full R1/R2 reads.
+    """
+
+    def __init__(
+        self,
+        genome: PackedGenome,
+        sample_seed: int,
+        haploid_snp_rate: float = 0.000915,
+        n_haplotypes: int = 4,
+    ) -> None:
+        self.total_length = int(genome.total_length)
+        self.sample_seed = int(sample_seed)
+        self.haploid_snp_rate = float(haploid_snp_rate)
+        self._hap_pos: List[np.ndarray] = []
+        self._hap_alt: List[np.ndarray] = []
+        self._gpu_cache: dict = {}
+
+        if self.haploid_snp_rate <= 0.0 or self.total_length <= 0:
+            for _ in range(4):
+                self._hap_pos.append(np.empty(0, dtype=np.int64))
+                self._hap_alt.append(np.empty(0, dtype=np.uint8))
+            return
+
+        p = min(max(self.haploid_snp_rate, 1e-12), 0.5)
+        log1mp = float(np.log1p(-p))
+        codes = genome.codes
+        n_build = max(1, min(4, int(n_haplotypes)))
+
+        for hid in range(4):
+            if hid >= n_build:
+                self._hap_pos.append(np.empty(0, dtype=np.int64))
+                self._hap_alt.append(np.empty(0, dtype=np.uint8))
+                continue
+            h_seed = (self.sample_seed * 1664525 + _HAP_ADDS[hid] * (hid + 1)) & 0xFFFFFFFFFFFFFFFF
+            rng = np.random.default_rng(h_seed)
+            n_est = int(self.total_length * p * 1.015) + 4096
+            u = rng.random(n_est, dtype=np.float32)
+            np.maximum(u, np.float32(1e-7), out=u)
+            gaps = np.floor(np.log(u) / np.float32(log1mp)).astype(np.int64) + 1
+            pos = np.cumsum(gaps) - 1
+            # Extend if geometric sum fell short of total_length
+            while len(pos) == 0 or int(pos[-1]) < self.total_length - 1:
+                base_off = int(pos[-1]) + 1 if len(pos) > 0 else 0
+                u2 = rng.random(max(4096, int((self.total_length - base_off) * p * 1.1) + 1024), dtype=np.float32)
+                np.maximum(u2, np.float32(1e-7), out=u2)
+                g2 = np.floor(np.log(u2) / np.float32(log1mp)).astype(np.int64) + 1
+                p2 = base_off + np.cumsum(g2) - 1
+                pos = np.concatenate([pos, p2]) if len(pos) > 0 else p2
+            pos = pos[pos < self.total_length]
+            if len(pos) == 0:
+                self._hap_pos.append(np.empty(0, dtype=np.int64))
+                self._hap_alt.append(np.empty(0, dtype=np.uint8))
+                continue
+            ref_b = np.asarray(codes[pos], dtype=np.uint8)
+            valid = ref_b < 4
+            pos = np.ascontiguousarray(pos[valid], dtype=np.int64)
+            ref_b = ref_b[valid]
+            if len(pos) == 0:
+                self._hap_pos.append(np.empty(0, dtype=np.int64))
+                self._hap_alt.append(np.empty(0, dtype=np.uint8))
+                continue
+            # Human germline Ti/Tv ~2.1 (70% transition, 15% tv1, 15% tv2)
+            u_alt = rng.random(len(pos), dtype=np.float32)
+            alt_b = np.where(
+                u_alt < np.float32(0.70),
+                _TI_LUT_NP[ref_b],
+                np.where(u_alt < np.float32(0.85), _TV1_LUT_NP[ref_b], _TV2_LUT_NP[ref_b]),
+            ).astype(np.uint8)
+            self._hap_pos.append(pos)
+            self._hap_alt.append(alt_b)
+
+    @staticmethod
+    def _merge_sorted(
+        p_a: np.ndarray, a_a: np.ndarray, p_b: np.ndarray, a_b: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        if len(p_a) == 0:
+            return p_b, a_b
+        if len(p_b) == 0:
+            return p_a, a_a
+        p = np.concatenate([p_a, p_b])
+        a = np.concatenate([a_a, a_b])
+        order = np.argsort(p, kind="mergesort")
+        return np.ascontiguousarray(p[order], dtype=np.int64), np.ascontiguousarray(a[order], dtype=np.uint8)
+
+    def _recomb_pair(self, even_hid: int, odd_hid: int) -> Tuple[np.ndarray, np.ndarray]:
+        p0, a0 = self._hap_pos[even_hid], self._hap_alt[even_hid]
+        p1, a1 = self._hap_pos[odd_hid], self._hap_alt[odd_hid]
+        m0 = ((p0 // 20_000_000) & 1) == 0
+        m1 = ((p1 // 20_000_000) & 1) == 1
+        return self._merge_sorted(p0[m0], a0[m0], p1[m1], a1[m1])
+
+    def _apply_upd_override(
+        self,
+        base_pos: np.ndarray,
+        base_alt: np.ndarray,
+        upd_intervals_global: List[Tuple[int, int, str]],
+        copy_idx: int,
+        recomb_pos: np.ndarray,
+        recomb_alt: np.ndarray,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        if not upd_intervals_global:
+            return base_pos, base_alt
+        keep = np.ones(len(base_pos), dtype=bool)
+        add_p: List[np.ndarray] = []
+        add_a: List[np.ndarray] = []
+        for gs, ge, orig in upd_intervals_global:
+            keep &= ~((base_pos >= gs) & (base_pos < ge))
+            if orig == "paternal":
+                sp, sa = self._hap_pos[2], self._hap_alt[2]
+            elif orig == "maternal_iso":
+                sp, sa = recomb_pos, recomb_alt
+            else:  # maternal_het
+                hid = copy_idx & 1
+                sp, sa = self._hap_pos[hid], self._hap_alt[hid]
+            m_in = (sp >= gs) & (sp < ge)
+            if m_in.any():
+                add_p.append(sp[m_in])
+                add_a.append(sa[m_in])
+        p_out = base_pos[keep]
+        a_out = base_alt[keep]
+        for sp, sa in zip(add_p, add_a):
+            p_out, a_out = self._merge_sorted(p_out, a_out, sp, sa)
+        return p_out, a_out
+
+    def copy_tables_for_contributor(
+        self,
+        contributor: ContributorSpec,
+        genome: PackedGenome,
+    ) -> List[Tuple[np.ndarray, np.ndarray]]:
+        """Return list of `(snp_pos, snp_alt)` sorted arrays — one per Mendelian haplotype copy."""
+        slot = int(contributor.haplotype_slot)
+        upd_global: List[Tuple[int, int, str]] = []
+        for u in contributor.upd_intervals:
+            if genome.has_contig(u.chrom):
+                gs = genome.global_pos(u.chrom, max(0, u.start))
+                ge = genome.global_pos(u.chrom, min(u.end, genome.contig_length(u.chrom)))
+                if ge > gs:
+                    upd_global.append((gs, ge, u.origin))
+
+        if slot in (0, 4):
+            copies = [(self._hap_pos[0], self._hap_alt[0]), (self._hap_pos[1], self._hap_alt[1])]
+        elif slot == 1:
+            rec_p, rec_a = self._recomb_pair(0, 1)
+            copies = [(rec_p, rec_a), (self._hap_pos[2], self._hap_alt[2])]
+        elif slot == 2:
+            rec_p, rec_a = self._recomb_pair(0, 1)
+            copies = [(rec_p, rec_a), (self._hap_pos[2], self._hap_alt[2]), (self._hap_pos[3], self._hap_alt[3])]
+        else:
+            rec_p, rec_a = self._recomb_pair(1, 0)
+            copies = [(rec_p, rec_a), (self._hap_pos[3], self._hap_alt[3])]
+
+        if upd_global:
+            rec_p, rec_a = self._recomb_pair(0, 1)
+            copies = [
+                self._apply_upd_override(cp, ca, upd_global, ci, rec_p, rec_a)
+                for ci, (cp, ca) in enumerate(copies)
+            ]
+        return copies
+
+    def copy_tables_torch(
+        self,
+        contributor: ContributorSpec,
+        genome: PackedGenome,
+        device,
+    ) -> List[Tuple[object, object]]:
+        import torch
+
+        key = (contributor.name, int(contributor.haplotype_slot), len(contributor.upd_intervals), str(device))
+        if key not in self._gpu_cache:
+            copies_np = self.copy_tables_for_contributor(contributor, genome)
+            self._gpu_cache[key] = [
+                (torch.from_numpy(cp).to(device=device), torch.from_numpy(ca).to(device=device))
+                for cp, ca in copies_np
+            ]
+        return self._gpu_cache[key]
+
+
+def apply_copy_snps_window_np(
+    seq: np.ndarray,
+    p5: np.ndarray,
+    st: np.ndarray,
+    snp_pos: np.ndarray,
+    snp_alt: np.ndarray,
+) -> np.ndarray:
+    """Apply sorted haploid SNPs `(snp_pos, snp_alt)` in-place onto read-oriented `[N, K]` uint8 `seq`.
+
+    `st == True`: base `j` is at `p5 + j` (`+` strand).
+    `st == False`: base `j` is at `p5 - j` (`-` strand, reverse-complemented).
+    Uses a single `searchsorted` per read; fast O(log M) with zero hashing overhead.
+    """
+    m = len(snp_pos)
+    if m == 0 or seq.size == 0:
+        return seq
+    k = int(seq.shape[1])
+    lo = np.where(st, p5, p5 - (k - 1))
+    hi = np.where(st, p5 + (k - 1), p5)
+    idx0 = np.searchsorted(snp_pos, lo, side="left")
+    r = 0
+    while True:
+        idx = idx0 + r
+        in_b = idx < m
+        if not in_b.any():
+            break
+        hit = np.zeros(len(p5), dtype=bool)
+        ib_i = np.nonzero(in_b)[0]
+        hit[ib_i] = snp_pos[idx[ib_i]] <= hi[ib_i]
+        if not hit.any():
+            break
+        ai = np.nonzero(hit)[0]
+        g = snp_pos[idx[ai]]
+        alt_p = snp_alt[idx[ai]]
+        j = np.where(st[ai], g - p5[ai], p5[ai] - g)
+        valid_j = (j >= 0) & (j < k)
+        if valid_j.any():
+            ai = ai[valid_j]
+            j = j[valid_j]
+            alt_p = alt_p[valid_j]
+            not_n = seq[ai, j] < 4
+            if not_n.any():
+                ai = ai[not_n]
+                j = j[not_n]
+                alt_p = alt_p[not_n]
+                seq[ai, j] = np.where(st[ai], alt_p, COMPLEMENT_LUT[alt_p])
+        r += 1
+    return seq
+
+
+def apply_copy_snps_window_torch(
+    seq,
+    p5,
+    st,
+    snp_pos_t,
+    snp_alt_t,
+):
+    """GPU PyTorch twin of `apply_copy_snps_window_np` (in-place on `[N, K]` uint8 tensor)."""
+    import torch
+
+    m = int(snp_pos_t.numel())
+    if m == 0 or seq.numel() == 0:
+        return seq
+    device = seq.device
+    k = int(seq.shape[1])
+    comp_lut = torch.tensor([3, 2, 1, 0, 4], device=device, dtype=torch.uint8)
+    lo = torch.where(st, p5, p5 - (k - 1))
+    hi = torch.where(st, p5 + (k - 1), p5)
+    idx0 = torch.searchsorted(snp_pos_t, lo, right=False)
+    r = 0
+    while True:
+        idx = idx0 + r
+        in_b = idx < m
+        if not in_b.any():
+            break
+        safe_idx = idx.clamp(max=m - 1)
+        hit = in_b & (snp_pos_t[safe_idx] <= hi)
+        if not hit.any():
+            break
+        ai = torch.nonzero(hit, as_tuple=False).squeeze(1)
+        g = snp_pos_t[idx[ai]]
+        alt_p = snp_alt_t[idx[ai]]
+        j = torch.where(st[ai], g - p5[ai], p5[ai] - g)
+        valid_j = (j >= 0) & (j < k)
+        if valid_j.any():
+            ai = ai[valid_j]
+            j = j[valid_j]
+            alt_p = alt_p[valid_j]
+            not_n = seq[ai, j] < 4
+            if not_n.any():
+                ai = ai[not_n]
+                j = j[not_n]
+                alt_p = alt_p[not_n]
+                seq[ai, j] = torch.where(st[ai], alt_p, comp_lut[alt_p.long()])
+        r += 1
+    return seq

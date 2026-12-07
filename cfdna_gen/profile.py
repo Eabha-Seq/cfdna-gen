@@ -258,6 +258,10 @@ class FragmentomicsProfile:
     err_scale_r2: float = 2.0
     ggc_error_boost: float = 2.5
     transition_prob: float = 0.28  # Illumina SBS errors are transversion-biased; germline SNPs remain Ti/Tv ~2.1
+    # M3.0 context-dependent substitution error model (trinuc [64] x read cycle [rl] x alt CDF [64, 4])
+    err_ctx_rate: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))
+    err_pos_rate: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))
+    err_ctx_sub_cdf: np.ndarray = field(default_factory=lambda: np.zeros((0, 4), dtype=np.float32))
     polyg_rate: float = 0.00005
     polyg_mode: str = "tail"  # "tail" = realistic low-Q 3' poly-G tail; "full" = legacy full-read G
     germline_haploid_snp_rate: float = 0.000915  # ~0.14% diploid SNP density, Ti/Tv ~2.1
@@ -618,6 +622,9 @@ class FragmentomicsProfile:
             "cgi_intervals_global": np.asarray(self.cgi_intervals_global, dtype=np.int64),
             "q_mean_r1": self.q_mean_r1.astype(np.float32),
             "q_mean_r2": self.q_mean_r2.astype(np.float32),
+            "err_ctx_rate": np.asarray(self.err_ctx_rate, dtype=np.float32),
+            "err_pos_rate": np.asarray(self.err_pos_rate, dtype=np.float32),
+            "err_ctx_sub_cdf": np.asarray(self.err_ctx_sub_cdf, dtype=np.float32),
             "adapter1": self.adapter1.astype(np.uint8),
             "adapter2": self.adapter2.astype(np.uint8),
             "bin_cov_std": self.bin_cov_std.astype(np.float64),
@@ -808,6 +815,21 @@ class FragmentomicsProfile:
             if "cgi_intervals_global" in arrs.files
             else np.zeros((0, 2), dtype=np.int64)
         )
+        err_ctx_rate = (
+            arrs["err_ctx_rate"].astype(np.float32)
+            if "err_ctx_rate" in arrs.files
+            else np.zeros(0, dtype=np.float32)
+        )
+        err_pos_rate = (
+            arrs["err_pos_rate"].astype(np.float32)
+            if "err_pos_rate" in arrs.files
+            else np.zeros(0, dtype=np.float32)
+        )
+        err_ctx_sub_cdf = (
+            arrs["err_ctx_sub_cdf"].astype(np.float32)
+            if "err_ctx_sub_cdf" in arrs.files
+            else np.zeros((0, 4), dtype=np.float32)
+        )
         return cls(
             name=meta["name"],
             platform=meta["platform"],
@@ -875,6 +897,9 @@ class FragmentomicsProfile:
             err_scale_r2=float(meta.get("err_scale_r2", 1.15)),
             ggc_error_boost=float(meta.get("ggc_error_boost", 2.5)),
             transition_prob=float(meta.get("transition_prob", 0.28)),
+            err_ctx_rate=err_ctx_rate,
+            err_pos_rate=err_pos_rate,
+            err_ctx_sub_cdf=err_ctx_sub_cdf,
             polyg_rate=float(meta.get("polyg_rate", 0.00005)),
             polyg_mode=str(meta.get("polyg_mode", "tail")),
             germline_haploid_snp_rate=float(meta.get("germline_haploid_snp_rate", 0.000915)),

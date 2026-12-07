@@ -2365,6 +2365,115 @@ def load_ucsc_cpg_islands(
     return np.asarray(merged, dtype=np.int64)
 
 
+def fit_context_error_model(
+    tri_obs_seqerr: np.ndarray,
+    pos_obs_seqerr: np.ndarray,
+    pos_obs_all: np.ndarray,
+    q_mean: np.ndarray,
+    *,
+    tri_obs_all: Optional[np.ndarray] = None,
+    q_noise_std: float = 2.0,
+    q_ar1_rho: float = 0.35,
+    q_glitch_prob: float = 0.006,
+    pseudocount: float = 1.0,
+    n_q_mc: int = 100_000,
+    seed: int = 26300,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, float, Dict[str, Any]]:
+    """
+    Fit a trinucleotide-context x read-position substitution error model strictly from
+    HQ mismatch count tables (`tri_obs_seqerr[64, 4]`, optional `tri_obs_all[64, 4]`,
+    `pos_obs_seqerr[rl, 4, 4]`, `pos_obs_all[rl, 4, 4]`) and the profile's Phred Q curve (`q_mean[rl]`).
+
+    Returns ``(err_ctx_rate[64], err_pos_rate[rl], err_ctx_sub_cdf[64, 4], err_scale, diag)``.
+    """
+    tri_e = np.asarray(tri_obs_seqerr, dtype=np.float64)
+    tri_a = np.asarray(tri_obs_all, dtype=np.float64) if tri_obs_all is not None else tri_e
+    pos_e = np.asarray(pos_obs_seqerr, dtype=np.float64)
+    pos_a = np.asarray(pos_obs_all, dtype=np.float64)
+    qm = np.asarray(q_mean, dtype=np.float32)
+    rl = len(qm)
+    if tri_e.shape != (64, 4) or tri_a.shape != (64, 4):
+        raise ValueError(f"tri_obs arrays must have shape (64, 4), got {tri_e.shape} / {tri_a.shape}")
+    if pos_e.shape != (rl, 4, 4) or pos_a.shape != (rl, 4, 4):
+        raise ValueError(f"pos_obs arrays must have shape ({rl}, 4, 4), got {pos_e.shape} / {pos_a.shape}")
+
+    # 1. Context-dependent relative error rate & conditional substitution CDF
+    ctx_tot = tri_a.sum(axis=1)
+    ctx_mm = np.array([tri_e[t].sum() - tri_e[t, (t >> 2) & 3] for t in range(64)], dtype=np.float64)
+    mean_rate = float(ctx_mm.sum() / max(ctx_tot.sum(), 1.0))
+    raw_ctx_rate = (ctx_mm + pseudocount) / np.maximum(ctx_tot + pseudocount / max(mean_rate, 1e-9), 1.0)
+    # Normalize so context-weighted mean is 1.0
+    w_ctx = ctx_tot / max(ctx_tot.sum(), 1.0)
+    err_ctx_rate = (raw_ctx_rate / max(float(np.dot(w_ctx, raw_ctx_rate)), 1e-12)).astype(np.float32)
+
+    sub_p = np.zeros((64, 4), dtype=np.float64)
+    for t in range(64):
+        cur = (t >> 2) & 3
+        row = tri_e[t].copy() + pseudocount
+        row[cur] = 0.0
+        sub_p[t] = row / max(float(row.sum()), 1e-12)
+    err_ctx_sub_cdf = np.cumsum(sub_p, axis=1).astype(np.float32)
+    err_ctx_sub_cdf[:, -1] = 1.0
+
+    # 2. Target per-cycle sequencing error rate (mismatch contribution per total base at cycle p)
+    tot_by_pos = np.maximum(pos_a.sum(axis=(1, 2)), 1.0)
+    mm_by_pos = np.array([pos_e[p].sum() - np.trace(pos_e[p]) for p in range(rl)], dtype=np.float64)
+    target_r_pos = np.maximum(mm_by_pos / tot_by_pos, 1e-6)
+
+    # Simulate exact engine AR(1) Phred Q baseline E[10^(-Q/10) | pos]
+    rng = np.random.default_rng(int(seed))
+    q_lut = (10.0 ** (-np.arange(41, dtype=np.float64) / 10.0))
+    low_cls = rng.random((n_q_mc, 1)) < 0.12
+    shift = np.where(low_cls, -rng.random((n_q_mc, 1)) * 7.5, rng.normal(0.0, 1.2, (n_q_mc, 1))).astype(np.float32)
+    eps = rng.normal(0.0, float(q_noise_std), size=(n_q_mc, rl)).astype(np.float32)
+    q_c = qm[None, :] + shift + eps
+    rho = float(q_ar1_rho)
+    q_c[:, 1:] = (1.0 - rho) * q_c[:, 1:] + rho * q_c[:, :-1]
+    if q_glitch_prob > 0.0:
+        dip = rng.random((n_q_mc, rl), dtype=np.float32) < float(q_glitch_prob)
+        q_c[dip] -= 18.0
+    q_ph = np.clip(np.rint(q_c), 2, 40).astype(np.int64)
+    base_q_err_pos = q_lut[q_ph].mean(axis=0)
+
+    raw_pos_scale = target_r_pos / np.maximum(base_q_err_pos, 1e-9)
+    err_scale = float(np.mean(raw_pos_scale))
+    err_pos_rate = (raw_pos_scale / max(err_scale, 1e-12)).astype(np.float32)
+
+    # Diagnostic Ti/Tv and predicted net CG shift across cycles 0..min(50, rl)
+    ti_lut = (2, 3, 0, 1)
+    ti_c = sum(float(tri_e[t, ti_lut[(t >> 2) & 3]]) for t in range(64))
+    tv_c = max(float(ctx_mm.sum()) - ti_c, 1e-9)
+    k_cg = min(50, rl)
+    r_mean_50 = float(target_r_pos[:k_cg].mean())
+    cr = ds = ref_cg_p = 0.0
+    for t in range(64):
+        prv, cur, nxt = (t >> 4) & 3, (t >> 2) & 3, t & 3
+        pt = float(w_ctx[t])
+        if prv == 1 and cur == 2:
+            ref_cg_p += pt
+        e_t = r_mean_50 * float(err_ctx_rate[t])
+        if prv == 1 and cur != 2:
+            cr += pt * e_t * float(sub_p[t, 2])
+        if nxt == 2 and cur != 1:
+            cr += pt * e_t * float(sub_p[t, 1])
+        if prv == 1 and cur == 2:
+            ds += pt * e_t * (1.0 - float(sub_p[t, 2]))
+        if nxt == 2 and cur == 1:
+            ds += pt * e_t * (1.0 - float(sub_p[t, 1]))
+    diag = {
+        "mean_target_err_rate": round(float(target_r_pos.mean()), 6),
+        "mean_target_err_rate_0_50": round(r_mean_50, 6),
+        "err_scale": round(err_scale, 6),
+        "err_ctx_rate_min_max": [round(float(err_ctx_rate.min()), 4), round(float(err_ctx_rate.max()), 4)],
+        "err_pos_rate_min_max": [round(float(err_pos_rate.min()), 4), round(float(err_pos_rate.max()), 4)],
+        "seqerr_ti_tv": round(ti_c / tv_c, 4),
+        "predicted_cg_created_pct": round(cr / max(ref_cg_p, 1e-12) * 100.0, 4),
+        "predicted_cg_destroyed_pct": round(-ds / max(ref_cg_p, 1e-12) * 100.0, 4),
+        "predicted_cg_net_pct": round((cr - ds) / max(ref_cg_p, 1e-12) * 100.0, 4),
+    }
+    return err_ctx_rate, err_pos_rate, err_ctx_sub_cdf, err_scale, diag
+
+
 def _renormalize_panel_blocks(mu: np.ndarray, clip_hp: bool = False) -> np.ndarray:
     """Renormalize the 5 probability-simplex blocks of the 861-dim feature vector."""
     out = np.asarray(mu, dtype=np.float64).copy()

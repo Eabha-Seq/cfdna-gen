@@ -297,6 +297,53 @@ def _viterbi_max_delta_flank_np(
     return float(np.max(dp))
 
 
+def _viterbi_max_delta_flank_ik4_np(
+    d_flank: Optional[np.ndarray],
+    d_dinuc: Optional[np.ndarray],
+    d_ik4: Optional[np.ndarray],
+    k_end: int = 7,
+) -> float:
+    """Exact 64-state Viterbi DP upper bound on `flank_logw(x) + interior_kmer4_logw(x)` over bases `k_end..L-1`.
+
+    Strictly tighter than summing the separate 4-state flank DP and 64-state kmer4 DP while remaining
+    100% mathematically guaranteed `>= eval_flank_logw(x) + eval_kmer4_logw(x)` for every ACGT sequence `x`.
+    """
+    from .end_model import viterbi_max_kmer4_np
+
+    if d_ik4 is None or not np.any(d_ik4):
+        return _viterbi_max_delta_flank_np(d_flank, d_dinuc, k_end=k_end)
+    start_p = max(1, int(k_end))
+    if d_dinuc is not None and np.any(d_dinuc):
+        return _viterbi_max_delta_flank_np(d_flank, d_dinuc, k_end=k_end) + viterbi_max_kmer4_np(
+            d_ik4, n_steps=max(0, 47 - start_p)
+        )
+    if start_p + 4 > 50:
+        return _viterbi_max_delta_flank_np(d_flank, None, k_end=k_end)
+    l_m = int(d_flank.shape[0]) if d_flank is not None else 0
+    dk4 = np.asarray(d_ik4, dtype=np.float64).reshape(256)
+
+    def _df_row(pos: int) -> np.ndarray:
+        if d_flank is not None and pos < l_m:
+            return np.asarray(d_flank[pos], dtype=np.float64)
+        return np.zeros(4, dtype=np.float64)
+
+    s_idx = np.arange(64, dtype=np.int32)
+    b0 = (s_idx >> 4) & 3
+    b1 = (s_idx >> 2) & 3
+    b2 = s_idx & 3
+    dp = _df_row(start_p)[b0] + _df_row(start_p + 1)[b1] + _df_row(start_p + 2)[b2]
+    nb_of_ns = s_idx & 3
+    prev_s = (np.arange(4, dtype=np.int32)[:, None] << 4) | (s_idx[None, :] >> 2)
+    k4_val = dk4[(prev_s << 2) | nb_of_ns[None, :]]  # [4, 64]
+    for p in range(start_p + 3, 50):
+        m_p = _df_row(p)
+        dp = np.max(dp[prev_s] + k4_val, axis=0) + m_p[nb_of_ns]
+    ans = float(np.max(dp))
+    if d_flank is not None and l_m > 50:
+        ans += float(np.sum(np.max(d_flank[50:l_m], axis=1)))
+    return ans
+
+
 def _build_exact_acceptance_spec(
     profile: FragmentomicsProfile,
     contributor: Optional[ContributorSpec] = None,
@@ -391,7 +438,15 @@ def _build_exact_acceptance_spec(
         if pt_comp is not None and np.asarray(pt_comp).shape == (n_gc, n_cpg):
             dc = np.asarray(pt_comp, dtype=np.float64)
             w_comp = w_comp_base * np.exp(dc)
-            r_comp_lut = np.exp(dc - float(dc.max()))
+            # Restrict normalization max to combinatorially reachable positive-weight cells (2*cpg <= gc for gc < gc_max)
+            gc_vals_c = np.arange(gc_min, gc_max + 1, dtype=np.int32)[:, None]
+            cb_vals_c = np.arange(n_cpg, dtype=np.int32)[None, :]
+            reach_c = (w_comp_base > 0.0) & ((2 * cb_vals_c <= gc_vals_c) | (gc_vals_c == gc_max))
+            if np.any(reach_c):
+                dc_max = float(np.max(np.where(reach_c, dc, -np.inf)))
+                r_comp_lut = np.where(reach_c, np.exp(np.minimum(dc - dc_max, 0.0)), 0.0)
+            else:
+                r_comp_lut = np.exp(dc - float(dc.max()))
         else:
             w_comp = w_comp_base.copy()
         w_comp_max = float(w_comp.max())
@@ -482,7 +537,13 @@ def _build_exact_acceptance_spec(
             from .end_model import viterbi_max_kmer4_np
 
             delta_ik4_log = dk4.copy()
-            delta_ik4_max = viterbi_max_kmer4_np(delta_ik4_log, n_steps=max(0, 47 - max(k_end, 7)))
+            if delta_flank_log is not None and delta_dinuc_log is None and max(k_end, 7) + 4 <= 50:
+                delta_flank_max = _viterbi_max_delta_flank_ik4_np(
+                    delta_flank_log, None, delta_ik4_log, k_end=max(k_end, 7)
+                )
+                delta_ik4_max = 0.0
+            else:
+                delta_ik4_max = viterbi_max_kmer4_np(delta_ik4_log, n_steps=max(0, 47 - max(k_end, 7)))
 
     ik4_lw: Optional[np.ndarray] = None
     if ik4_lw_base is not None or delta_ik4_log is not None:
@@ -3487,15 +3548,11 @@ class FastCfDNAEngine:
             )
             d_log_shift = float(d_fl_max + d_ik4_max + d_hp_max)
             # Exact mathematically guaranteed upper bound on `exp(tail_log - d_log_shift) * cgi_mult`
-            fl_cap = _viterbi_max_delta_flank_np(
+            fl_ik4_cap = _viterbi_max_delta_flank_ik4_np(
                 fl_f_np[:k_valid_se] if fl_f_np is not None else None,
                 dn_f_np[: max(0, k_valid_se - 1)] if dn_f_np is not None else None,
+                ik4_f_np if (ik4_f_np is not None and min(50, k_valid_se) >= k_end + 4) else None,
                 k_end=k_end,
-            )
-            ik4_cap = (
-                viterbi_max_kmer4_np(ik4_f_np, n_steps=min(50, k_valid_se) - k_end - 3)
-                if (ik4_f_np is not None and min(50, k_valid_se) >= k_end + 4)
-                else 0.0
             )
             hp_cap = (
                 max(0.0, float(hp_f_np[0]), float(hp_f_np[0] + hp_f_np[1]))
@@ -3503,7 +3560,7 @@ class FastCfDNAEngine:
                 else 0.0
             )
             cgi_cap = max(1.0, float(acc_spec.cgi_depletion_weight)) if acc_spec.has_cgi else 1.0
-            m_tail_max = float(math.exp(fl_cap + ik4_cap + hp_cap - d_log_shift) * cgi_cap * 1.0005)
+            m_tail_max = float(math.exp(fl_ik4_cap + hp_cap - d_log_shift) * cgi_cap * 1.0005)
             has_flank_f = (fl_fused_t is not None) or (dn_fused_t is not None) or (ik4_fused_t is not None) or (hp_fused_t is not None)
 
             def _eval_tail_fused_t(x_kv_in, p5_in):

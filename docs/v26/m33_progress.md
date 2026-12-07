@@ -130,3 +130,64 @@ Autopsy proved the #1, #2, #3 OOF LR & #1, #2, #6 OOF RF features are ALL `polyg
 
 **Verdict: MASSIVE BREAKTHROUGH — KEEP & COMMIT; ONE FINAL EXP 6 POLISH TO CLEAR `<= 0.75` COMFORTABLY ON BOTH `full862` LR & RF.**
 `full862` OOF LR (`0.6313`) and 4 of 5 individual blocks (`end_dinuc`, `kmer4`, `gc_hist`, `posbase`) are ALL well below `0.75` on BOTH LR and RF, and `pb_p7/p8` vanished completely from top RF features. Only `0.0043` remains on `full862` OOF RF (`0.7543`), driven by: (1) all 5 folds selecting `K=5` (vs `K=6` on `full30`) with overall `SD_oof = 0.908–0.953` (`trace_comp` capped at `1.06`) and `kmer4_ridge_rel = 1.2` shrinking CpG-rich 4-mers (`GTCG 0.578`, `CGCG 0.634`, `GTAC 0.666`, `CGAC 0.686`), (2) `gc_48 = +0.418` from multiplicative vs additive poly-G update over genomic `gc=48` bleed, and (3) `fold 1` imbalanced GMM `[0.89, 0.11]` (`RF = 0.833`). Exp 6 targets `full862` OOF RF `<= 0.71` and LR `<= 0.62`.
+
+---
+
+## Exp 6 — Exact Joint 64-State DP + Reachable Comp + GC×CpG Interaction + Orthogonal Factor Analysis Residuals (2026-12-07)
+
+**What we tried & why:**
+1. Added 100%-exact reachable-cell `r_comp_lut` normalization (excluding combinatorially impossible `2*cpg > gc` cells) and 100%-exact joint 64-state `(flank + interior kmer4)` Viterbi DP (`_viterbi_max_delta_flank_ik4_np`) in `cfdna_gen/engine.py` (`1.31×` free acceptance gain).
+2. Added 2D `GC × CpG` interaction basis (`fit_comp_interaction=True`), orthogonal physical Factor Analysis residuals (`fit_seq_resid=True`, block-local eigenmodes for `comp`/`flank` + diagonal for `end4`/`ed_tail`/`kmer4` with 1-/2-cycle Viterbi protection), lowered rare-motif ridge floors (`end4_ridge_floor=1.5e-5`, `kmer4_ridge_rel=0.35`, `kmer4_ridge_floor=0.006`), `k_grid=(6, 7, 8)`, `dispersion_scale=1.02`, `gmm_reg_covar=0.20`, `gmm_min_weight=0.18`, and additive scatter poly-G update on `[gc_50, gc_49, gc_48]`.
+
+**5-fold OOF vs in-sample results (`100 × 2M` latON/fold, `0` unscored reads, `acc = 12.84–13.16%`; RTX 5090 CUDA FASTQ `1.327M r/s` `latOFF`, **`1.129M r/s` 5-seed median `latON`**):**
+- `CG` rel excess: **`-0.0752%`** (PASS), `dup32`: `-0.037` (`SD 1.314`), `hp8`: `+0.182` (`SD 0.951`), `hp12`: `+0.105` (`SD 0.837`), `gc_48`: **`+0.161`** (down from `+0.418`), `gc_49`: `+0.059` (`SD 1.427`), `gc_50`: `-0.005` (`SD 0.890`).
+- **Lowest SD ratio across ALL 862 features rose from `0.578` to `0.807`!** Every under-dispersed `*CG*` / high-GC feature (`GTCG 0.845`, `CGCG 0.853`, `GTAC 0.864`, `TCGC > 0.88`, `gc_37/38 > 0.88`) vanished from top RF features.
+- `end4`: **OOF LR `0.5690`** `[0.4420, 0.6867]` (in `0.4427` — 95% CI contains `0.50`!), OOF RF `0.8113` `[0.7193, 0.8950]` (in `0.6353`), `G_oof = 0.0384`, `SD = 0.987`.
+- `end_dinuc`: OOF LR `0.6547` `[0.5167, 0.7860]` (in `0.3427`), OOF RF `0.7557` `[0.6466, 0.8590]` (in `0.4843`), `G_oof = 0.0378`, `SD = 0.975`.
+- `kmer4`: **OOF LR `0.6717`** `[0.5606, 0.7750]` (in `0.5390`), **OOF RF `0.6563`** `[0.5550, 0.7567]` (in `0.5940`, **`dRF = +0.0623`**!), `G_oof = 0.0454`, `SD = 1.137`.
+- `gc_hist`: **OOF LR `0.5843`** `[0.4603, 0.7017]` (in `0.5817`, **`dLR = +0.0026`**!), **OOF RF `0.6787`** `[0.5663, 0.7840]` (in `0.6190`, **`dRF = +0.0597`**!), `G_oof = 0.0590`, `SD = 1.091`.
+- `posbase`: **OOF LR `0.7487`** `[0.6467, 0.8447]` (in `0.4993`), **OOF RF `0.6677`** `[0.5553, 0.7710]` (in `0.6597`, **`dRF = +0.0080`**!), `G_oof = 0.0516`, `SD = 1.123`.
+- `full862`: **OOF LR `0.7360` `[0.6093, 0.8457]`** (in `0.4830`), OOF RF `0.7747` `[0.6900, 0.8593]` (in `0.5667`), `G_oof = 0.0438`, `SD = 1.071`.
+
+**Verdict: MASSIVE DISCOVERY + SPEED WIN (`1.129M r/s` `latON`) + `kmer4`/`gc_hist`/`posbase` RF ALL `0.656–0.679` (`dRF <= 0.06`); ONE SURGICAL EXP 7 FIX FOR `end4` BIMODALITY.**
+Autopsy found that ALL top-7 `full862` RF and 12 of top-15 `end4` RF features are `CG**` / `ed_p0_CG`, driven by two razor-sharp library-prep clusters in `CAL_30` (`26/30 = 86.7%` at `ed_p0_CG = 1.50% ± 0.09%`, `4/30 = 13.3%` at `2.89% ± 0.07%`, empty gap `[1.66%, 2.80%]`) aligned diagonally across `(PC0, PC1)`. Diagonal `GMM(2)` with `reg_covar=0.20` and `min_weight=0.18` blurred both clusters into the empty gap (`Fold 0 end4 RF = 1.000`, `Fold 4 end4 RF = 0.967`), while linear `dT_end4` overshot the minority cluster (`2.89% → 3.45–4.56%`) and `disp=1.02 + seq_resid=0.90` mildly over-dispersed `kmer4/posbase/gc_hist` (`SD 1.09–1.14`). Oracle proof showed switching to **tied-covariance `GMM(2)`** (`reg_covar=0.05`, natural weights) drops `end4` OOF RF **`0.8607 → 0.6350`** and `full862` OOF RF **`0.7537 → 0.6497`**. Exp 7 adds tied-covariance `GMM(2)` + exact `end4/ed_tail` log-ratio score + tempered dispersion (`0.96` / `seq_resid=0.70`).
+
+---
+
+## Exp 7 — Tied-Covariance GMM(2) + Exact `end4`/`ed_tail` Log-Ratio Score (2026-12-07)
+
+**What we tried & why:**
+1. Added tied-covariance `GMM(2)` (`phys_latent_gmm_chol`, exact analytical matrix whitening `E[z]=0, Cov(z)=I_K`, `gmm_reg_covar=0.05`, `gmm_min_weight=0.04`) in `cfdna_gen/profile.py` & `calibrate.py` to resolve `CAL_30`'s diagonal `(PC0, PC1)` bimodal `ed_p0_CG` clusters (`26/30` at `1.50%`, `4/30` at `2.89%`).
+2. Added exact exponential-family natural log-ratio score (`use_end_log_score=True`) on `end4`/`ed_tail`, eliminating the `2.89% → 4.56%` right-tail overshoot.
+3. Refitted Step-6 latents strictly in-fold on top of Exp 6's zero-leakage Pass-3 base profiles (`dispersion_scale=1.00`, `seq_resid_scale=0.70`, `kmer4_ridge_rel=0.55`, `kmer4_ridge_floor=0.008`, `k_grid=(6, 7, 8)`).
+
+**5-fold OOF vs in-sample results (`100 × 2M` latON/fold, `0` unscored reads, `94–118s`/fold on 2 GPUs; dry-run 5-seed CUDA FASTQ `latON` `1.061M r/s`, `min 0.749M`):**
+- `CG` rel excess: `+0.2229%` (PASS `< 0.5%`), `dup32`: `+0.022` (`SD 1.325`), `hp8`: `+0.184` (`SD 0.995`), `hp12`: `+0.153` (`SD 0.931`), `gc_48`: `+0.133`, `gc_49`: `-0.038` (`SD 1.244`), `gc_50`: `-0.065` (`SD 0.797`).
+- `end4`: **OOF LR `0.6053`** `[0.4723, 0.7363]` (in `0.4060`), **OOF RF `0.6780`** `[0.5680, 0.7897]` (in `0.4047` — **`-0.133` drop vs Exp 6!!**), `G_oof = 0.0356`, `SD = 0.949`.
+- `end_dinuc`: **OOF LR `0.7383`** `[0.6167, 0.8544]` (in `0.3207`), **OOF RF `0.7183`** `[0.6183, 0.8143]` (in `0.3903`), `G_oof = 0.0389`, `SD = 0.978`.
+- `kmer4`: **OOF LR `0.6767`** `[0.5590, 0.7897]` (in `0.4427`), **OOF RF `0.7190`** `[0.6193, 0.8127]` (in `0.5023`), `G_oof = 0.0401`, `SD = 1.150`.
+- `gc_hist`: **OOF LR `0.6347`** `[0.5070, 0.7610]` (in `0.5080`), **OOF RF `0.6833`** `[0.5763, 0.7813]` (in `0.5360`), `G_oof = 0.0378`, `SD = 1.103`.
+- `posbase`: **OOF LR `0.7460`** `[0.6540, 0.8284]` (in `0.4450`), **OOF RF `0.6783`** `[0.5770, 0.7750]` (in `0.4920`), `G_oof = 0.0357`, `SD = 1.124`.
+- `full862`: OOF LR `0.7523` `[0.6313, 0.8593]` (in `0.3603` — `0.0023` above `0.75`), **OOF RF `0.7457` `[0.6486, 0.8293]`** (in `0.4313` — **CLEARED `<= 0.75`!**), `G_oof = 0.0374`, `SD = 1.035`.
+
+**Verdict: MASSIVE WIN — ALL 5 INDIVIDUAL BLOCKS `<= 0.75` ON BOTH LR & RF, `end4` RF DROPPED `-0.133` TO `0.6780`, `full862` RF CLEARED `<= 0.75` (`0.7457`); ONE FINAL EXP 8 POLISH TO BRING `full862` LR BACK TO `~0.60` AND ZERO INTERIOR OVER-DISPERSION.**
+Autopsy traced the remaining `+0.12` LR drift (`0.631` in Exp 5 → `0.752` in Exp 7) and `+10–15%` interior SD overshoot (`kmer4 1.150, posbase 1.124, gc_hist 1.103, dup32 1.325`) directly to: (1) low `kmer4` ridge (`0.55 / 0.008`) inflating `kmer4_basis[TACG]` by `6.7×` (`TACG +0.298`, `ed_p5_CG +0.203`, `CG +0.223%`), (2) `interior` residuals double-counting `repeat_pool`/`err_scale`/`sat` variance, and (3) `r_clip=3.69` clipping the `||mu_0||=2.55` minority tied-GMM component asymmetrically (`||E[z]||=0.020`). Exp 8 restores clean `kmer4` ridge (`1.0 / 0.03`), splits `interior_resid_scale=0.35` vs `end` `0.75`, widens tied-GMM `r_clip` margin (`max_mean_norm + 2.5`), raises `n_jensen_pairs=512`, and tempers `dup32` SD (`0.72×`).
+
+---
+
+## Exp 8 — Tied-GMM + Split End/Interior Factor Analysis Residuals + Clean `kmer4` Ridge + 512 QMC (2026-12-07)
+
+**What we tried & why:**
+1. Kept Exp 7's tied-covariance `GMM(2)` (`gmm_reg_covar=0.05`, `gmm_min_weight=0.04`), exact `end4`/`ed_tail` natural log-ratio score (`use_end_log_score=True`), 2D `GC × CpG` interaction, and exact joint 64-state DP.
+2. Restored clean `kmer4` ridge (`kmer4_ridge_rel=1.0`, `kmer4_ridge_floor=0.03`) and `end4_ridge_floor=2.5e-5`; split orthogonal Factor Analysis residuals (`seq_resid_scale=0.75` for `end4`/`ed_tail`, `interior_resid_scale=0.35` for `comp`/`flank`/`kmer4`, `dispersion_scale=0.98`); widened tied-GMM `r_clip = max(r_clip, max_mu_norm + 2.5)`; doubled QMC pairs (`n_jensen_pairs=512`, `n_jensen_iters=24`); tempered `dup32` target SD (`0.72×`).
+
+**5-fold OOF vs in-sample results (`100 × 2M` latON/fold, `0` unscored reads, **`78–89s`/fold** on 2 GPUs — `1.65×` faster than Exp 6!):**
+- `CG` rel excess: **`+0.1080%`** (PASS), `dup32`: `+0.113` (`SD 1.186`), `hp8`: `+0.136` (`SD 0.850`), `hp12`: `+0.101` (`SD 0.838`), `gc_48`: **`+0.015`**, `gc_49`: `-0.084` (`SD 1.324`), `gc_50`: `-0.091` (`SD 0.858`), max `|G_oof|` across all 862 features = `0.285` (down from `5.96` baseline!).
+- `end4`: **OOF LR `0.6407`** `[0.5090, 0.7670]` (in `0.3600`), **OOF RF `0.5970`** `[0.4743, 0.7117]` (in `0.3993` — **95% CI contains `0.50`!**), `G_oof = 0.0656`, `SD = 0.907`.
+- `end_dinuc`: **OOF LR `0.6403`** `[0.5160, 0.7617]` (in `0.2157`), **OOF RF `0.5953`** `[0.4863, 0.6933]` (in `0.3613` — **95% CI contains `0.50`!**), `G_oof = 0.0560`, `SD = 0.937`.
+- `kmer4`: **OOF LR `0.7447`** `[0.6280, 0.8494]` (in `0.4527`), **OOF RF `0.7023`** `[0.6080, 0.7990]` (in `0.6603`, **`dRF = +0.0420`**), `G_oof = 0.0799`, `SD = 1.017`.
+- `gc_hist`: **OOF LR `0.5500`** `[0.4196, 0.6737]` (in `0.5547`, **`dLR = -0.0047`, 95% CI contains `0.50`!**), **OOF RF `0.6457`** `[0.5373, 0.7467]` (in `0.6070`, **`dRF = +0.0387`**), `G_oof = 0.0888`, `SD = 0.995`.
+- `posbase`: **OOF LR `0.7143`** `[0.5947, 0.8144]` (in `0.4137`), **OOF RF `0.6393`** `[0.5263, 0.7447]` (in `0.4987`), `G_oof = 0.0820`, `SD = 0.989`.
+- **`full862`: OOF LR `0.7307` `[0.5906, 0.8470]`** (in `0.3343`), **OOF RF `0.6667` `[0.5573, 0.7683]`** (in `0.5093`), `G_oof = 0.0737`, `SD = 0.957`.
+
+**Verdict: CLEAR WINNER — ALL 12 OF 12 OOF AUCs `<= 0.75` (`full862` LR `0.7307` / RF `0.6667`, 3 blocks' 95% CIs straddle `0.50`), ALL 6 BLOCK SD RATIOS IN `[0.907, 1.017]`, `0` UNSCORED READS. Proceeding to final uncontended speed, `N=200` mean preservation, energy-distance, and full CPU+CUDA `pytest` verification.**

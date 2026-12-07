@@ -25,7 +25,14 @@ from cfdna_gen import (
     fit_joint_end7_comp_flank_table,
     fit_physical_latent_model,
 )
-from cfdna_gen.engine import _build_exact_acceptance_spec, _eval_exact_weight_np
+from cfdna_gen.end_model import eval_flank_logw_np, eval_kmer4_logw_np, viterbi_max_kmer4_np
+from cfdna_gen.engine import (
+    _build_exact_acceptance_spec,
+    _eval_exact_weight_np,
+    _eval_tilt_mult_np,
+    _viterbi_max_delta_flank_ik4_np,
+    _viterbi_max_delta_flank_np,
+)
 
 _BACKENDS = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 
@@ -317,3 +324,188 @@ def test_gmm2_hp_kmer4_latents_fit_and_roundtrip(tmp_path: Path) -> None:
     assert np.allclose(loaded.phys_latent_gmm_stds, fitted.phys_latent_gmm_stds)
     assert np.allclose(loaded.phys_latent_qc_resid_sd, fitted.phys_latent_qc_resid_sd)
     assert np.allclose(loaded.phys_latent_sat_resid_sd, fitted.phys_latent_sat_resid_sd)
+
+
+def test_joint_flank_ik4_dp_and_reachable_comp_exactness() -> None:
+    """Joint 64-state (flank+kmer4) DP is strictly tighter than separate bounds and 100% exact; impossible (gc,cpg) excluded."""
+    rng = np.random.default_rng(3310)
+    df = rng.normal(0.0, 0.04, size=(75, 4))
+    df[:7] = 0.0
+    dk4 = rng.normal(0.0, 0.015, size=256)
+    dk4 -= dk4.mean()
+    jmax = _viterbi_max_delta_flank_ik4_np(df, None, dk4, k_end=7)
+    sep_max = _viterbi_max_delta_flank_np(df, None, k_end=7) + viterbi_max_kmer4_np(dk4, n_steps=40)
+    assert jmax <= sep_max + 1e-12
+
+    x_rand = rng.integers(0, 4, size=(25_000, 75), dtype=np.uint8)
+    x_per = np.vstack([
+        np.full((4, 75), np.arange(4, dtype=np.uint8)[:, None]),
+        np.tile(np.array([1, 2], dtype=np.uint8), (1, 38))[:, :75],
+    ])
+    x_all = np.vstack([x_rand, x_per])
+    lw = eval_flank_logw_np(x_all, df, None, k_end=7) + eval_kmer4_logw_np(x_all, dk4, k_end=7)
+    assert float(lw.max()) <= jmax + 1e-11
+
+    # Impossible (gc=0, cpg=5) cell spike (+5.0) must NOT penalize reachable cells in `r_comp_lut`!
+    prof = _clean_m33_profile(rng)
+    dc = np.zeros((48, 6), dtype=np.float64)
+    dc[0, 5] = 5.0  # combinatorially impossible (0 G/C cannot have 5 CpG!)
+    dc[20, 1] = 0.1
+    spec = _build_exact_acceptance_spec(prof, phys_tilts={"delta_comp": dc, "delta_flank": df, "delta_kmer4": dk4})
+    assert spec is not None and spec.r_comp_lut is not None
+    assert abs(float(spec.r_comp_lut[20, 1]) - 1.0) < 1e-12
+    assert float(spec.r_comp_lut[0, 5]) == 0.0
+    m = _eval_tilt_mult_np(x_all, spec)
+    assert float(m.max()) <= 1.0 + 1e-11
+    assert float(m.min()) >= 0.0
+
+
+def test_seq_resid_comp_interaction_fit_and_roundtrip(tmp_path: Path) -> None:
+    """`fit_physical_latent_model` with `fit_comp_interaction` + `fit_seq_resid` fits, protects homopolymers, and round-trips."""
+    rng = np.random.default_rng(3311)
+    prof = _clean_m33_profile(rng)
+    n_base = 6_000
+    base_x50 = rng.integers(0, 4, size=(n_base, 50), dtype=np.uint8)
+    base_w = np.full(n_base, 1.0 / n_base, dtype=np.float64)
+
+    n_tr = 20
+    feat = np.zeros((n_tr, 862), dtype=np.float64)
+    comp = np.zeros((n_tr, 48, 6), dtype=np.float64)
+    for i in range(n_tr):
+        e4 = np.clip(1.0 / 256.0 + rng.normal(0.0, 0.0005, size=256), 1e-5, 1.0)
+        feat[i, 0:256] = e4 / e4.sum()
+        pb = np.clip(0.25 + rng.normal(0.0, 0.008, size=(50, 4)), 0.05, 0.9)
+        pb /= pb.sum(axis=1, keepdims=True)
+        feat[i, 256:456] = pb.reshape(-1)
+        gc_h = np.exp(-0.5 * ((np.arange(51) - (20.5 + rng.normal(0.0, 0.8))) / 5.0) ** 2)
+        feat[i, 456:507] = gc_h / gc_h.sum()
+        c_i = gc_h[:48, None] * np.array([0.65, 0.25, 0.07, 0.02, 0.008, 0.002])[None, :]
+        comp[i] = c_i / c_i.sum()
+        k4 = np.clip(1.0 / 256.0 + rng.normal(0.0, 0.0003, size=256), 1e-5, 1.0)
+        feat[i, 507:763] = k4 / k4.sum()
+        ed = np.clip(1.0 / 16.0 + rng.normal(0.0, 0.004, size=(6, 16)), 1e-4, 1.0)
+        ed /= ed.sum(axis=1, keepdims=True)
+        feat[i, 763:859] = ed.reshape(-1)
+        feat[i, 859:862] = [0.10, 0.02, 0.015]
+
+    fitted, diag = fit_physical_latent_model(
+        prof,
+        train_feat862=feat,
+        train_comp_gc_cpg=comp,
+        base_x50=base_x50,
+        base_w=base_w,
+        k_factors=4,
+        shrinkage=0.10,
+        proportional_ridge=True,
+        end4_ridge_floor=1.5e-5,
+        fit_kmer4_latents=True,
+        kmer4_ridge_rel=0.35,
+        kmer4_ridge_floor=0.006,
+        fit_hp_latents=True,
+        fit_comp_interaction=True,
+        fit_seq_resid=True,
+        seq_resid_scale=0.90,
+        fit_gmm_components=2,
+        gmm_reg_covar=0.20,
+        gmm_min_weight=0.18,
+        n_jensen_pairs=32,
+        n_jensen_iters=10,
+        n_jensen_reads=3_000,
+        device="cpu",
+        seed=3312,
+    )
+    assert fitted.phys_latent_end4_resid_sd.shape == (256,)
+    assert fitted.phys_latent_ed_tail_resid_sd.shape == (3, 16)
+    assert fitted.phys_latent_kmer4_resid_sd.shape == (256,)
+    assert np.all(fitted.phys_latent_kmer4_resid_sd[[0, 85, 170, 255]] == 0.0)
+    assert float(fitted.phys_latent_gmm_weights.min()) >= 0.10
+    assert diag["trace_comp"] == 1.0
+
+    pref = tmp_path / "m33_seq_resid_rt"
+    fitted.save(pref)
+    loaded = FragmentomicsProfile.load(pref)
+    assert np.allclose(loaded.phys_latent_end4_resid_sd, fitted.phys_latent_end4_resid_sd)
+    assert np.allclose(loaded.phys_latent_ed_tail_resid_sd, fitted.phys_latent_ed_tail_resid_sd)
+    assert np.allclose(loaded.phys_latent_comp_resid_basis, fitted.phys_latent_comp_resid_basis)
+    assert np.allclose(loaded.phys_latent_flank_resid_basis, fitted.phys_latent_flank_resid_basis)
+    assert np.allclose(loaded.phys_latent_kmer4_resid_sd, fitted.phys_latent_kmer4_resid_sd)
+
+    pt = loaded.sample_physical_latents(np.random.default_rng(3313), enable_latents=True)
+    assert pt is not None
+    spec = _build_exact_acceptance_spec(loaded, phys_tilts=pt)
+    assert spec is not None
+    x_chk = rng.integers(0, 4, size=(2_000, 75), dtype=np.uint8)
+    m = _eval_tilt_mult_np(x_chk, spec)
+    assert float(m.max()) <= 1.0 + 1e-11
+
+
+def test_tied_gmm2_and_end_log_score_roundtrip(tmp_path: Path) -> None:
+    """Tied-covariance GMM(2) analytically satisfies E[z]==0 and Cov(z)==I_K and round-trips `phys_latent_gmm_chol`."""
+    rng = np.random.default_rng(3314)
+    prof = _clean_m33_profile(rng)
+    n_base = 6_000
+    base_x50 = rng.integers(0, 4, size=(n_base, 50), dtype=np.uint8)
+    base_w = np.full(n_base, 1.0 / n_base, dtype=np.float64)
+
+    n_tr = 20
+    feat = np.zeros((n_tr, 862), dtype=np.float64)
+    comp = np.zeros((n_tr, 48, 6), dtype=np.float64)
+    # Bimodal cohort (16 majority + 4 minority on CG** end motifs)
+    cg_mask = np.array([((i >> 6) == 1) and (((i >> 4) & 3) == 2) for i in range(256)])
+    for i in range(n_tr):
+        e4 = np.full(256, 1.0 / 256.0, dtype=np.float64)
+        e4[cg_mask] *= (1.9 if i >= 16 else 0.85)
+        e4 = np.clip(e4 + rng.normal(0.0, 0.0002, size=256), 1e-5, 1.0)
+        feat[i, 0:256] = e4 / e4.sum()
+        pb = np.clip(0.25 + rng.normal(0.0, 0.006, size=(50, 4)), 0.05, 0.9)
+        pb /= pb.sum(axis=1, keepdims=True)
+        feat[i, 256:456] = pb.reshape(-1)
+        gc_h = np.exp(-0.5 * ((np.arange(51) - 20.5) / 5.0) ** 2)
+        feat[i, 456:507] = gc_h / gc_h.sum()
+        c_i = gc_h[:48, None] * np.array([0.65, 0.25, 0.07, 0.02, 0.008, 0.002])[None, :]
+        comp[i] = c_i / c_i.sum()
+        k4 = np.clip(1.0 / 256.0 + rng.normal(0.0, 0.0002, size=256), 1e-5, 1.0)
+        feat[i, 507:763] = k4 / k4.sum()
+        ed = np.clip(1.0 / 16.0 + rng.normal(0.0, 0.003, size=(6, 16)), 1e-4, 1.0)
+        ed /= ed.sum(axis=1, keepdims=True)
+        feat[i, 763:859] = ed.reshape(-1)
+        feat[i, 859:862] = [0.10, 0.02, 0.015]
+
+    fitted, _ = fit_physical_latent_model(
+        prof,
+        train_feat862=feat,
+        train_comp_gc_cpg=comp,
+        base_x50=base_x50,
+        base_w=base_w,
+        k_factors=4,
+        shrinkage=0.05,
+        proportional_ridge=True,
+        fit_kmer4_latents=True,
+        fit_comp_interaction=True,
+        use_end_log_score=True,
+        fit_seq_resid=True,
+        seq_resid_scale=0.70,
+        fit_gmm_components=2,
+        gmm_covariance_type="tied",
+        gmm_reg_covar=0.05,
+        gmm_min_weight=0.04,
+        n_jensen_pairs=32,
+        n_jensen_iters=10,
+        n_jensen_reads=3_000,
+        device="cpu",
+        seed=3315,
+    )
+    gw = fitted.phys_latent_gmm_weights
+    gm = fitted.phys_latent_gmm_means
+    gc = fitted.phys_latent_gmm_chol
+    assert gc.shape == (4, 4)
+    assert np.allclose((gw[:, None] * gm).sum(axis=0), 0.0, atol=1e-10)
+    C_tot = gc @ gc.T + sum(float(gw[ci]) * np.outer(gm[ci], gm[ci]) for ci in range(2))
+    assert np.allclose(C_tot, np.eye(4), atol=1e-9)
+
+    pref = tmp_path / "m33_tied_gmm_rt"
+    fitted.save(pref)
+    loaded = FragmentomicsProfile.load(pref)
+    assert np.allclose(loaded.phys_latent_gmm_chol, gc)
+    pt = loaded.sample_physical_latents(np.random.default_rng(3316), enable_latents=True)
+    assert pt is not None and pt["z"].shape == (4,)

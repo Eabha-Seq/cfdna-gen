@@ -2528,8 +2528,9 @@ def _compute_gmm_rad_scale(
     r_clip: float,
     n_mc: int = 200_000,
     seed: int = 26311,
+    chol: Optional[np.ndarray] = None,
 ) -> float:
-    """Compute exact variance-restoring radial scale `s` for radially-clipped diagonal GMM latent law."""
+    """Compute exact variance-restoring radial scale `s` for radially-clipped diagonal or tied-cov GMM latent law."""
     k = int(means.shape[1])
     if r_clip <= 0.0 or k <= 0:
         return 1.0
@@ -2537,7 +2538,11 @@ def _compute_gmm_rad_scale(
     w = np.asarray(weights, dtype=np.float64)
     w = w / max(float(w.sum()), 1e-12)
     comp_idx = rng.choice(len(w), size=n_mc, p=w)
-    z = means[comp_idx] + rng.normal(0.0, 1.0, size=(n_mc, k)) * stds[comp_idx]
+    u = rng.normal(0.0, 1.0, size=(n_mc, k))
+    if chol is not None and chol.shape == (k, k):
+        z = means[comp_idx] + u @ chol.T
+    else:
+        z = means[comp_idx] + u * stds[comp_idx]
     norms = np.linalg.norm(z, axis=1)
     mask = norms > r_clip
     if mask.any():
@@ -2554,8 +2559,9 @@ def _draw_antithetic_gmm_z(
     rad_scale: float,
     n_pairs: int = 256,
     seed: int = 26319,
+    chol: Optional[np.ndarray] = None,
 ) -> np.ndarray:
-    """Draw `2 * n_pairs` stratified antithetic samples from the exact radially-clipped diagonal GMM law."""
+    """Draw `2 * n_pairs` stratified antithetic samples from the exact radially-clipped diagonal or tied-cov GMM law."""
     rng = np.random.default_rng(int(seed) + int(means.shape[1]) * 149)
     w = np.asarray(weights, dtype=np.float64)
     w = w / max(float(w.sum()), 1e-12)
@@ -2566,13 +2572,18 @@ def _draw_antithetic_gmm_z(
     if diff != 0:
         counts[int(np.argmax(counts))] += diff
     parts: List[np.ndarray] = []
+    use_chol = chol is not None and chol.shape == (k, k)
     for ci in range(n_comp):
         nc = int(counts[ci])
         if nc <= 0:
             continue
         u = rng.normal(0.0, 1.0, size=(nc, k))
         u_anti = np.vstack([u, -u])
-        parts.append(means[ci][None, :] + u_anti * stds[ci][None, :])
+        if use_chol:
+            assert chol is not None
+            parts.append(means[ci][None, :] + u_anti @ chol.T)
+        else:
+            parts.append(means[ci][None, :] + u_anti * stds[ci][None, :])
     z = np.vstack(parts)
     if r_clip > 0.0:
         norms = np.linalg.norm(z, axis=1)
@@ -2691,12 +2702,23 @@ def fit_physical_latent_model(
     sat_weight_rel: float = 0.10,
     qc_resid_names: Sequence[str] = (),
     proportional_ridge: bool = False,
+    end4_ridge_floor: float = 8e-5,
     fit_kmer4_latents: bool = False,
     kmer4_ridge_rel: float = 0.25,
+    kmer4_ridge_floor: float = 0.04,
     fit_hp_latents: bool = False,
+    fit_comp_interaction: bool = False,
+    use_end_log_score: bool = False,
+    nonlinear_eta_iters: int = 0,
+    fit_seq_resid: bool = False,
+    seq_resid_scale: float = 0.85,
+    interior_resid_scale: Optional[float] = None,
+    seq_resid_noise_depth: float = 2_500_000.0,
     fit_sat_resid: bool = False,
     fit_gmm_components: int = 1,
+    gmm_covariance_type: str = "diag",
     gmm_reg_covar: float = 0.15,
+    gmm_min_weight: float = 0.08,
     r_clip: Optional[float] = None,
     n_jensen_pairs: int = 256,
     n_jensen_iters: int = 8,
@@ -2767,16 +2789,27 @@ def fit_physical_latent_model(
         ])  # [4, n_gc]
     n_gc_basis = int(gc_poly.shape[0])
     cpg_g = np.arange(cpg_max + 1, dtype=np.float64)
-    cpg_poly = np.vstack([cpg_g, np.minimum(cpg_g, 4.0) ** 2])  # [2, n_cpg]
+    cpg_lin = np.minimum(cpg_g, 4.0) if fit_comp_interaction else cpg_g
+    cpg_poly = np.vstack([cpg_lin, np.minimum(cpg_g, 4.0) ** 2])  # [2, n_cpg]
+    n_int_basis = 2 if fit_comp_interaction else 0
+    if fit_comp_interaction:
+        # Clamp cpg at 3 and localize high-GC island bump around gc=36 so extreme (gc=47, cpg=6) never spikes W_max!
+        cpg_cap = np.minimum(cpg_g, 3.0)
+        gc_hi_bump = np.exp(-0.5 * ((gc_vals - 36.0) / 5.0) ** 2)
+        int_poly = np.stack([gc_u[:, None] * cpg_cap[None, :], gc_hi_bump[:, None] * cpg_cap[None, :]], axis=0)  # [2, n_gc, n_cpg]
+    else:
+        int_poly = np.zeros((0, n_gc, n_cpg), dtype=np.float64)
 
     # Sufficient statistics T(x):
-    # [0:256] end4, [256:304] ed_tail(pos 3..5), [304:CPG_START] gc_poly, [CPG_START:FL_START] cpg_poly2,
-    # [FL_START:DN_START] smooth_flank(4 bases x 5 funcs), [DN_START:K4_START] dinuc16,
+    # [0:256] end4, [256:304] ed_tail(pos 3..5), [304:CPG_START] gc_poly, [CPG_START:INT_START] cpg_poly2,
+    # [INT_START:FL_START] optional 2D GC x CpG interaction (2),
+    # [FL_START:DN_START] smooth_flank(4 bases x 7 funcs), [DN_START:K4_START] dinuc16,
     # [K4_START:K4_END] optional interior 4-mers (256, offsets 7..46),
     # [HP_START:D_T] optional homopolymer flags (2: I_hp8, I_hp12 on bases 0..49)
     GC_START = 304
     CPG_START = GC_START + n_gc_basis
-    FL_START = CPG_START + 2
+    INT_START = CPG_START + 2
+    FL_START = INT_START + n_int_basis
     DN_START = FL_START + 4 * n_fl_basis
     K4_START = DN_START + 16
     K4_END = (K4_START + 256) if fit_kmer4_latents else K4_START
@@ -2795,6 +2828,7 @@ def fit_physical_latent_model(
     if use_torch:
         gc_poly_t = torch.from_numpy(gc_poly.astype(np.float32)).to(dev)
         cpg_poly_t = torch.from_numpy(cpg_poly.astype(np.float32)).to(dev)
+        int_poly_t = torch.from_numpy(int_poly.astype(np.float32)).to(dev) if fit_comp_interaction else None
         phi_fl_t = torch.from_numpy(phi_fl.astype(np.float32)).to(dev)
 
         def _build_T_torch(xt):
@@ -2808,7 +2842,9 @@ def fit_physical_latent_model(
             gb = ((xt == 1) | (xt == 2)).sum(dim=1).clamp(gc_min, gc_max) - gc_min
             cb = ((xt[:, :-1] == 1) & (xt[:, 1:] == 2)).sum(dim=1).clamp(max=cpg_max)
             T[:, GC_START:CPG_START] = gc_poly_t[:, gb].T
-            T[:, CPG_START:FL_START] = cpg_poly_t[:, cb].T
+            T[:, CPG_START:INT_START] = cpg_poly_t[:, cb].T
+            if fit_comp_interaction and int_poly_t is not None:
+                T[:, INT_START:FL_START] = int_poly_t[:, gb, cb].T
             x_fl = xi[:, 7:50]
             for b in range(4):
                 T[:, FL_START + b * n_fl_basis : FL_START + (b + 1) * n_fl_basis] = (x_fl == b).float() @ phi_fl_t.T
@@ -2849,7 +2885,9 @@ def fit_physical_latent_model(
             gb = np.clip(((xa == 1) | (xa == 2)).sum(axis=1), gc_min, gc_max) - gc_min
             cb = np.minimum(((xa[:, :-1] == 1) & (xa[:, 1:] == 2)).sum(axis=1), cpg_max)
             T[:, GC_START:CPG_START] = gc_poly[:, gb].T
-            T[:, CPG_START:FL_START] = cpg_poly[:, cb].T
+            T[:, CPG_START:INT_START] = cpg_poly[:, cb].T
+            if fit_comp_interaction:
+                T[:, INT_START:FL_START] = int_poly[:, gb, cb].T
             x_fl = xi[:, 7:50]
             for b in range(4):
                 T[:, FL_START + b * n_fl_basis : FL_START + (b + 1) * n_fl_basis] = (x_fl == b).astype(np.float64) @ phi_fl.T
@@ -2884,7 +2922,9 @@ def fit_physical_latent_model(
     T_tr[:, 0:256] = feat[:, 0:256]
     T_tr[:, 256:304] = feat[:, 763 + 48 : 763 + 96]
     T_tr[:, GC_START:CPG_START] = comp.sum(axis=2) @ gc_poly.T
-    T_tr[:, CPG_START:FL_START] = comp.sum(axis=1) @ cpg_poly.T
+    T_tr[:, CPG_START:INT_START] = comp.sum(axis=1) @ cpg_poly.T
+    if fit_comp_interaction:
+        T_tr[:, INT_START:FL_START] = np.einsum("ngc,kgc->nk", comp, int_poly)
     pb7_tr = feat[:, 256 + 28 : 456].reshape(n_tr, 43, 4)
     for b in range(4):
         T_tr[:, FL_START + b * n_fl_basis : FL_START + (b + 1) * n_fl_basis] = pb7_tr[:, :, b] @ phi_fl.T
@@ -2894,21 +2934,40 @@ def fit_physical_latent_model(
     if fit_hp_latents:
         T_tr[:, HP_START:D_T] = feat[:, 859:861]
     dT_tr = T_tr - T_tr.mean(axis=0, keepdims=True)
+    if use_end_log_score:
+        # Exact exponential-family natural score F0 @ log(p_i/p_0) prevents exp(dT/p_0) right-tail overshoot on bimodal motifs
+        p0_e4 = np.maximum(T_tr[:, 0:256].mean(axis=0), 1e-9)
+        lr_e4 = np.log(np.maximum(T_tr[:, 0:256], 1e-9) / p0_e4[None, :])
+        lr_e4 = lr_e4 - (lr_e4 @ p0_e4)[:, None]
+        lr_e4 = lr_e4 - lr_e4.mean(axis=0, keepdims=True)
+        dT_tr[:, 0:256] = p0_e4[None, :] * lr_e4
+        for _pi_ed in range(3):
+            _s_ed, _e_ed = 256 + _pi_ed * 16, 256 + (_pi_ed + 1) * 16
+            p0_ed = np.maximum(T_tr[:, _s_ed:_e_ed].mean(axis=0), 1e-9)
+            lr_ed = np.log(np.maximum(T_tr[:, _s_ed:_e_ed], 1e-9) / p0_ed[None, :])
+            lr_ed = lr_ed - (lr_ed @ p0_ed)[:, None]
+            lr_ed = lr_ed - lr_ed.mean(axis=0, keepdims=True)
+            dT_tr[:, _s_ed:_e_ed] = p0_ed[None, :] * lr_ed
 
     # Ridge regularization (Fisher-proportional mode prevents flat ridge from crushing rare *CG* motifs!)
     lam = np.zeros(D_T, dtype=np.float64)
     diag_f = np.maximum(np.diag(F0), 1e-8)
     if proportional_ridge:
-        lam[0:256] = np.maximum(0.06 * diag_f[0:256], 8e-5)
+        lam[0:256] = np.maximum(0.06 * diag_f[0:256], float(end4_ridge_floor))
         lam[256:304] = np.maximum(0.05 * diag_f[256:304], 2e-4)
         lam[GC_START:FL_START] = np.maximum(0.02 * diag_f[GC_START:FL_START], 1e-3)
         lam[FL_START:DN_START] = np.maximum(0.08 * diag_f[FL_START:DN_START], 0.02)
         if fit_kmer4_latents:
             lam[DN_START:K4_START] = 1e9  # superseded cleanly by 256-dim interior kmer4!
-            lam[K4_START:K4_END] = np.maximum(float(kmer4_ridge_rel) * diag_f[K4_START:K4_END], 0.04)
-            # Protect 1-cycle homopolymers {AAAA, CCCC, GGGG, TTTT} from Viterbi acceptance spikes
+            lam[K4_START:K4_END] = np.maximum(float(kmer4_ridge_rel) * diag_f[K4_START:K4_END], float(kmer4_ridge_floor))
+            # Protect 1-cycle homopolymers {AAAA, CCCC, GGGG, TTTT} and 2-cycle dinuc repeats from Viterbi spikes
             for _hp_k in (0, 85, 170, 255):
-                lam[K4_START + _hp_k] *= 2.0
+                lam[K4_START + _hp_k] = max(lam[K4_START + _hp_k] * 3.0, 2.0 * diag_f[K4_START + _hp_k])
+            for _b0 in range(4):
+                for _b1 in range(4):
+                    if _b0 != _b1:
+                        _k2c = (_b0 << 6) | (_b1 << 4) | (_b0 << 2) | _b1
+                        lam[K4_START + _k2c] = max(lam[K4_START + _k2c] * 1.6, 0.8 * diag_f[K4_START + _k2c])
         else:
             lam[DN_START:K4_START] = np.maximum(0.06 * diag_f[DN_START:K4_START], 1.0)
             lam[DN_START + 6] = 1e9
@@ -2927,7 +2986,51 @@ def fit_physical_latent_model(
             lam[DN_START + 6] = 1e9  # CG dinucleotide handled exclusively by comp(GC x CpG)
         if fit_hp_latents:
             lam[HP_START:D_T] = 1e-3
-    eta_tr = np.linalg.solve(F0 + np.diag(lam), dT_tr.T).T  # [n_tr, D_T]
+
+    # Pre-draw base-accepted subsample `x_sub` ONCE for both nonlinear eta refinement and Step-6 Jensen centering
+    rng_sub = np.random.default_rng(int(seed) + 777)
+    n_sub = min(int(n_jensen_reads), len(w0))
+    sub_idx = rng_sub.choice(len(w0), size=n_sub, replace=False, p=w0)
+    x_sub = x50[sub_idx]
+    if use_torch:
+        with torch.inference_mode():
+            T_sub_t = _build_T_torch(torch.from_numpy(x_sub).to(dev))  # [n_sub, D_T] float32
+            mu_sub0 = T_sub_t.double().mean(dim=0).cpu().numpy()
+        T_sub_np = None
+    else:
+        T_sub_np = _build_T_np(x_sub)
+        mu_sub0 = T_sub_np.mean(axis=0)
+        T_sub_t = None
+
+    A_inv_fit = np.linalg.inv(F0 + np.diag(lam))
+    eta_tr = (A_inv_fit @ dT_tr.T).T  # [n_tr, D_T]
+    eta_nl_err_hist: List[float] = []
+    if int(nonlinear_eta_iters) > 0:
+        # Only refine blocks with genuine exponential curvature (end4, ed_tail, comp); keep linear flank/kmer4/hp exact!
+        inactive_mask = lam >= 1e8
+        eta_tr[:, inactive_mask] = 0.0
+        A_inv_nl = np.linalg.inv(F0[:FL_START, :FL_START] + np.diag(lam[:FL_START]))
+        for _ in range(int(nonlinear_eta_iters)):
+            if use_torch and T_sub_t is not None:
+                with torch.inference_mode():
+                    eta_t = torch.from_numpy(eta_tr.astype(np.float32)).to(dev)
+                    lw = T_sub_t @ eta_t.T  # [n_sub, n_tr]
+                    lw = lw - lw.max(dim=0, keepdim=True).values
+                    w_m = torch.exp(lw)
+                    w_m = w_m / w_m.sum(dim=0, keepdim=True)
+                    mu_pred = (w_m.double().T @ T_sub_t[:, :FL_START].double()).cpu().numpy()
+            else:
+                assert T_sub_np is not None
+                lw = T_sub_np @ eta_tr.T
+                lw -= lw.max(axis=0, keepdims=True)
+                w_m = np.exp(lw)
+                w_m /= w_m.sum(axis=0, keepdims=True)
+                mu_pred = w_m.T @ T_sub_np[:, :FL_START]
+            err_nl = (mu_pred - mu_sub0[None, :FL_START]) - dT_tr[:, :FL_START] + eta_tr[:, :FL_START] * lam[None, :FL_START]
+            eta_nl_err_hist.append(float(np.abs(err_nl[:, :256]).mean()))
+            step_eta = np.clip(0.65 * (err_nl @ A_inv_nl.T), -0.6, 0.6)
+            eta_tr[:, :FL_START] = eta_tr[:, :FL_START] - step_eta
+        eta_tr = eta_tr - eta_tr.mean(axis=0, keepdims=True)
 
     # Fisher-Rao whitened sequence vectors for the shared <= 8-factor SVD
     w_f, v_f = np.linalg.eigh(F0)
@@ -3017,8 +3120,11 @@ def fit_physical_latent_model(
     # Mild finite-depth debiasing: total signal variance = (1 - noise_var_frac), retained fraction = sum(eig_k)/sum(eig_all)
     retained_frac = float(eig_k.sum() / max(float(eig_all.sum()), 1e-12))
     target_var = max(0.5, 1.0 - float(noise_var_frac))
-    # Cap trace compensation cleanly at 1.06 so exact acceptance remains well above 2%
-    trace_comp = min(1.06, math.sqrt(target_var / max(retained_frac, 0.25))) * float(dispersion_scale)
+    # Cap trace compensation cleanly at 1.06 (or 1.0 when orthogonal sequence residuals supply the remaining variance)
+    if fit_seq_resid:
+        trace_comp = 1.0 * float(dispersion_scale)
+    else:
+        trace_comp = min(1.06, math.sqrt(target_var / max(retained_frac, 0.25))) * float(dispersion_scale)
     factor_scales = shrink_mult * trace_comp  # [K]
 
     # Sample score matrix Z_tr = U[:, :K] * sqrt(n_tr - 1) has (1/(n_tr-1)) Z_tr^T Z_tr == I_K
@@ -3040,51 +3146,205 @@ def fit_physical_latent_model(
     gmm_weights = np.zeros(0, dtype=np.float64)
     gmm_means = np.zeros((0, 0), dtype=np.float64)
     gmm_stds = np.zeros((0, 0), dtype=np.float64)
+    gmm_chol = np.zeros((0, 0), dtype=np.float64)
     n_gmm = int(fit_gmm_components)
     if n_gmm >= 2 and n_tr >= 4 * n_gmm:
         from sklearn.mixture import GaussianMixture
 
+        cov_t = str(gmm_covariance_type)
+        if cov_t not in ("diag", "tied"):
+            raise ValueError(f"Unsupported gmm_covariance_type={cov_t!r}; expected 'diag' or 'tied'")
         gm = GaussianMixture(
             n_components=n_gmm,
-            covariance_type="diag",
+            covariance_type=cov_t,
             reg_covar=float(gmm_reg_covar),
-            n_init=10,
+            n_init=20 if cov_t == "tied" else 10,
             random_state=int(seed) + 313,
         )
         gm.fit(Z_tr)
         gw = np.asarray(gm.weights_, dtype=np.float64).copy()
         gmeans = np.asarray(gm.means_, dtype=np.float64).copy()
-        gvars = np.maximum(np.asarray(gm.covariances_, dtype=np.float64).copy(), float(gmm_reg_covar))
-        if float(gw.min()) < 0.08:
-            gw = 0.85 * gw + 0.15 / float(n_gmm)
+        if float(gw.min()) < float(gmm_min_weight):
+            blend = 0.70 if float(gmm_min_weight) >= 0.12 else 0.85
+            gw = blend * gw + (1.0 - blend) / float(n_gmm)
         gw /= float(gw.sum())
-        # Analytically normalize mixture to exact E[z] == 0 and Var(z_r) == 1 on every coordinate
         mix_mean = (gw[:, None] * gmeans).sum(axis=0)
         gmeans = gmeans - mix_mean[None, :]
-        mix_var = (gw[:, None] * (gvars + gmeans ** 2)).sum(axis=0)
-        inv_sd = 1.0 / np.sqrt(np.maximum(mix_var, 1e-12))
-        gmeans = gmeans * inv_sd[None, :]
-        gstds = np.sqrt(np.maximum(gvars, 1e-12)) * inv_sd[None, :]
-        gmm_weights = gw
-        gmm_means = gmeans
-        gmm_stds = gstds
-        rad_scale = _compute_gmm_rad_scale(gmm_weights, gmm_means, gmm_stds, eff_r_clip, seed=seed)
-        Z_qmc = _draw_antithetic_gmm_z(
-            gmm_weights, gmm_means, gmm_stds, eff_r_clip, rad_scale, n_pairs=n_jensen_pairs, seed=seed
-        )
+        if cov_t == "tied":
+            C_w = np.asarray(gm.covariances_, dtype=np.float64).copy()
+            C_w = 0.5 * (C_w + C_w.T)
+            ev_w, q_w = np.linalg.eigh(C_w)
+            C_w = (q_w * np.maximum(ev_w, float(gmm_reg_covar))) @ q_w.T
+            # Analytically whiten (gmeans, C_w) so E[z] == 0 and full matrix Cov(z) == I_K exactly!
+            tot_cov = C_w + sum(float(gw[ci]) * np.outer(gmeans[ci], gmeans[ci]) for ci in range(n_gmm))
+            ev_t, q_t = np.linalg.eigh(0.5 * (tot_cov + tot_cov.T))
+            W_inv_half = (q_t / np.sqrt(np.maximum(ev_t, 1e-9))) @ q_t.T
+            gmeans = gmeans @ W_inv_half
+            C_norm = W_inv_half @ C_w @ W_inv_half
+            ev_c, q_c = np.linalg.eigh(0.5 * (C_norm + C_norm.T))
+            gmm_chol = q_c * np.sqrt(np.maximum(ev_c, 0.0))
+            gmm_weights = gw
+            gmm_means = gmeans
+            gmm_stds = np.tile(np.sqrt(np.maximum(np.diag(C_norm), 1e-12)), (n_gmm, 1))
+            if r_clip is None:
+                max_mu_norm = float(np.max(np.linalg.norm(gmeans, axis=1)))
+                eff_r_clip = max(eff_r_clip, max_mu_norm + 2.5)
+            rad_scale = _compute_gmm_rad_scale(
+                gmm_weights, gmm_means, gmm_stds, eff_r_clip, seed=seed, chol=gmm_chol
+            )
+            Z_qmc = _draw_antithetic_gmm_z(
+                gmm_weights, gmm_means, gmm_stds, eff_r_clip, rad_scale, n_pairs=n_jensen_pairs, seed=seed, chol=gmm_chol
+            )
+        else:
+            gvars = np.maximum(np.asarray(gm.covariances_, dtype=np.float64).copy(), float(gmm_reg_covar))
+            # Analytically normalize mixture to exact E[z] == 0 and Var(z_r) == 1 on every coordinate
+            mix_var = (gw[:, None] * (gvars + gmeans ** 2)).sum(axis=0)
+            inv_sd = 1.0 / np.sqrt(np.maximum(mix_var, 1e-12))
+            gmeans = gmeans * inv_sd[None, :]
+            gstds = np.sqrt(np.maximum(gvars, 1e-12)) * inv_sd[None, :]
+            gmm_weights = gw
+            gmm_means = gmeans
+            gmm_stds = gstds
+            rad_scale = _compute_gmm_rad_scale(gmm_weights, gmm_means, gmm_stds, eff_r_clip, seed=seed)
+            Z_qmc = _draw_antithetic_gmm_z(
+                gmm_weights, gmm_means, gmm_stds, eff_r_clip, rad_scale, n_pairs=n_jensen_pairs, seed=seed
+            )
     else:
         rad_scale = _compute_isotropic_rad_scale(k_use, eff_r_clip, seed=seed)
         Z_qmc = _draw_antithetic_latent_z(k_use, eff_r_clip, rad_scale, n_pairs=n_jensen_pairs, seed=seed)  # [M, K]
     M_qmc = len(Z_qmc)
 
+    # 5b. Optional orthogonal physical Factor Analysis residuals (exact block eigenmodes for comp/flank,
+    # diagonal for end4/ed_tail/kmer4) so held-out samples outside the K-dim subspace are never under-dispersed!
+    L_fl = max(50, int(prof.flank_log_weights.shape[0]) if prof.flank_log_weights.ndim == 2 else 50)
+    end4_resid_sd = np.zeros(0, dtype=np.float32)
+    ed_tail_resid_sd = np.zeros((0, 16), dtype=np.float32)
+    comp_resid_basis = np.zeros((0, 0, 0), dtype=np.float32)
+    flank_resid_basis = np.zeros((0, 0, 4), dtype=np.float32)
+    kmer4_resid_sd = np.zeros(0, dtype=np.float32)
+    has_seq_resid = False
+    R_qmc = np.zeros((M_qmc, D_T), dtype=np.float64)
+    seq_resid_diag: Dict[str, Any] = {}
+    if fit_seq_resid:
+        from scipy.stats import norm as _sp_norm_r
+
+        # Exact Var(clip(N(0, 1), -2.0, 2.0)) = 0.920536...
+        var_clip2 = float(1.0 - 4.0 * _sp_norm_r.pdf(2.0) + 6.0 * (1.0 - _sp_norm_r.cdf(2.0)))
+        cov_emp = ((eta_tr.T @ eta_tr) / max(n_tr - 1, 1)) * (float(dispersion_scale) ** 2)
+        cov_fac = B_eta.T @ B_eta
+        m_noise = (A_inv_fit @ F0 @ A_inv_fit.T) / max(float(seq_resid_noise_depth), 1.0)
+        cov_miss = cov_emp - cov_fac - m_noise
+        diag_miss = np.maximum(0.0, np.diag(cov_miss))
+        sc_r = float(seq_resid_scale) / math.sqrt(var_clip2)
+        sc_int = (
+            (float(interior_resid_scale) / math.sqrt(var_clip2))
+            if interior_resid_scale is not None
+            else sc_r
+        )
+
+        e4_sd = np.minimum(np.sqrt(diag_miss[0:256]) * sc_r, 0.065)
+        end4_resid_sd = e4_sd.astype(np.float32)
+
+        ed_sd = np.minimum(np.sqrt(diag_miss[256:304]) * sc_r, 0.035).reshape(3, 16)
+        ed_tail_resid_sd = ed_sd.astype(np.float32)
+
+        # Comp orthogonal residual eigenmodes (preserves exact polynomial cancellation across GC tails!)
+        c_sub = 0.5 * (cov_miss[GC_START:FL_START, GC_START:FL_START] + cov_miss[GC_START:FL_START, GC_START:FL_START].T)
+        ev_c, evec_c = np.linalg.eigh(c_sub)
+        ord_c = np.argsort(ev_c)[::-1]
+        c_modes_grid: List[np.ndarray] = []
+        c_modes_u: List[np.ndarray] = []
+        for idx_m in ord_c:
+            if float(ev_c[idx_m]) <= 1e-12 or sc_int <= 0.0:
+                continue
+            u_m = evec_c[:, idx_m] * (math.sqrt(float(ev_c[idx_m])) * sc_int)
+            row_m = (u_m[:n_gc_basis] @ gc_poly)[:, None] + (u_m[n_gc_basis : n_gc_basis + 2] @ cpg_poly)[None, :]
+            if fit_comp_interaction:
+                row_m = row_m + np.tensordot(u_m[n_gc_basis + 2 :], int_poly, axes=([0], [0]))
+            mx_c = float(np.max(np.abs(row_m)))
+            if mx_c > 0.045:
+                fac_c = 0.045 / mx_c
+                row_m = row_m * fac_c
+                u_m = u_m * fac_c
+            c_modes_grid.append(row_m.astype(np.float32))
+            c_modes_u.append(u_m)
+        if c_modes_grid:
+            comp_resid_basis = np.stack(c_modes_grid, axis=0)
+            U_comp_res = np.stack(c_modes_u, axis=0)
+        else:
+            U_comp_res = np.zeros((0, FL_START - GC_START), dtype=np.float64)
+
+        # Flank orthogonal residual eigenmodes (preserves exact basis cancellation across pos 7..49!)
+        f_sub = 0.5 * (cov_miss[FL_START:DN_START, FL_START:DN_START] + cov_miss[FL_START:DN_START, FL_START:DN_START].T)
+        ev_f, evec_f = np.linalg.eigh(f_sub)
+        ord_f = np.argsort(ev_f)[::-1]
+        f_modes_grid: List[np.ndarray] = []
+        f_modes_u: List[np.ndarray] = []
+        for idx_m in ord_f[:16]:
+            if float(ev_f[idx_m]) <= 1e-12 or sc_int <= 0.0:
+                continue
+            u_m = evec_f[:, idx_m] * (math.sqrt(float(ev_f[idx_m])) * sc_int)
+            row_m = np.zeros((L_fl, 4), dtype=np.float64)
+            for b in range(4):
+                row_m[7:50, b] = u_m[b * n_fl_basis : (b + 1) * n_fl_basis] @ phi_fl
+            mx_f = float(np.max(np.abs(row_m)))
+            if mx_f > 0.012:
+                fac_f = 0.012 / mx_f
+                row_m = row_m * fac_f
+                u_m = u_m * fac_f
+            f_modes_grid.append(row_m.astype(np.float32))
+            f_modes_u.append(u_m)
+        if f_modes_grid:
+            flank_resid_basis = np.stack(f_modes_grid, axis=0)
+            U_flank_res = np.stack(f_modes_u, axis=0)
+        else:
+            U_flank_res = np.zeros((0, DN_START - FL_START), dtype=np.float64)
+
+        if fit_kmer4_latents:
+            k4_sd = np.minimum(np.sqrt(diag_miss[K4_START:K4_END]) * sc_int, 0.0022)
+            for _hp_k in (0, 85, 170, 255):
+                k4_sd[_hp_k] = 0.0
+            for _b0 in range(4):
+                for _b1 in range(4):
+                    if _b0 != _b1:
+                        _k2c = (_b0 << 6) | (_b1 << 4) | (_b0 << 2) | _b1
+                        k4_sd[_k2c] = min(float(k4_sd[_k2c]), 0.0007)
+            kmer4_resid_sd = k4_sd.astype(np.float32)
+
+        # Build exact paired antithetic residual QMC draws matching `sample_physical_latents()`
+        rng_rq = np.random.default_rng(int(seed) + 1337)
+        n_half = M_qmc // 2
+        if n_half > 0:
+            R_half = np.zeros((n_half, D_T), dtype=np.float64)
+            if np.any(end4_resid_sd > 0.0):
+                R_half[:, 0:256] = np.clip(rng_rq.normal(0.0, 1.0, size=(n_half, 256)), -2.0, 2.0) * end4_resid_sd[None, :]
+            if np.any(ed_tail_resid_sd > 0.0):
+                R_half[:, 256:304] = np.clip(rng_rq.normal(0.0, 1.0, size=(n_half, 48)), -2.0, 2.0) * ed_tail_resid_sd.reshape(1, 48)
+            if U_comp_res.shape[0] > 0:
+                eps_c = np.clip(rng_rq.normal(0.0, 1.0, size=(n_half, U_comp_res.shape[0])), -2.0, 2.0)
+                R_half[:, GC_START:FL_START] = eps_c @ U_comp_res
+            if U_flank_res.shape[0] > 0:
+                eps_f = np.clip(rng_rq.normal(0.0, 1.0, size=(n_half, U_flank_res.shape[0])), -2.0, 2.0)
+                R_half[:, FL_START:DN_START] = eps_f @ U_flank_res
+            if fit_kmer4_latents and len(kmer4_resid_sd) == 256 and np.any(kmer4_resid_sd > 0.0):
+                dk4_h = np.clip(rng_rq.normal(0.0, 1.0, size=(n_half, 256)), -2.0, 2.0) * kmer4_resid_sd[None, :]
+                dk4_h -= dk4_h.mean(axis=1, keepdims=True)
+                R_half[:, K4_START:K4_END] = dk4_h
+            R_qmc[0 : 2 * n_half : 2] = R_half
+            R_qmc[1 : 2 * n_half : 2] = -R_half
+            has_seq_resid = bool(np.any(R_qmc != 0.0))
+        seq_resid_diag = {
+            "end4_max_sd": round(float(end4_resid_sd.max()) if len(end4_resid_sd) else 0.0, 5),
+            "end4_med_sd": round(float(np.median(end4_resid_sd)) if len(end4_resid_sd) else 0.0, 5),
+            "ed_max_sd": round(float(ed_tail_resid_sd.max()) if ed_tail_resid_sd.size else 0.0, 5),
+            "comp_modes": int(comp_resid_basis.shape[0]),
+            "flank_modes": int(flank_resid_basis.shape[0]),
+            "kmer4_max_sd": round(float(kmer4_resid_sd.max()) if len(kmer4_resid_sd) else 0.0, 6),
+        }
+
     # 6. EXACT FIXED-POINT JENSEN CENTERING (M3.1: E_z[block_mean(z)] == base_mean!)
     # Uses exact per-cell (n_gc x n_cpg) centering `c_comp_cell` so EVERY GC bin (including tails!)
     # has zero 2nd-order Jensen broadening shift!
-    rng_sub = np.random.default_rng(int(seed) + 777)
-    n_sub = min(int(n_jensen_reads), len(w0))
-    sub_idx = rng_sub.choice(len(w0), size=n_sub, replace=False, p=w0)
-    x_sub = x50[sub_idx]
-
     gb_sub = np.clip(((x_sub == 1) | (x_sub == 2)).sum(axis=1), gc_min, gc_max) - gc_min
     cb_sub = np.minimum(((x_sub[:, :-1] == 1) & (x_sub[:, 1:] == 2)).sum(axis=1), cpg_max)
     comp_id_sub = (gb_sub * n_cpg + cb_sub).astype(np.int64)
@@ -3106,12 +3366,12 @@ def fit_physical_latent_model(
     jensen_hp_max_hist: List[float] = []
 
     if use_torch:
+        assert T_sub_t is not None
         with torch.inference_mode():
-            T_sub_t = _build_T_torch(torch.from_numpy(x_sub).to(dev))  # [n_sub, D_T] float32
             comp_id_t = torch.from_numpy(comp_id_sub).to(dev)
-            mu_sub0 = T_sub_t.double().mean(dim=0).cpu().numpy()
             Z_qmc_t = torch.from_numpy(Z_qmc.astype(np.float32)).to(dev)  # [M, K]
             B_eta_t = torch.from_numpy(B_eta.astype(np.float32)).to(dev)  # [K, D_T]
+            R_qmc_t = torch.from_numpy(R_qmc.astype(np.float32)).to(dev) if has_seq_resid else None
             S_base_t = T_sub_t @ B_eta_t.T  # [n_sub, K]
             A_inv_c = np.linalg.inv(F0 + np.diag(lam_c))
 
@@ -3123,6 +3383,8 @@ def fit_physical_latent_model(
                 for m0 in range(0, M_qmc, 32):
                     m1 = min(M_qmc, m0 + 32)
                     lw = S_base_t @ Z_qmc_t[m0:m1].T + base_c[:, None]  # [n_sub, mb]
+                    if R_qmc_t is not None:
+                        lw = lw + T_sub_t @ R_qmc_t[m0:m1].T
                     lw = lw - lw.max(dim=0, keepdim=True).values
                     w_m = torch.exp(lw)
                     w_m = w_m / w_m.sum(dim=0, keepdim=True)
@@ -3154,8 +3416,7 @@ def fit_physical_latent_model(
                 )
                 c_comp_cell -= float(np.dot(p_comp0, c_comp_cell))
     else:
-        T_sub_np = _build_T_np(x_sub)
-        mu_sub0 = T_sub_np.mean(axis=0)
+        assert T_sub_np is not None
         S_base_np = T_sub_np @ B_eta.T  # [n_sub, K]
         A_inv_c = np.linalg.inv(F0 + np.diag(lam_c))
         for _ in range(int(n_jensen_iters)):
@@ -3164,6 +3425,8 @@ def fit_physical_latent_model(
             for m0 in range(0, M_qmc, 32):
                 m1 = min(M_qmc, m0 + 32)
                 lw = S_base_np @ Z_qmc[m0:m1].T + base_c[:, None]
+                if has_seq_resid:
+                    lw = lw + T_sub_np @ R_qmc[m0:m1].T
                 lw -= lw.max(axis=0, keepdims=True)
                 w_m = np.exp(lw)
                 w_m /= w_m.sum(axis=0, keepdims=True)
@@ -3311,13 +3574,12 @@ def fit_physical_latent_model(
 
     comp_basis = np.zeros((k_use, n_gc, n_cpg), dtype=np.float32)
     for r in range(k_use):
-        comp_basis[r] = (
-            (B_eta[r, GC_START:CPG_START] @ gc_poly)[:, None]
-            + (B_eta[r, CPG_START:FL_START] @ cpg_poly)[None, :]
-        ).astype(np.float32)
+        cb_r = (B_eta[r, GC_START:CPG_START] @ gc_poly)[:, None] + (B_eta[r, CPG_START:INT_START] @ cpg_poly)[None, :]
+        if fit_comp_interaction:
+            cb_r = cb_r + np.tensordot(B_eta[r, INT_START:FL_START], int_poly, axes=([0], [0]))
+        comp_basis[r] = cb_r.astype(np.float32)
     comp_center = c_comp_cell.reshape(n_gc, n_cpg).astype(np.float32)
 
-    L_fl = max(50, int(prof.flank_log_weights.shape[0]) if prof.flank_log_weights.ndim == 2 else 50)
     flank_basis = np.zeros((k_use, L_fl, 4), dtype=np.float32)
     flank_center = np.zeros((L_fl, 4), dtype=np.float32)
     for r in range(k_use):
@@ -3365,9 +3627,15 @@ def fit_physical_latent_model(
     prof.phys_latent_kmer4_center = kmer4_center
     prof.phys_latent_hp_basis = hp_basis
     prof.phys_latent_hp_center = hp_center
+    prof.phys_latent_end4_resid_sd = end4_resid_sd
+    prof.phys_latent_ed_tail_resid_sd = ed_tail_resid_sd
+    prof.phys_latent_comp_resid_basis = comp_resid_basis
+    prof.phys_latent_flank_resid_basis = flank_resid_basis
+    prof.phys_latent_kmer4_resid_sd = kmer4_resid_sd
     prof.phys_latent_gmm_weights = gmm_weights
     prof.phys_latent_gmm_means = gmm_means
     prof.phys_latent_gmm_stds = gmm_stds
+    prof.phys_latent_gmm_chol = gmm_chol
     prof.phys_latent_qc_names = list(qc_names)
     prof.phys_latent_qc_basis = B_qc.astype(np.float64)
     prof.phys_latent_qc_center = c_qc.astype(np.float64)
@@ -3391,36 +3659,56 @@ def fit_physical_latent_model(
     # Evaluate predicted acceptance multiplier across Z_qmc
     k7_all = np.arange(16384, dtype=np.int32)
     acc_mults = []
-    from .end_model import viterbi_max_kmer4_np
-    from .engine import _viterbi_max_delta_flank_np
+    from .engine import _viterbi_max_delta_flank_ik4_np, _viterbi_max_delta_flank_np
 
     for m in range(min(128, M_qmc)):
         zm = Z_qmc[m]
+        rm = R_qmc[m] if has_seq_resid else None
         d_e4 = zm @ end4_basis.astype(np.float64) - end4_center.astype(np.float64)
         d_ed = np.tensordot(zm, ed_tail_basis.astype(np.float64), axes=([0], [0])) - ed_tail_center.astype(np.float64)
+        if rm is not None:
+            d_e4 = d_e4 + rm[0:256]
+            d_ed = d_ed + rm[256:304].reshape(3, 16)
         le7 = d_e4[k7_all >> 6] + d_ed[0, (k7_all >> 4) & 15] + d_ed[1, (k7_all >> 2) & 15] + d_ed[2, k7_all & 15]
         m_e7 = float(le7.max() - le7.mean())
         dc = np.tensordot(zm, comp_basis.astype(np.float64), axes=([0], [0])) - comp_center.astype(np.float64)
-        m_c = float(dc.max() - float(np.sum(comp.mean(axis=0) * dc)))
+        if rm is not None:
+            dc = dc + (rm[GC_START:CPG_START] @ gc_poly)[:, None] + (rm[CPG_START:INT_START] @ cpg_poly)[None, :]
+            if fit_comp_interaction:
+                dc = dc + np.tensordot(rm[INT_START:FL_START], int_poly, axes=([0], [0]))
+        gc_vc = np.arange(gc_min, gc_max + 1, dtype=np.int32)[:, None]
+        cb_vc = np.arange(n_cpg, dtype=np.int32)[None, :]
+        reach_c = (2 * cb_vc <= gc_vc) | (gc_vc == gc_max)
+        dc_max_r = float(np.max(np.where(reach_c, dc, -np.inf)))
+        m_c = float(dc_max_r - float(np.sum(comp.mean(axis=0) * dc)))
         dfl = np.tensordot(zm, flank_basis.astype(np.float64), axes=([0], [0])) - flank_center.astype(np.float64)
+        if rm is not None:
+            for b in range(4):
+                dfl[7:50, b] += rm[FL_START + b * n_fl_basis : FL_START + (b + 1) * n_fl_basis] @ phi_fl
         ddn = zm @ dinuc_basis.astype(np.float64) - dinuc_center.astype(np.float64)
         ddn_t = np.zeros((L_fl - 1, 16), dtype=np.float64)
         ddn_t[6:49, :] = ddn[None, :]
-        dp_m = _viterbi_max_delta_flank_np(dfl, ddn_t, k_end=7)
-        mean_fl = float(np.dot(mu_T0[FL_START:K4_START], (zm @ B_eta[:, FL_START:K4_START] - c_eta[FL_START:K4_START])))
-        m_k4 = 0.0
+        fl_eta_m = zm @ B_eta[:, FL_START:K4_START] - c_eta[FL_START:K4_START]
+        if rm is not None:
+            fl_eta_m = fl_eta_m + rm[FL_START:K4_START]
+        mean_fl = float(np.dot(mu_T0[FL_START:K4_START], fl_eta_m))
         if fit_kmer4_latents:
             dk4 = zm @ kmer4_basis.astype(np.float64) - kmer4_center.astype(np.float64)
-            dp_k4 = viterbi_max_kmer4_np(dk4, n_steps=40)
+            if rm is not None:
+                dk4 = dk4 + rm[K4_START:K4_END]
+            dp_fl_k4 = _viterbi_max_delta_flank_ik4_np(dfl, None, dk4, k_end=7)
             mean_k4 = float(np.dot(mu_T0[K4_START:K4_END], dk4))
-            m_k4 = max(0.0, dp_k4 - mean_k4)
+            m_fl_k4 = max(0.0, dp_fl_k4 - (mean_fl + mean_k4))
+        else:
+            dp_m = _viterbi_max_delta_flank_np(dfl, ddn_t, k_end=7)
+            m_fl_k4 = max(0.0, dp_m - mean_fl)
         m_hp = 0.0
         if fit_hp_latents:
             dhp = zm @ hp_basis.astype(np.float64) - hp_center.astype(np.float64)
             dp_hp = max(0.0, float(dhp[0]), float(dhp[0] + dhp[1]))
             mean_hp = float(np.dot(mu_T0[HP_START:D_T], dhp))
             m_hp = max(0.0, dp_hp - mean_hp)
-        acc_mults.append(math.exp(-(m_e7 + m_c + max(0.0, dp_m - mean_fl) + m_k4 + m_hp)))
+        acc_mults.append(math.exp(-(m_e7 + m_c + m_fl_k4 + m_hp)))
 
     diag: Dict[str, Any] = {
         "k_factors": k_use,
@@ -3430,6 +3718,10 @@ def fit_physical_latent_model(
         "r_clip": round(eff_r_clip, 4),
         "rad_scale": round(rad_scale, 5),
         "gmm_weights": [round(float(x), 4) for x in gmm_weights],
+        "eta_nl_err_start_end": (
+            [round(eta_nl_err_hist[0], 7), round(eta_nl_err_hist[-1], 7)] if eta_nl_err_hist else []
+        ),
+        "seq_resid": seq_resid_diag,
         "qc_names": qc_names,
         "qc_center_rel_err": qc_center_err,
         "jensen_end4_l1_start_end": [round(jensen_l1_hist[0], 7), round(jensen_l1_hist[-1], 7)],

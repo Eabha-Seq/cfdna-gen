@@ -308,9 +308,15 @@ class FragmentomicsProfile:
     phys_latent_kmer4_center: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))
     phys_latent_hp_basis: np.ndarray = field(default_factory=lambda: np.zeros((0, 2), dtype=np.float32))
     phys_latent_hp_center: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))
+    phys_latent_end4_resid_sd: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))
+    phys_latent_ed_tail_resid_sd: np.ndarray = field(default_factory=lambda: np.zeros((0, 16), dtype=np.float32))
+    phys_latent_comp_resid_basis: np.ndarray = field(default_factory=lambda: np.zeros((0, 0, 0), dtype=np.float32))
+    phys_latent_flank_resid_basis: np.ndarray = field(default_factory=lambda: np.zeros((0, 0, 4), dtype=np.float32))
+    phys_latent_kmer4_resid_sd: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))
     phys_latent_gmm_weights: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
     phys_latent_gmm_means: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
     phys_latent_gmm_stds: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
+    phys_latent_gmm_chol: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
     phys_latent_qc_names: List[str] = field(default_factory=list)
     phys_latent_qc_basis: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
     phys_latent_qc_center: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
@@ -514,12 +520,16 @@ class FragmentomicsProfile:
             gw = np.asarray(getattr(self, "phys_latent_gmm_weights", np.zeros(0)), dtype=np.float64)
             gm = np.asarray(getattr(self, "phys_latent_gmm_means", np.zeros((0, 0))), dtype=np.float64)
             gs = np.asarray(getattr(self, "phys_latent_gmm_stds", np.zeros((0, 0))), dtype=np.float64)
-            if len(gw) >= 2 and gm.shape == (len(gw), k) and gs.shape == (len(gw), k):
+            gc = np.asarray(getattr(self, "phys_latent_gmm_chol", np.zeros((0, 0))), dtype=np.float64)
+            if len(gw) >= 2 and gm.shape == (len(gw), k) and (gc.shape == (k, k) or gs.shape == (len(gw), k)):
                 cdf_g = np.cumsum(gw / max(float(gw.sum()), 1e-12))
                 cdf_g[-1] = 1.0
                 c_idx = int(np.searchsorted(cdf_g, rng.random(), side="right"))
                 c_idx = min(c_idx, len(gw) - 1)
-                z_raw = gm[c_idx] + rng.normal(0.0, 1.0, size=k) * gs[c_idx]
+                if gc.shape == (k, k):
+                    z_raw = gm[c_idx] + gc @ rng.normal(0.0, 1.0, size=k)
+                else:
+                    z_raw = gm[c_idx] + rng.normal(0.0, 1.0, size=k) * gs[c_idx]
             else:
                 z_raw = rng.normal(0.0, 1.0, size=k)
             r_clip = float(getattr(self, "phys_latent_r_clip", 3.5))
@@ -551,6 +561,11 @@ class FragmentomicsProfile:
                 if has_ed
                 else np.zeros((3, 16), dtype=np.float64)
             )
+            if z_override is None:
+                if len(self.phys_latent_end4_resid_sd) == 256 and np.any(self.phys_latent_end4_resid_sd > 0.0):
+                    d_e4 = d_e4 + np.clip(rng.normal(0.0, 1.0, size=256), -2.0, 2.0) * self.phys_latent_end4_resid_sd.astype(np.float64)
+                if self.phys_latent_ed_tail_resid_sd.shape == (3, 16) and np.any(self.phys_latent_ed_tail_resid_sd > 0.0):
+                    d_ed = d_ed + np.clip(rng.normal(0.0, 1.0, size=(3, 16)), -2.0, 2.0) * self.phys_latent_ed_tail_resid_sd.astype(np.float64)
             k7_idx = np.arange(16384, dtype=np.int32)
             delta_end7 = (
                 d_e4[k7_idx >> 6]
@@ -563,6 +578,16 @@ class FragmentomicsProfile:
         delta_comp: Optional[np.ndarray] = None
         if self.phys_latent_comp_basis.ndim == 3 and self.phys_latent_comp_basis.shape[0] == k and self.phys_latent_comp_basis.size > 0:
             delta_comp = np.tensordot(z, self.phys_latent_comp_basis.astype(np.float64), axes=([0], [0]))
+            if (
+                z_override is None
+                and self.phys_latent_comp_resid_basis.ndim == 3
+                and self.phys_latent_comp_resid_basis.shape[0] > 0
+                and self.phys_latent_comp_resid_basis.shape[1:] == delta_comp.shape
+            ):
+                eps_c = np.clip(rng.normal(0.0, 1.0, size=self.phys_latent_comp_resid_basis.shape[0]), -2.0, 2.0)
+                delta_comp = delta_comp + np.tensordot(
+                    eps_c, self.phys_latent_comp_resid_basis.astype(np.float64), axes=([0], [0])
+                )
             if self.phys_latent_comp_center.shape == delta_comp.shape:
                 delta_comp = delta_comp - self.phys_latent_comp_center.astype(np.float64)
 
@@ -570,6 +595,16 @@ class FragmentomicsProfile:
         delta_flank: Optional[np.ndarray] = None
         if self.phys_latent_flank_basis.ndim == 3 and self.phys_latent_flank_basis.shape[0] == k and self.phys_latent_flank_basis.size > 0:
             delta_flank = np.tensordot(z, self.phys_latent_flank_basis.astype(np.float64), axes=([0], [0]))
+            if (
+                z_override is None
+                and self.phys_latent_flank_resid_basis.ndim == 3
+                and self.phys_latent_flank_resid_basis.shape[0] > 0
+                and self.phys_latent_flank_resid_basis.shape[1:] == delta_flank.shape
+            ):
+                eps_f = np.clip(rng.normal(0.0, 1.0, size=self.phys_latent_flank_resid_basis.shape[0]), -2.0, 2.0)
+                delta_flank = delta_flank + np.tensordot(
+                    eps_f, self.phys_latent_flank_resid_basis.astype(np.float64), axes=([0], [0])
+                )
             if self.phys_latent_flank_center.shape == delta_flank.shape:
                 delta_flank = delta_flank - self.phys_latent_flank_center.astype(np.float64)
 
@@ -582,6 +617,13 @@ class FragmentomicsProfile:
         delta_kmer4: Optional[np.ndarray] = None
         if self.phys_latent_kmer4_basis.shape == (k, 256):
             delta_kmer4 = z @ self.phys_latent_kmer4_basis.astype(np.float64)
+            if (
+                z_override is None
+                and len(self.phys_latent_kmer4_resid_sd) == 256
+                and np.any(self.phys_latent_kmer4_resid_sd > 0.0)
+            ):
+                dk4_r = np.clip(rng.normal(0.0, 1.0, size=256), -2.0, 2.0) * self.phys_latent_kmer4_resid_sd.astype(np.float64)
+                delta_kmer4 = delta_kmer4 + (dk4_r - float(dk4_r.mean()))
             if len(self.phys_latent_kmer4_center) == 256:
                 delta_kmer4 = delta_kmer4 - self.phys_latent_kmer4_center.astype(np.float64)
         delta_hp: Optional[np.ndarray] = None
@@ -891,9 +933,15 @@ class FragmentomicsProfile:
             "phys_latent_kmer4_center": np.asarray(self.phys_latent_kmer4_center, dtype=np.float32),
             "phys_latent_hp_basis": np.asarray(self.phys_latent_hp_basis, dtype=np.float32),
             "phys_latent_hp_center": np.asarray(self.phys_latent_hp_center, dtype=np.float32),
+            "phys_latent_end4_resid_sd": np.asarray(self.phys_latent_end4_resid_sd, dtype=np.float32),
+            "phys_latent_ed_tail_resid_sd": np.asarray(self.phys_latent_ed_tail_resid_sd, dtype=np.float32),
+            "phys_latent_comp_resid_basis": np.asarray(self.phys_latent_comp_resid_basis, dtype=np.float32),
+            "phys_latent_flank_resid_basis": np.asarray(self.phys_latent_flank_resid_basis, dtype=np.float32),
+            "phys_latent_kmer4_resid_sd": np.asarray(self.phys_latent_kmer4_resid_sd, dtype=np.float32),
             "phys_latent_gmm_weights": np.asarray(self.phys_latent_gmm_weights, dtype=np.float64),
             "phys_latent_gmm_means": np.asarray(self.phys_latent_gmm_means, dtype=np.float64),
             "phys_latent_gmm_stds": np.asarray(self.phys_latent_gmm_stds, dtype=np.float64),
+            "phys_latent_gmm_chol": np.asarray(self.phys_latent_gmm_chol, dtype=np.float64),
             "phys_latent_qc_basis": np.asarray(self.phys_latent_qc_basis, dtype=np.float64),
             "phys_latent_qc_center": np.asarray(self.phys_latent_qc_center, dtype=np.float64),
             "phys_latent_qc_resid_sd": np.asarray(self.phys_latent_qc_resid_sd, dtype=np.float64),
@@ -1180,6 +1228,31 @@ class FragmentomicsProfile:
             if "phys_latent_hp_center" in arrs.files
             else np.zeros(0, dtype=np.float32)
         )
+        phys_latent_end4_resid_sd = (
+            arrs["phys_latent_end4_resid_sd"].astype(np.float32)
+            if "phys_latent_end4_resid_sd" in arrs.files
+            else np.zeros(0, dtype=np.float32)
+        )
+        phys_latent_ed_tail_resid_sd = (
+            arrs["phys_latent_ed_tail_resid_sd"].astype(np.float32)
+            if "phys_latent_ed_tail_resid_sd" in arrs.files
+            else np.zeros((0, 16), dtype=np.float32)
+        )
+        phys_latent_comp_resid_basis = (
+            arrs["phys_latent_comp_resid_basis"].astype(np.float32)
+            if "phys_latent_comp_resid_basis" in arrs.files
+            else np.zeros((0, 0, 0), dtype=np.float32)
+        )
+        phys_latent_flank_resid_basis = (
+            arrs["phys_latent_flank_resid_basis"].astype(np.float32)
+            if "phys_latent_flank_resid_basis" in arrs.files
+            else np.zeros((0, 0, 4), dtype=np.float32)
+        )
+        phys_latent_kmer4_resid_sd = (
+            arrs["phys_latent_kmer4_resid_sd"].astype(np.float32)
+            if "phys_latent_kmer4_resid_sd" in arrs.files
+            else np.zeros(0, dtype=np.float32)
+        )
         phys_latent_gmm_weights = (
             arrs["phys_latent_gmm_weights"].astype(np.float64)
             if "phys_latent_gmm_weights" in arrs.files
@@ -1193,6 +1266,11 @@ class FragmentomicsProfile:
         phys_latent_gmm_stds = (
             arrs["phys_latent_gmm_stds"].astype(np.float64)
             if "phys_latent_gmm_stds" in arrs.files
+            else np.zeros((0, 0), dtype=np.float64)
+        )
+        phys_latent_gmm_chol = (
+            arrs["phys_latent_gmm_chol"].astype(np.float64)
+            if "phys_latent_gmm_chol" in arrs.files
             else np.zeros((0, 0), dtype=np.float64)
         )
         phys_latent_qc_basis = (
@@ -1343,9 +1421,15 @@ class FragmentomicsProfile:
             phys_latent_kmer4_center=phys_latent_kmer4_center,
             phys_latent_hp_basis=phys_latent_hp_basis,
             phys_latent_hp_center=phys_latent_hp_center,
+            phys_latent_end4_resid_sd=phys_latent_end4_resid_sd,
+            phys_latent_ed_tail_resid_sd=phys_latent_ed_tail_resid_sd,
+            phys_latent_comp_resid_basis=phys_latent_comp_resid_basis,
+            phys_latent_flank_resid_basis=phys_latent_flank_resid_basis,
+            phys_latent_kmer4_resid_sd=phys_latent_kmer4_resid_sd,
             phys_latent_gmm_weights=phys_latent_gmm_weights,
             phys_latent_gmm_means=phys_latent_gmm_means,
             phys_latent_gmm_stds=phys_latent_gmm_stds,
+            phys_latent_gmm_chol=phys_latent_gmm_chol,
             phys_latent_qc_names=[str(x) for x in meta.get("phys_latent_qc_names", [])],
             phys_latent_qc_basis=phys_latent_qc_basis,
             phys_latent_qc_center=phys_latent_qc_center,

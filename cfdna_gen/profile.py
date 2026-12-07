@@ -631,7 +631,7 @@ class FragmentomicsProfile:
             "qc_latent_mean": np.asarray(self.qc_latent_mean, dtype=np.float64),
             "qc_latent_cov": np.asarray(self.qc_latent_cov, dtype=np.float64),
         }
-        bin_contigs = sorted(self.bin_weights.keys())
+        bin_contigs = sorted((self.bin_weights or {}).keys())
         tdata_contigs = sorted(
             set(self.bin_mean_p.keys()) | set(self.bin_resid_amp_1mb.keys()) | set(self.bin_resid_amp_200k.keys())
         )

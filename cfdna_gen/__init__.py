@@ -33,10 +33,12 @@ from .calibrate import (
     fit_clinical_bin_coverage,
     fit_closed_loop_pipeline_theta,
     fit_context_error_model,
+    fit_physical_latent_model,
     fit_pileup_hotspots,
     fit_qc_latents,
     load_ucsc_cpg_islands,
     log_calibration_inputs,
+    select_physical_latent_hyperparams_cv,
     select_post_pca_rank_cv,
 )
 from .end_model import (
@@ -171,6 +173,8 @@ __all__ = [
     "fit_qc_latents",
     "fit_closed_loop_pipeline_theta",
     "fit_context_error_model",
+    "fit_physical_latent_model",
+    "select_physical_latent_hyperparams_cv",
     "CHM13_SATELLITE_CLASSES",
     "classify_censat_bed_name",
     "build_chm13_satellite_pool",

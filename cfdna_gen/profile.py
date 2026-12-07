@@ -281,6 +281,27 @@ class FragmentomicsProfile:
     pcr_cluster_zipf_alpha: float = 0.0
     pcr_cluster_max_size: int = 64
 
+    # M3.1 / M3.2 Mean-preserving low-rank physical latent model (K <= 8 shared factors)
+    phys_latent_k: int = 0
+    phys_latent_r_clip: float = 3.5
+    phys_latent_rad_scale: float = 1.0
+    phys_latent_end4_basis: np.ndarray = field(default_factory=lambda: np.zeros((0, 256), dtype=np.float32))
+    phys_latent_end4_center: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))
+    phys_latent_ed_tail_basis: np.ndarray = field(default_factory=lambda: np.zeros((0, 3, 16), dtype=np.float32))
+    phys_latent_ed_tail_center: np.ndarray = field(default_factory=lambda: np.zeros((0, 16), dtype=np.float32))
+    phys_latent_comp_basis: np.ndarray = field(default_factory=lambda: np.zeros((0, 0, 0), dtype=np.float32))
+    phys_latent_comp_center: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float32))
+    phys_latent_flank_basis: np.ndarray = field(default_factory=lambda: np.zeros((0, 0, 4), dtype=np.float32))
+    phys_latent_flank_center: np.ndarray = field(default_factory=lambda: np.zeros((0, 4), dtype=np.float32))
+    phys_latent_dinuc_basis: np.ndarray = field(default_factory=lambda: np.zeros((0, 16), dtype=np.float32))
+    phys_latent_dinuc_center: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))
+    phys_latent_qc_names: List[str] = field(default_factory=list)
+    phys_latent_qc_basis: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
+    phys_latent_qc_center: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    phys_latent_sat_basis: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
+    phys_latent_sat_center: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    repeat_pool_class_ids: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.uint8))
+
     @classmethod
     def default_biophysical(
         cls,
@@ -451,6 +472,164 @@ class FragmentomicsProfile:
                 lo, hi = bounds[name]
                 out[name] = float(np.clip(exp_val, lo, hi))
         return out
+
+    def sample_physical_latents(
+        self, rng: np.random.Generator, enable_latents: bool = True, z_override: Optional[np.ndarray] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Draw one shared K-factor (K <= 8) mean-preserving physical latent sample.
+
+        Uses radially-truncated symmetric Gaussian `z` (`p(-z) == p(z)`, `Cov(z) == I_K`)
+        driving per-sample end-motif cleavage, smooth GCxCpG bias curve, flank phasing,
+        interior dinucleotide, QC/error/pool rates, and satellite class shares jointly,
+        with exact Jensen-centering offsets so `E_z[block_mean(z)] == base_mean`.
+        Returns ``None`` when ``not enable_latents`` or ``phys_latent_k <= 0``.
+        """
+        k = int(getattr(self, "phys_latent_k", 0))
+        if not enable_latents or k <= 0:
+            return None
+
+        if z_override is not None:
+            z = np.asarray(z_override, dtype=np.float64).reshape(k)
+        else:
+            z_raw = rng.normal(0.0, 1.0, size=k)
+            r_clip = float(getattr(self, "phys_latent_r_clip", 3.5))
+            if r_clip > 0.0:
+                norm = float(np.linalg.norm(z_raw))
+                if norm > r_clip:
+                    z_raw = z_raw * (r_clip / norm)
+            rad_scale = float(getattr(self, "phys_latent_rad_scale", 1.0))
+            z = z_raw * rad_scale
+
+        # 1. 7-mer end cleavage log-tilt (end4 [0..3] + ed_tail [pos 3, 4, 5])
+        delta_end7: Optional[np.ndarray] = None
+        has_e4 = self.phys_latent_end4_basis.shape == (k, 256)
+        has_ed = self.phys_latent_ed_tail_basis.shape == (k, 3, 16)
+        if has_e4 or has_ed:
+            d_e4 = (
+                (z @ self.phys_latent_end4_basis.astype(np.float64))
+                - (self.phys_latent_end4_center.astype(np.float64) if len(self.phys_latent_end4_center) == 256 else 0.0)
+                if has_e4
+                else np.zeros(256, dtype=np.float64)
+            )
+            d_ed = (
+                np.tensordot(z, self.phys_latent_ed_tail_basis.astype(np.float64), axes=([0], [0]))
+                - (
+                    self.phys_latent_ed_tail_center.astype(np.float64)
+                    if self.phys_latent_ed_tail_center.shape == (3, 16)
+                    else 0.0
+                )
+                if has_ed
+                else np.zeros((3, 16), dtype=np.float64)
+            )
+            k7_idx = np.arange(16384, dtype=np.int32)
+            delta_end7 = (
+                d_e4[k7_idx >> 6]
+                + d_ed[0, (k7_idx >> 4) & 15]
+                + d_ed[1, (k7_idx >> 2) & 15]
+                + d_ed[2, k7_idx & 15]
+            ).astype(np.float64)
+
+        # 2. Smooth GC x CpG composition log-tilt
+        delta_comp: Optional[np.ndarray] = None
+        if self.phys_latent_comp_basis.ndim == 3 and self.phys_latent_comp_basis.shape[0] == k and self.phys_latent_comp_basis.size > 0:
+            delta_comp = np.tensordot(z, self.phys_latent_comp_basis.astype(np.float64), axes=([0], [0]))
+            if self.phys_latent_comp_center.shape == delta_comp.shape:
+                delta_comp = delta_comp - self.phys_latent_comp_center.astype(np.float64)
+
+        # 3. Smooth interior flank mono log-tilt (pos 7..L-1)
+        delta_flank: Optional[np.ndarray] = None
+        if self.phys_latent_flank_basis.ndim == 3 and self.phys_latent_flank_basis.shape[0] == k and self.phys_latent_flank_basis.size > 0:
+            delta_flank = np.tensordot(z, self.phys_latent_flank_basis.astype(np.float64), axes=([0], [0]))
+            if self.phys_latent_flank_center.shape == delta_flank.shape:
+                delta_flank = delta_flank - self.phys_latent_flank_center.astype(np.float64)
+
+        # 4. Interior 16-dinucleotide log-tilt (CG=0, tiled across 6..48)
+        delta_dinuc: Optional[np.ndarray] = None
+        if self.phys_latent_dinuc_basis.shape == (k, 16):
+            delta_dinuc = z @ self.phys_latent_dinuc_basis.astype(np.float64)
+            if len(self.phys_latent_dinuc_center) == 16:
+                delta_dinuc = delta_dinuc - self.phys_latent_dinuc_center.astype(np.float64)
+
+        # 5. Coupled mean-preserving QC / error / quality / depth scalars
+        qc_out: Dict[str, Any] = {
+            "unmapped_rate": float(self.unmapped_rate),
+            "softclip_3p_rate": float(self.softclip_3p_rate),
+            "repeat_pool_rate": float(self.repeat_pool_rate),
+            "low_mapq_rate": float(self.low_mapq_rate),
+            "pileup_rate": float(self.pileup_rate),
+            "polyg_rate": float(self.polyg_rate),
+            "err_scale_r1": float(self.err_scale_r1),
+            "err_scale_r2": float(self.err_scale_r2),
+            "seq_indel_rate": float(self.seq_indel_rate),
+            "dup_mean": float(self.dup_mean),
+            "q_delta_r1": 0.0,
+            "q_delta_r2": 0.0,
+            "target_fragments": None,
+        }
+        bounds = {
+            "unmapped_rate": (0.0, 0.25),
+            "softclip_3p_rate": (0.0, 0.35),
+            "repeat_pool_rate": (0.0, 0.25),
+            "low_mapq_rate": (0.0, 0.30),
+            "pileup_rate": (0.0, 0.08),
+            "polyg_rate": (0.0, 0.15),
+            "err_scale_r1": (0.05, 15.0),
+            "err_scale_r2": (0.05, 15.0),
+            "seq_indel_rate": (0.0, 0.01),
+            "dup_mean": (0.0, 0.25),
+        }
+        m_qc = len(self.phys_latent_qc_names)
+        if m_qc > 0 and self.phys_latent_qc_basis.shape == (k, m_qc):
+            raw_qc = z @ self.phys_latent_qc_basis.astype(np.float64)
+            ctr_qc = (
+                self.phys_latent_qc_center.astype(np.float64)
+                if len(self.phys_latent_qc_center) == m_qc
+                else np.zeros(m_qc, dtype=np.float64)
+            )
+            for j_q, name in enumerate(self.phys_latent_qc_names):
+                val = float(raw_qc[j_q] - ctr_qc[j_q])
+                if name == "q_delta_r1":
+                    qc_out["q_delta_r1"] = float(np.clip(val, -4.0, 4.0))
+                    qc_out["q_delta_r2"] = qc_out["q_delta_r1"]
+                elif name == "log_depth":
+                    qc_out["target_fragments"] = int(np.clip(round(math.exp(np.clip(val, 8.0, 22.0))), 50_000, 200_000_000))
+                elif name in bounds:
+                    base_r = float(qc_out[name])
+                    if base_r > 0.0:
+                        lo, hi = bounds[name]
+                        qc_out[name] = float(np.clip(base_r * math.exp(np.clip(val, -6.0, 6.0)), lo, hi))
+                    if name == "err_scale_r1" and "err_scale_r2" not in self.phys_latent_qc_names:
+                        qc_out["err_scale_r2"] = qc_out["err_scale_r1"]
+
+        # 6. Coupled per-class satellite pool weights (HSAT2, HSAT3, alpha, beta, other_sat)
+        repeat_weights_sample: Optional[np.ndarray] = None
+        if (
+            self.phys_latent_sat_basis.ndim == 2
+            and self.phys_latent_sat_basis.shape[0] == k
+            and self.phys_latent_sat_basis.shape[1] > 0
+            and len(self.repeat_pool_class_ids) == len(self.repeat_pool_weights)
+            and len(self.repeat_pool_weights) > 0
+        ):
+            n_cls = int(self.phys_latent_sat_basis.shape[1])
+            d_sat = z @ self.phys_latent_sat_basis.astype(np.float64)
+            if len(self.phys_latent_sat_center) == n_cls:
+                d_sat = d_sat - self.phys_latent_sat_center.astype(np.float64)
+            mult_cls = np.exp(np.clip(d_sat, -2.5, 2.5))
+            cids = np.clip(self.repeat_pool_class_ids.astype(np.int64), 0, n_cls - 1)
+            w_new = np.asarray(self.repeat_pool_weights, dtype=np.float64) * mult_cls[cids]
+            ws = float(w_new.sum())
+            if ws > 0.0:
+                repeat_weights_sample = w_new / ws
+
+        return {
+            "z": z,
+            "delta_end7": delta_end7,
+            "delta_comp": delta_comp,
+            "delta_flank": delta_flank,
+            "delta_dinuc": delta_dinuc,
+            "qc_latents": qc_out,
+            "repeat_pool_weights": repeat_weights_sample,
+        }
 
     def sample_bin_scales(self, rng: np.random.Generator, enable_latents: bool = True) -> Optional[Dict[str, np.ndarray]]:
         """Draw sample-level regional 100kb bin coverage weights modulated by cohort coverage PCs."""
@@ -637,6 +816,21 @@ class FragmentomicsProfile:
             "pileup_weights": np.asarray(self.pileup_weights, dtype=np.float64),
             "qc_latent_mean": np.asarray(self.qc_latent_mean, dtype=np.float64),
             "qc_latent_cov": np.asarray(self.qc_latent_cov, dtype=np.float64),
+            "phys_latent_end4_basis": np.asarray(self.phys_latent_end4_basis, dtype=np.float32),
+            "phys_latent_end4_center": np.asarray(self.phys_latent_end4_center, dtype=np.float32),
+            "phys_latent_ed_tail_basis": np.asarray(self.phys_latent_ed_tail_basis, dtype=np.float32),
+            "phys_latent_ed_tail_center": np.asarray(self.phys_latent_ed_tail_center, dtype=np.float32),
+            "phys_latent_comp_basis": np.asarray(self.phys_latent_comp_basis, dtype=np.float32),
+            "phys_latent_comp_center": np.asarray(self.phys_latent_comp_center, dtype=np.float32),
+            "phys_latent_flank_basis": np.asarray(self.phys_latent_flank_basis, dtype=np.float32),
+            "phys_latent_flank_center": np.asarray(self.phys_latent_flank_center, dtype=np.float32),
+            "phys_latent_dinuc_basis": np.asarray(self.phys_latent_dinuc_basis, dtype=np.float32),
+            "phys_latent_dinuc_center": np.asarray(self.phys_latent_dinuc_center, dtype=np.float32),
+            "phys_latent_qc_basis": np.asarray(self.phys_latent_qc_basis, dtype=np.float64),
+            "phys_latent_qc_center": np.asarray(self.phys_latent_qc_center, dtype=np.float64),
+            "phys_latent_sat_basis": np.asarray(self.phys_latent_sat_basis, dtype=np.float64),
+            "phys_latent_sat_center": np.asarray(self.phys_latent_sat_center, dtype=np.float64),
+            "repeat_pool_class_ids": np.asarray(self.repeat_pool_class_ids, dtype=np.uint8),
         }
         bin_contigs = sorted((self.bin_weights or {}).keys())
         tdata_contigs = sorted(
@@ -694,6 +888,10 @@ class FragmentomicsProfile:
             "qc_latent_names": list(self.qc_latent_names),
             "pcr_cluster_zipf_alpha": float(self.pcr_cluster_zipf_alpha),
             "pcr_cluster_max_size": int(self.pcr_cluster_max_size),
+            "phys_latent_k": int(self.phys_latent_k),
+            "phys_latent_r_clip": float(self.phys_latent_r_clip),
+            "phys_latent_rad_scale": float(self.phys_latent_rad_scale),
+            "phys_latent_qc_names": list(self.phys_latent_qc_names),
             "comp_gc_min": int(self.comp_gc_min),
             "comp_gc_max": int(self.comp_gc_max),
             "comp_cpg_max": int(self.comp_cpg_max),
@@ -830,6 +1028,81 @@ class FragmentomicsProfile:
             if "err_ctx_sub_cdf" in arrs.files
             else np.zeros((0, 4), dtype=np.float32)
         )
+        phys_latent_end4_basis = (
+            arrs["phys_latent_end4_basis"].astype(np.float32)
+            if "phys_latent_end4_basis" in arrs.files
+            else np.zeros((0, 256), dtype=np.float32)
+        )
+        phys_latent_end4_center = (
+            arrs["phys_latent_end4_center"].astype(np.float32)
+            if "phys_latent_end4_center" in arrs.files
+            else np.zeros(0, dtype=np.float32)
+        )
+        phys_latent_ed_tail_basis = (
+            arrs["phys_latent_ed_tail_basis"].astype(np.float32)
+            if "phys_latent_ed_tail_basis" in arrs.files
+            else np.zeros((0, 3, 16), dtype=np.float32)
+        )
+        phys_latent_ed_tail_center = (
+            arrs["phys_latent_ed_tail_center"].astype(np.float32)
+            if "phys_latent_ed_tail_center" in arrs.files
+            else np.zeros((0, 16), dtype=np.float32)
+        )
+        phys_latent_comp_basis = (
+            arrs["phys_latent_comp_basis"].astype(np.float32)
+            if "phys_latent_comp_basis" in arrs.files
+            else np.zeros((0, 0, 0), dtype=np.float32)
+        )
+        phys_latent_comp_center = (
+            arrs["phys_latent_comp_center"].astype(np.float32)
+            if "phys_latent_comp_center" in arrs.files
+            else np.zeros((0, 0), dtype=np.float32)
+        )
+        phys_latent_flank_basis = (
+            arrs["phys_latent_flank_basis"].astype(np.float32)
+            if "phys_latent_flank_basis" in arrs.files
+            else np.zeros((0, 0, 4), dtype=np.float32)
+        )
+        phys_latent_flank_center = (
+            arrs["phys_latent_flank_center"].astype(np.float32)
+            if "phys_latent_flank_center" in arrs.files
+            else np.zeros((0, 4), dtype=np.float32)
+        )
+        phys_latent_dinuc_basis = (
+            arrs["phys_latent_dinuc_basis"].astype(np.float32)
+            if "phys_latent_dinuc_basis" in arrs.files
+            else np.zeros((0, 16), dtype=np.float32)
+        )
+        phys_latent_dinuc_center = (
+            arrs["phys_latent_dinuc_center"].astype(np.float32)
+            if "phys_latent_dinuc_center" in arrs.files
+            else np.zeros(0, dtype=np.float32)
+        )
+        phys_latent_qc_basis = (
+            arrs["phys_latent_qc_basis"].astype(np.float64)
+            if "phys_latent_qc_basis" in arrs.files
+            else np.zeros((0, 0), dtype=np.float64)
+        )
+        phys_latent_qc_center = (
+            arrs["phys_latent_qc_center"].astype(np.float64)
+            if "phys_latent_qc_center" in arrs.files
+            else np.zeros(0, dtype=np.float64)
+        )
+        phys_latent_sat_basis = (
+            arrs["phys_latent_sat_basis"].astype(np.float64)
+            if "phys_latent_sat_basis" in arrs.files
+            else np.zeros((0, 0), dtype=np.float64)
+        )
+        phys_latent_sat_center = (
+            arrs["phys_latent_sat_center"].astype(np.float64)
+            if "phys_latent_sat_center" in arrs.files
+            else np.zeros(0, dtype=np.float64)
+        )
+        repeat_pool_class_ids = (
+            arrs["repeat_pool_class_ids"].astype(np.uint8)
+            if "repeat_pool_class_ids" in arrs.files
+            else np.zeros(0, dtype=np.uint8)
+        )
         return cls(
             name=meta["name"],
             platform=meta["platform"],
@@ -916,4 +1189,23 @@ class FragmentomicsProfile:
             qc_latent_cov=qc_latent_cov,
             pcr_cluster_zipf_alpha=float(meta.get("pcr_cluster_zipf_alpha", 0.0)),
             pcr_cluster_max_size=int(meta.get("pcr_cluster_max_size", 64)),
+            phys_latent_k=int(meta.get("phys_latent_k", 0)),
+            phys_latent_r_clip=float(meta.get("phys_latent_r_clip", 3.5)),
+            phys_latent_rad_scale=float(meta.get("phys_latent_rad_scale", 1.0)),
+            phys_latent_end4_basis=phys_latent_end4_basis,
+            phys_latent_end4_center=phys_latent_end4_center,
+            phys_latent_ed_tail_basis=phys_latent_ed_tail_basis,
+            phys_latent_ed_tail_center=phys_latent_ed_tail_center,
+            phys_latent_comp_basis=phys_latent_comp_basis,
+            phys_latent_comp_center=phys_latent_comp_center,
+            phys_latent_flank_basis=phys_latent_flank_basis,
+            phys_latent_flank_center=phys_latent_flank_center,
+            phys_latent_dinuc_basis=phys_latent_dinuc_basis,
+            phys_latent_dinuc_center=phys_latent_dinuc_center,
+            phys_latent_qc_names=[str(x) for x in meta.get("phys_latent_qc_names", [])],
+            phys_latent_qc_basis=phys_latent_qc_basis,
+            phys_latent_qc_center=phys_latent_qc_center,
+            phys_latent_sat_basis=phys_latent_sat_basis,
+            phys_latent_sat_center=phys_latent_sat_center,
+            repeat_pool_class_ids=repeat_pool_class_ids,
         )

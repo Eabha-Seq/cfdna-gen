@@ -2474,6 +2474,697 @@ def fit_context_error_model(
     return err_ctx_rate, err_pos_rate, err_ctx_sub_cdf, err_scale, diag
 
 
+def _kmer4_to_dinuc16_batch(k4: np.ndarray) -> np.ndarray:
+    """Map `[N, 256]` (or `[256]`) kmer4 frequencies to exact `[N, 16]` dinucleotide marginals."""
+    arr = np.asarray(k4, dtype=np.float64)
+    single = arr.ndim == 1
+    if single:
+        arr = arr[None, :]
+    out = np.zeros((arr.shape[0], 16), dtype=np.float64)
+    for idx in range(256):
+        b0, b1, b2, b3 = (idx >> 6) & 3, (idx >> 4) & 3, (idx >> 2) & 3, idx & 3
+        v = arr[:, idx] / 3.0
+        out[:, (b0 << 2) | b1] += v
+        out[:, (b1 << 2) | b2] += v
+        out[:, (b2 << 2) | b3] += v
+    out /= np.maximum(out.sum(axis=1, keepdims=True), 1e-12)
+    return out[0] if single else out
+
+
+def _compute_isotropic_rad_scale(k: int, r_clip: float, n_mc: int = 200_000, seed: int = 26311) -> float:
+    """Compute exact variance-restoring radial scale `s` so radially-clipped `z * s` has `Cov == I_K`."""
+    if r_clip <= 0.0 or k <= 0:
+        return 1.0
+    rng = np.random.default_rng(int(seed) + k * 97)
+    z = rng.normal(0.0, 1.0, size=(n_mc, k))
+    norms = np.linalg.norm(z, axis=1)
+    mask = norms > r_clip
+    if mask.any():
+        z[mask] *= (r_clip / norms[mask])[:, None]
+    # By rotational symmetry, every coordinate has identical variance mean(z^2)
+    var_c = float(np.mean(z ** 2))
+    return float(1.0 / np.sqrt(max(var_c, 1e-12)))
+
+
+def _draw_antithetic_latent_z(
+    k: int, r_clip: float, rad_scale: float, n_pairs: int = 256, seed: int = 26319
+) -> np.ndarray:
+    """Draw `2 * n_pairs` strictly symmetric (`z`, `-z`) samples from the truncated isotropic latent law."""
+    rng = np.random.default_rng(int(seed) + k * 131)
+    z = rng.normal(0.0, 1.0, size=(n_pairs, k))
+    if r_clip > 0.0:
+        norms = np.linalg.norm(z, axis=1)
+        mask = norms > r_clip
+        if mask.any():
+            z[mask] *= (r_clip / norms[mask])[:, None]
+    z *= rad_scale
+    return np.vstack([z, -z])
+
+
+def select_physical_latent_hyperparams_cv(
+    Z_joint: np.ndarray,
+    *,
+    k_grid: Sequence[int] = (3, 4, 5, 6, 7, 8),
+    alpha_grid: Sequence[float] = (0.0, 0.05, 0.10, 0.20, 0.35, 0.50),
+    n_splits: int = 5,
+    seed: int = 26320,
+) -> Tuple[int, float, Dict[str, Any]]:
+    """Select `(k_factors <= 8, shrinkage_alpha)` strictly via in-fold CV Gaussian log-likelihood.
+
+    Operates ONLY on the training sample matrix `Z_joint [n_train, D]` (Fisher-Rao whitened
+    sequence tilts + standardized QC/satellite parameters), evaluating exact held-out
+    Probabilistic PCA / shrinkage-covariance log-likelihood on inner validation splits.
+    """
+    X = np.asarray(Z_joint, dtype=np.float64)
+    n, d = X.shape
+    max_k_valid = min(8, max(1, n - max(2, n // max(n_splits, 2)) - 2), d - 1)
+    k_cands = [int(k) for k in k_grid if 1 <= int(k) <= max_k_valid]
+    if not k_cands:
+        k_cands = [min(3, max(1, max_k_valid))]
+
+    rng = np.random.default_rng(int(seed))
+    perm = rng.permutation(n)
+    eff_splits = min(max(2, int(n_splits)), n)
+    folds = np.array_split(perm, eff_splits)
+
+    grid_scores: Dict[str, float] = {}
+    best_score = -1e30
+    best_k = k_cands[0]
+    best_alpha = float(alpha_grid[0])
+
+    # Work in the active ambient subspace of X (rank <= min(n-1, d)) for exact finite-dim PPCA LL
+    Xc_all = X - X.mean(axis=0, keepdims=True)
+    _, s_all, vt_all = np.linalg.svd(Xc_all, full_matrices=False)
+    d_eff = int(np.sum(s_all > 1e-10))
+    d_eff = max(max(k_cands) + 1, min(d_eff, d))
+    X_sub = X @ vt_all[:d_eff].T  # lossless orthogonal coordinates [n, d_eff]
+
+    for k in k_cands:
+        for alpha in alpha_grid:
+            a = float(alpha)
+            ll_sum = 0.0
+            for val_idx in folds:
+                tr_mask = np.ones(n, dtype=bool)
+                tr_mask[val_idx] = False
+                X_tr = X_sub[tr_mask]
+                X_va = X_sub[val_idx]
+                mu_tr = X_tr.mean(axis=0, keepdims=True)
+                X_tr_c = X_tr - mu_tr
+                X_va_c = X_va - mu_tr
+                n_tr = len(X_tr)
+                _, s_tr, vt_tr = np.linalg.svd(X_tr_c, full_matrices=False)
+                eigs = (s_tr ** 2) / max(n_tr - 1, 1)
+                k_eff = min(k, len(eigs) - 1)
+                if k_eff <= 0:
+                    continue
+                lam_k = eigs[:k_eff]
+                # Residual isotropic variance across remaining (d_eff - k_eff) dimensions
+                rem_sum = float(eigs[k_eff:].sum())
+                tau2 = max(rem_sum / max(d_eff - k_eff, 1), 1e-8)
+                mean_lam = float(lam_k.mean())
+                lam_shrunk = np.maximum((1.0 - a) * lam_k + a * mean_lam, tau2)
+
+                V_k = vt_tr[:k_eff].T  # [d_eff, k_eff]
+                proj = X_va_c @ V_k  # [n_va, k_eff]
+                orth = X_va_c - proj @ V_k.T
+                orth_norm2 = np.sum(orth ** 2, axis=1)
+                mahal = np.sum((proj ** 2) / lam_shrunk[None, :], axis=1) + orth_norm2 / tau2
+                logdet = float(np.sum(np.log(lam_shrunk))) + float(d_eff - k_eff) * math.log(tau2)
+                ll_sum += float(-0.5 * np.sum(mahal + logdet))
+            mean_ll = ll_sum / max(n, 1)
+            grid_scores[f"K={k}_a={a:.2f}"] = round(mean_ll, 4)
+            if mean_ll > best_score:
+                best_score = mean_ll
+                best_k = k
+                best_alpha = a
+
+    return best_k, best_alpha, {
+        "selected_k": best_k,
+        "selected_alpha": best_alpha,
+        "best_in_fold_cv_ll": round(best_score, 4),
+        "d_eff": d_eff,
+        "n_train": n,
+        "n_splits": eff_splits,
+        "grid_scores": grid_scores,
+    }
+
+
+def fit_physical_latent_model(
+    profile: FragmentomicsProfile,
+    train_feat862: np.ndarray,
+    train_comp_gc_cpg: np.ndarray,
+    base_x50: np.ndarray,
+    base_w: np.ndarray,
+    *,
+    train_qc: Optional[Dict[str, np.ndarray]] = None,
+    train_sat_shares: Optional[np.ndarray] = None,
+    repeat_pool_class_ids: Optional[np.ndarray] = None,
+    k_factors: Optional[int] = None,
+    shrinkage: Optional[float] = None,
+    k_grid: Sequence[int] = (3, 4, 5, 6, 7, 8),
+    alpha_grid: Sequence[float] = (0.0, 0.05, 0.10, 0.20, 0.35, 0.50),
+    noise_var_frac: float = 0.05,
+    dispersion_scale: float = 1.0,
+    qc_weight_rel: float = 0.15,
+    sat_weight_rel: float = 0.10,
+    r_clip: Optional[float] = None,
+    n_jensen_pairs: int = 256,
+    n_jensen_iters: int = 8,
+    n_jensen_reads: int = 200_000,
+    device: str = "cpu",
+    seed: int = 26320,
+) -> Tuple[FragmentomicsProfile, Dict[str, Any]]:
+    """Fit an exact mean-preserving, low-rank (`K <= 8`) shrinkage physical latent model.
+
+    Strictly fits from training sample-level summaries (`train_feat862`, `train_comp_gc_cpg`,
+    `train_qc`, `train_sat_shares`) and base-accepted reference/pool sequence samples
+    (`base_x50`, `base_w`). Solves decoupled natural-parameter tilts via the exact base
+    Fisher Information Matrix `F_0 = Cov_{P_0}(T, T)` (avoiding double-counting between
+    GC, flank, dinucleotide, and end-motif tilts), fits a joint low-rank shrinkage factor
+    distribution over sequence + QC/error + satellite parameters (picking `(K, alpha)` by
+    in-fold CV if omitted), and runs exact fixed-point Jensen centering so
+    `E_z[block_mean(z)] == base_mean` across every block and every QC/pool scalar.
+    """
+    import copy
+
+    prof = copy.deepcopy(profile)
+    feat = np.asarray(train_feat862, dtype=np.float64)
+    comp = np.asarray(train_comp_gc_cpg, dtype=np.float64)
+    x50 = np.asarray(base_x50, dtype=np.uint8)
+    w0 = np.asarray(base_w, dtype=np.float64)
+    w0 = w0 / max(float(w0.sum()), 1e-30)
+    n_tr = int(feat.shape[0])
+    gc_min = int(prof.comp_gc_min)
+    gc_max = int(prof.comp_gc_max)
+    cpg_max = int(prof.comp_cpg_max)
+    n_gc = gc_max - gc_min + 1
+    n_cpg = cpg_max + 1
+    if comp.shape != (n_tr, n_gc, n_cpg):
+        raise ValueError(f"train_comp_gc_cpg shape {comp.shape} != {(n_tr, n_gc, n_cpg)}")
+
+    # Physical smooth bases: degree-4 soft-tapered GC + degree-2 CpG + 4-function biophysical flank
+    p7 = np.arange(7, 50, dtype=np.float64)
+    phi_fl = np.vstack([
+        np.ones(43, dtype=np.float64),
+        (p7 - 28.0) / 21.0,
+        np.cos(2.0 * np.pi * p7 / 10.4),
+        np.sin(2.0 * np.pi * p7 / 10.4),
+    ])  # [4, 43]
+    gc_u = np.clip((np.arange(gc_min, gc_max + 1, dtype=np.float64) - 20.5) / 10.0, -1.0, 1.0)
+    gc_poly = np.vstack([
+        gc_u,
+        gc_u ** 2 - 1.0 / 3.0,
+        gc_u ** 3 - 0.6 * gc_u,
+        gc_u ** 4 - (6.0 / 7.0) * gc_u ** 2 + 3.0 / 35.0,
+    ])  # [4, n_gc]
+    cpg_g = np.arange(cpg_max + 1, dtype=np.float64)
+    cpg_poly = np.vstack([cpg_g, np.minimum(cpg_g, 3.0) ** 2])  # [2, n_cpg]
+
+    # Sufficient statistics T(x) of dim D_T = 342:
+    # [0:256] end4, [256:304] ed_tail(pos 3..5), [304:308] gc_poly4, [308:310] cpg_poly2,
+    # [310:326] smooth_flank(4 bases x 4 funcs), [326:342] interior dinuc16 (pos 6..48)
+    D_T = 342
+    use_torch = False
+    try:
+        import torch
+
+        if str(device).startswith("cuda") and torch.cuda.is_available():
+            use_torch = True
+            dev = torch.device(device)
+    except Exception:
+        use_torch = False
+
+    if use_torch:
+        gc_poly_t = torch.from_numpy(gc_poly.astype(np.float32)).to(dev)
+        cpg_poly_t = torch.from_numpy(cpg_poly.astype(np.float32)).to(dev)
+        phi_fl_t = torch.from_numpy(phi_fl.astype(np.float32)).to(dev)
+
+        def _build_T_torch(xt):
+            m = xt.shape[0]
+            T = torch.zeros((m, D_T), device=dev, dtype=torch.float32)
+            xi = xt.long()
+            T.scatter_(1, ((xi[:, 0] << 6) | (xi[:, 1] << 4) | (xi[:, 2] << 2) | xi[:, 3])[:, None], 1.0)
+            for pi in range(3):
+                p_i = 3 + pi
+                T.scatter_(1, (256 + pi * 16 + ((xi[:, p_i] << 2) | xi[:, p_i + 1]))[:, None], 1.0)
+            gb = ((xt == 1) | (xt == 2)).sum(dim=1).clamp(gc_min, gc_max) - gc_min
+            cb = ((xt[:, :-1] == 1) & (xt[:, 1:] == 2)).sum(dim=1).clamp(max=cpg_max)
+            T[:, 304:308] = gc_poly_t[:, gb].T
+            T[:, 308:310] = cpg_poly_t[:, cb].T
+            x_fl = xi[:, 7:50]
+            for b in range(4):
+                T[:, 310 + b * 4 : 310 + (b + 1) * 4] = (x_fl == b).float() @ phi_fl_t.T
+            dn = (xi[:, 6:49] << 2) | xi[:, 7:50]
+            T.scatter_add_(1, 326 + dn, torch.ones_like(dn, dtype=torch.float32))
+            return T
+
+        sum_T = torch.zeros(D_T, device=dev, dtype=torch.float64)
+        sum_TT = torch.zeros((D_T, D_T), device=dev, dtype=torch.float64)
+        with torch.inference_mode():
+            for s0 in range(0, len(w0), 100_000):
+                s1 = min(len(w0), s0 + 100_000)
+                T_c = _build_T_torch(torch.from_numpy(x50[s0:s1]).to(dev)).double()
+                w_c = torch.from_numpy(w0[s0:s1]).to(dev, dtype=torch.float64)
+                sum_T += (w_c[:, None] * T_c).sum(dim=0)
+                sum_TT += (T_c * w_c[:, None]).T @ T_c
+        mu_T0 = sum_T.cpu().numpy()
+        F0 = (sum_TT - torch.outer(sum_T, sum_T)).cpu().numpy()
+    else:
+        def _build_T_np(xa: np.ndarray) -> np.ndarray:
+            m = len(xa)
+            T = np.zeros((m, D_T), dtype=np.float64)
+            xi = xa.astype(np.int32)
+            rows = np.arange(m)
+            T[rows, (xi[:, 0] << 6) | (xi[:, 1] << 4) | (xi[:, 2] << 2) | xi[:, 3]] = 1.0
+            for pi in range(3):
+                p_i = 3 + pi
+                T[rows, 256 + pi * 16 + ((xi[:, p_i] << 2) | xi[:, p_i + 1])] = 1.0
+            gb = np.clip(((xa == 1) | (xa == 2)).sum(axis=1), gc_min, gc_max) - gc_min
+            cb = np.minimum(((xa[:, :-1] == 1) & (xa[:, 1:] == 2)).sum(axis=1), cpg_max)
+            T[:, 304:308] = gc_poly[:, gb].T
+            T[:, 308:310] = cpg_poly[:, cb].T
+            x_fl = xi[:, 7:50]
+            for b in range(4):
+                T[:, 310 + b * 4 : 310 + (b + 1) * 4] = (x_fl == b).astype(np.float64) @ phi_fl.T
+            dn = (xi[:, 6:49] << 2) | xi[:, 7:50]
+            for d_i in range(16):
+                T[:, 326 + d_i] = (dn == d_i).sum(axis=1)
+            return T
+
+        sum_T_np = np.zeros(D_T, dtype=np.float64)
+        sum_TT_np = np.zeros((D_T, D_T), dtype=np.float64)
+        for s0 in range(0, len(w0), 50_000):
+            s1 = min(len(w0), s0 + 50_000)
+            T_c = _build_T_np(x50[s0:s1])
+            w_c = w0[s0:s1]
+            sum_T_np += (w_c[:, None] * T_c).sum(axis=0)
+            sum_TT_np += (T_c * w_c[:, None]).T @ T_c
+        mu_T0 = sum_T_np
+        F0 = sum_TT_np - np.outer(sum_T_np, sum_T_np)
+
+    F0 = 0.5 * (F0 + F0.T)
+
+    # 1. Extract training sample sufficient statistics T_tr [n_tr, 342] & solve decoupled natural tilts eta_tr
+    T_tr = np.zeros((n_tr, D_T), dtype=np.float64)
+    T_tr[:, 0:256] = feat[:, 0:256]
+    T_tr[:, 256:304] = feat[:, 763 + 48 : 763 + 96]
+    T_tr[:, 304:308] = comp.sum(axis=2) @ gc_poly.T
+    T_tr[:, 308:310] = comp.sum(axis=1) @ cpg_poly.T
+    pb7_tr = feat[:, 256 + 28 : 456].reshape(n_tr, 43, 4)
+    for b in range(4):
+        T_tr[:, 310 + b * 4 : 310 + (b + 1) * 4] = pb7_tr[:, :, b] @ phi_fl.T
+    T_tr[:, 326:342] = 43.0 * _kmer4_to_dinuc16_batch(feat[:, 507:763])
+    dT_tr = T_tr - T_tr.mean(axis=0, keepdims=True)
+
+    # Ridge regularization (CG masked out of dinuc16 because CpG is cleanly handled by comp[GC x CpG])
+    lam = np.zeros(D_T, dtype=np.float64)
+    lam[0:256] = 5e-4
+    lam[256:304] = 1e-3
+    lam[304:310] = 2e-3
+    lam[310:326] = 1.0
+    lam[326:342] = 2.0
+    lam[326 + 6] = 1e9  # CG dinucleotide handled exclusively by comp(GC x CpG)
+    eta_tr = np.linalg.solve(F0 + np.diag(lam), dT_tr.T).T  # [n_tr, 342]
+
+    # Fisher-Rao whitened sequence vectors for the shared <= 8-factor SVD
+    w_f, v_f = np.linalg.eigh(F0)
+    F_half = (v_f * np.sqrt(np.maximum(w_f, 0.0))) @ v_f.T
+    H_seq = eta_tr @ F_half  # [n_tr, 342]
+    seq_tr_var = float(np.sum(np.var(H_seq, axis=0, ddof=1)))
+
+    # 2. Build centered log-QC and log-satellite-class deviation matrices
+    qc_names: List[str] = []
+    d_qc_cols: List[np.ndarray] = []
+    qc_std_cols: List[np.ndarray] = []
+    if train_qc:
+        for qname, vals in train_qc.items():
+            arr = np.asarray(vals, dtype=np.float64)
+            if len(arr) != n_tr:
+                raise ValueError(f"train_qc[{qname!r}] length {len(arr)} != {n_tr}")
+            if qname == "q_delta_r1":
+                dv = arr - float(arr.mean())
+            elif qname == "log_depth":
+                lv = np.log(np.maximum(arr, 1.0))
+                dv = lv - float(lv.mean())
+            else:
+                lv = np.log(np.maximum(arr, 1e-9))
+                dv = lv - float(lv.mean())
+            sd_v = float(dv.std(ddof=1))
+            if sd_v <= 1e-12:
+                continue
+            qc_names.append(str(qname))
+            d_qc_cols.append(dv)
+            qc_std_cols.append(dv / sd_v)
+    d_qc_mat = np.column_stack(d_qc_cols) if d_qc_cols else np.zeros((n_tr, 0), dtype=np.float64)
+    H_qc = np.column_stack(qc_std_cols) if qc_std_cols else np.zeros((n_tr, 0), dtype=np.float64)
+
+    has_sat = (
+        train_sat_shares is not None
+        and np.asarray(train_sat_shares).ndim == 2
+        and np.asarray(train_sat_shares).shape[0] == n_tr
+    )
+    if has_sat:
+        sat_arr = np.asarray(train_sat_shares, dtype=np.float64)
+        sat_p = sat_arr / np.maximum(sat_arr.sum(axis=1, keepdims=True), 1e-12)
+        log_sat = np.log(np.maximum(sat_p, 1e-6))
+        d_sat_mat = log_sat - log_sat.mean(axis=0, keepdims=True)
+        sd_sat = np.maximum(d_sat_mat.std(axis=0, ddof=1), 1e-9)
+        H_sat = d_sat_mat / sd_sat[None, :]
+    else:
+        d_sat_mat = np.zeros((n_tr, 0), dtype=np.float64)
+        H_sat = np.zeros((n_tr, 0), dtype=np.float64)
+
+    # Assemble joint physical matrix for shared <= 8-factor SVD
+    parts_joint = [H_seq]
+    if H_qc.shape[1] > 0:
+        w_qc = math.sqrt(max(seq_tr_var, 1e-12) / H_qc.shape[1]) * float(qc_weight_rel)
+        parts_joint.append(H_qc * w_qc)
+    if H_sat.shape[1] > 0:
+        w_sat = math.sqrt(max(seq_tr_var, 1e-12) / H_sat.shape[1]) * float(sat_weight_rel)
+        parts_joint.append(H_sat * w_sat)
+    Z_joint = np.hstack(parts_joint)
+
+    # 3. Choose (k_factors <= 8, shrinkage) via in-fold CV if not explicitly specified
+    cv_diag: Optional[Dict[str, Any]] = None
+    if k_factors is None or shrinkage is None:
+        k_cv, a_cv, cv_diag = select_physical_latent_hyperparams_cv(
+            Z_joint,
+            k_grid=([int(k_factors)] if k_factors is not None else k_grid),
+            alpha_grid=([float(shrinkage)] if shrinkage is not None else alpha_grid),
+            n_splits=min(5, max(2, n_tr // 3)),
+            seed=seed,
+        )
+        k_use = int(k_factors) if k_factors is not None else int(k_cv)
+        alpha_use = float(shrinkage) if shrinkage is not None else float(a_cv)
+    else:
+        k_use = int(k_factors)
+        alpha_use = float(shrinkage)
+    k_use = max(1, min(8, k_use, n_tr - 2))
+    alpha_use = float(np.clip(alpha_use, 0.0, 0.95))
+
+    # 4. Shared K-factor SVD with Ledoit-Wolf / James-Stein eigenvalue shrinkage + finite-depth noise debiasing
+    U_j, s_j, _ = np.linalg.svd(Z_joint - Z_joint.mean(axis=0, keepdims=True), full_matrices=False)
+    eig_all = (s_j ** 2) / max(n_tr - 1, 1)
+    eig_k = eig_all[:k_use]
+    mean_eig_k = float(eig_k.mean())
+    eig_shrunk = (1.0 - alpha_use) * eig_k + alpha_use * mean_eig_k
+    # Per-factor shrinkage multiplier g_r (preserves retained trace while shrinking leading PCs & lifting tail PCs)
+    shrink_mult = np.sqrt(np.maximum(eig_shrunk, 1e-12) / np.maximum(eig_k, 1e-12))
+
+    # Mild finite-depth debiasing: total signal variance = (1 - noise_var_frac), retained fraction = sum(eig_k)/sum(eig_all)
+    retained_frac = float(eig_k.sum() / max(float(eig_all.sum()), 1e-12))
+    target_var = max(0.5, 1.0 - float(noise_var_frac))
+    # Cap trace compensation cleanly at 1.06 so exact acceptance remains well above 2%
+    trace_comp = min(1.06, math.sqrt(target_var / max(retained_frac, 0.25))) * float(dispersion_scale)
+    factor_scales = shrink_mult * trace_comp  # [K]
+
+    # Sample score matrix Z_tr = U[:, :K] * sqrt(n_tr - 1) has (1/(n_tr-1)) Z_tr^T Z_tr == I_K
+    Z_tr = U_j[:, :k_use] * math.sqrt(max(n_tr - 1, 1))
+    B_eta = ((Z_tr.T @ eta_tr) / max(n_tr - 1, 1)) * factor_scales[:, None]  # [K, 342]
+    B_qc = (
+        ((Z_tr.T @ d_qc_mat) / max(n_tr - 1, 1)) * factor_scales[:, None]
+        if d_qc_mat.shape[1] > 0
+        else np.zeros((k_use, 0), dtype=np.float64)
+    )
+    B_sat = (
+        ((Z_tr.T @ d_sat_mat) / max(n_tr - 1, 1)) * factor_scales[:, None]
+        if d_sat_mat.shape[1] > 0
+        else np.zeros((k_use, 0), dtype=np.float64)
+    )
+
+    # 5. Exact radially-truncated symmetric Gaussian law (Cov(z) == I_K, bounded ||z|| <= r_clip*rad_scale)
+    eff_r_clip = float(r_clip) if r_clip is not None else float(math.sqrt(k_use + 2.2 * math.sqrt(2.0 * k_use)))
+    rad_scale = _compute_isotropic_rad_scale(k_use, eff_r_clip, seed=seed)
+    Z_qmc = _draw_antithetic_latent_z(k_use, eff_r_clip, rad_scale, n_pairs=n_jensen_pairs, seed=seed)  # [M, K]
+    M_qmc = len(Z_qmc)
+
+    # 6. EXACT FIXED-POINT JENSEN CENTERING (M3.1: E_z[block_mean(z)] == base_mean!)
+    # Uses exact per-cell (n_gc x n_cpg) centering `c_comp_cell` so EVERY GC bin (including tails!)
+    # has zero 2nd-order Jensen broadening shift!
+    rng_sub = np.random.default_rng(int(seed) + 777)
+    n_sub = min(int(n_jensen_reads), len(w0))
+    sub_idx = rng_sub.choice(len(w0), size=n_sub, replace=False, p=w0)
+    x_sub = x50[sub_idx]
+
+    gb_sub = np.clip(((x_sub == 1) | (x_sub == 2)).sum(axis=1), gc_min, gc_max) - gc_min
+    cb_sub = np.minimum(((x_sub[:, :-1] == 1) & (x_sub[:, 1:] == 2)).sum(axis=1), cpg_max)
+    comp_id_sub = (gb_sub * n_cpg + cb_sub).astype(np.int64)
+    n_comp_cells = n_gc * n_cpg
+    p_comp0 = np.bincount(comp_id_sub, minlength=n_comp_cells).astype(np.float64) / float(n_sub)
+
+    c_eta = np.zeros(D_T, dtype=np.float64)
+    c_comp_cell = np.zeros(n_comp_cells, dtype=np.float64)
+    lam_c = lam.copy()
+    lam_c[304:310] = 1e9  # comp centering handled directly per (gc, cpg) cell!
+    jensen_l1_hist: List[float] = []
+    jensen_comp_l1_hist: List[float] = []
+
+    if use_torch:
+        with torch.inference_mode():
+            T_sub_t = _build_T_torch(torch.from_numpy(x_sub).to(dev))  # [n_sub, D_T] float32
+            comp_id_t = torch.from_numpy(comp_id_sub).to(dev)
+            mu_sub0 = T_sub_t.double().mean(dim=0).cpu().numpy()
+            Z_qmc_t = torch.from_numpy(Z_qmc.astype(np.float32)).to(dev)  # [M, K]
+            B_eta_t = torch.from_numpy(B_eta.astype(np.float32)).to(dev)  # [K, D_T]
+            S_base_t = T_sub_t @ B_eta_t.T  # [n_sub, K]
+            A_inv_c = np.linalg.inv(F0 + np.diag(lam_c))
+
+            for _ in range(int(n_jensen_iters)):
+                c_t = torch.from_numpy(c_eta.astype(np.float32)).to(dev)
+                cc_t = torch.from_numpy(c_comp_cell.astype(np.float32)).to(dev)
+                base_c = -(T_sub_t @ c_t) - cc_t[comp_id_t]  # [n_sub]
+                w_avg_tot = torch.zeros(n_sub, device=dev, dtype=torch.float64)
+                for m0 in range(0, M_qmc, 32):
+                    m1 = min(M_qmc, m0 + 32)
+                    lw = S_base_t @ Z_qmc_t[m0:m1].T + base_c[:, None]  # [n_sub, mb]
+                    lw = lw - lw.max(dim=0, keepdim=True).values
+                    w_m = torch.exp(lw)
+                    w_m = w_m / w_m.sum(dim=0, keepdim=True)
+                    w_avg_tot += w_m.sum(dim=1).double()
+                w_avg_norm = w_avg_tot / float(M_qmc)
+                mu_mix = (w_avg_norm @ T_sub_t.double()).cpu().numpy()
+                p_comp_mix_t = torch.zeros(n_comp_cells, device=dev, dtype=torch.float64)
+                p_comp_mix_t.scatter_add_(0, comp_id_t, w_avg_norm)
+                p_comp_mix = p_comp_mix_t.cpu().numpy()
+
+                diff_m = mu_mix - mu_sub0
+                jensen_l1_hist.append(float(np.abs(diff_m[:256]).sum()))
+                jensen_comp_l1_hist.append(float(np.abs(p_comp_mix - p_comp0).sum()))
+                c_eta = c_eta + 0.85 * (A_inv_c @ diff_m)
+                c_eta[304:310] = 0.0
+                c_eta[326 + 6] = 0.0
+                # Exact cell-wise multiplicative centering for comp(GC x CpG)
+                act_c = p_comp0 > 0.0
+                c_comp_cell[act_c] += 0.85 * np.log(
+                    (p_comp_mix[act_c] + 1e-7) / (p_comp0[act_c] + 1e-7)
+                )
+                c_comp_cell -= float(np.dot(p_comp0, c_comp_cell))
+    else:
+        T_sub_np = _build_T_np(x_sub)
+        mu_sub0 = T_sub_np.mean(axis=0)
+        S_base_np = T_sub_np @ B_eta.T  # [n_sub, K]
+        A_inv_c = np.linalg.inv(F0 + np.diag(lam_c))
+        for _ in range(int(n_jensen_iters)):
+            base_c = -(T_sub_np @ c_eta) - c_comp_cell[comp_id_sub]
+            w_avg = np.zeros(n_sub, dtype=np.float64)
+            for m0 in range(0, M_qmc, 32):
+                m1 = min(M_qmc, m0 + 32)
+                lw = S_base_np @ Z_qmc[m0:m1].T + base_c[:, None]
+                lw -= lw.max(axis=0, keepdims=True)
+                w_m = np.exp(lw)
+                w_m /= w_m.sum(axis=0, keepdims=True)
+                w_avg += w_m.sum(axis=1)
+            w_avg_norm = w_avg / float(M_qmc)
+            mu_mix = w_avg_norm @ T_sub_np
+            p_comp_mix = np.bincount(comp_id_sub, weights=w_avg_norm, minlength=n_comp_cells)
+            diff_m = mu_mix - mu_sub0
+            jensen_l1_hist.append(float(np.abs(diff_m[:256]).sum()))
+            jensen_comp_l1_hist.append(float(np.abs(p_comp_mix - p_comp0).sum()))
+            c_eta = c_eta + 0.85 * (A_inv_c @ diff_m)
+            c_eta[304:310] = 0.0
+            c_eta[326 + 6] = 0.0
+            act_c = p_comp0 > 0.0
+            c_comp_cell[act_c] += 0.85 * np.log(
+                (p_comp_mix[act_c] + 1e-7) / (p_comp0[act_c] + 1e-7)
+            )
+            c_comp_cell -= float(np.dot(p_comp0, c_comp_cell))
+
+    # 7. Exact 1D bisection Jensen centering for every QC / pool / error scalar
+    qc_bounds = {
+        "unmapped_rate": (0.0, 0.25),
+        "softclip_3p_rate": (0.0, 0.35),
+        "repeat_pool_rate": (0.0, 0.25),
+        "low_mapq_rate": (0.0, 0.30),
+        "pileup_rate": (0.0, 0.08),
+        "polyg_rate": (0.0, 0.15),
+        "err_scale_r1": (0.05, 15.0),
+        "err_scale_r2": (0.05, 15.0),
+        "seq_indel_rate": (0.0, 0.01),
+        "dup_mean": (0.0, 0.25),
+    }
+    base_qc_map = {
+        "unmapped_rate": float(prof.unmapped_rate),
+        "softclip_3p_rate": float(prof.softclip_3p_rate),
+        "repeat_pool_rate": float(prof.repeat_pool_rate),
+        "low_mapq_rate": float(prof.low_mapq_rate),
+        "pileup_rate": float(prof.pileup_rate),
+        "polyg_rate": float(prof.polyg_rate),
+        "err_scale_r1": float(prof.err_scale_r1),
+        "err_scale_r2": float(prof.err_scale_r2),
+        "seq_indel_rate": float(prof.seq_indel_rate),
+        "dup_mean": float(prof.dup_mean),
+    }
+    m_qc = len(qc_names)
+    c_qc = np.zeros(m_qc, dtype=np.float64)
+    qc_center_err: Dict[str, float] = {}
+    for j_q, qname in enumerate(qc_names):
+        lin = Z_qmc @ B_qc[:, j_q]
+        if qname == "q_delta_r1":
+            c_qc[j_q] = 0.0
+            qc_center_err[qname] = 0.0
+        elif qname == "log_depth":
+            target_d = float(np.mean(np.asarray(train_qc[qname], dtype=np.float64)))
+            lo_c, hi_c = -30.0, 0.0
+            for _ in range(50):
+                mid = 0.5 * (lo_c + hi_c)
+                est = float(np.mean(np.clip(np.exp(np.clip(lin - mid, 8.0, 22.0)), 50_000.0, 200_000_000.0)))
+                if est > target_d:
+                    lo_c = mid
+                else:
+                    hi_c = mid
+            c_qc[j_q] = 0.5 * (lo_c + hi_c)
+            qc_center_err[qname] = round(abs(est - target_d) / max(target_d, 1.0), 8)
+        elif qname in qc_bounds:
+            r0 = base_qc_map[qname]
+            if r0 <= 0.0:
+                c_qc[j_q] = 0.0
+                continue
+            lo_b, hi_b = qc_bounds[qname]
+            lo_c, hi_c = -4.0, 4.0
+            est = r0
+            for _ in range(50):
+                mid = 0.5 * (lo_c + hi_c)
+                est = float(np.mean(np.clip(r0 * np.exp(np.clip(lin - mid, -6.0, 6.0)), lo_b, hi_b)))
+                if est > r0:
+                    lo_c = mid
+                else:
+                    hi_c = mid
+            c_qc[j_q] = 0.5 * (lo_c + hi_c)
+            qc_center_err[qname] = round(abs(est - r0) / max(r0, 1e-12), 8)
+
+    # 8. Exact fixed-point simplex centering for satellite class shares
+    c_sat = np.zeros(B_sat.shape[1], dtype=np.float64)
+    if B_sat.shape[1] > 0 and repeat_pool_class_ids is not None and len(repeat_pool_class_ids) == len(prof.repeat_pool_weights):
+        n_cls = int(B_sat.shape[1])
+        cids_np = np.asarray(repeat_pool_class_ids, dtype=np.uint8)
+        s0 = np.array([
+            float(prof.repeat_pool_weights[cids_np == ci].sum()) for ci in range(n_cls)
+        ], dtype=np.float64)
+        s0 /= max(float(s0.sum()), 1e-12)
+        lin_s = Z_qmc @ B_sat  # [M, n_cls]
+        for _ in range(30):
+            w_s = s0[None, :] * np.exp(np.clip(lin_s - c_sat[None, :], -2.5, 2.5))
+            w_s /= np.maximum(w_s.sum(axis=1, keepdims=True), 1e-12)
+            s_mix = w_s.mean(axis=0)
+            c_sat += 0.8 * np.log(np.maximum(s_mix, 1e-12) / np.maximum(s0, 1e-12))
+            c_sat -= float(c_sat.mean())
+        prof.repeat_pool_class_ids = cids_np
+
+    # 9. Unpack compact bases & exact Jensen centers onto `prof`
+    end4_basis = B_eta[:, 0:256].astype(np.float32)
+    end4_center = c_eta[0:256].astype(np.float32)
+    ed_tail_basis = B_eta[:, 256:304].reshape(k_use, 3, 16).astype(np.float32)
+    ed_tail_center = c_eta[256:304].reshape(3, 16).astype(np.float32)
+
+    comp_basis = np.zeros((k_use, n_gc, n_cpg), dtype=np.float32)
+    for r in range(k_use):
+        comp_basis[r] = ((B_eta[r, 304:308] @ gc_poly)[:, None] + (B_eta[r, 308:310] @ cpg_poly)[None, :]).astype(np.float32)
+    comp_center = c_comp_cell.reshape(n_gc, n_cpg).astype(np.float32)
+
+    L_fl = max(50, int(prof.flank_log_weights.shape[0]) if prof.flank_log_weights.ndim == 2 else 50)
+    flank_basis = np.zeros((k_use, L_fl, 4), dtype=np.float32)
+    flank_center = np.zeros((L_fl, 4), dtype=np.float32)
+    for r in range(k_use):
+        for b in range(4):
+            flank_basis[r, 7:50, b] = (B_eta[r, 310 + b * 4 : 310 + (b + 1) * 4] @ phi_fl).astype(np.float32)
+    for b in range(4):
+        flank_center[7:50, b] = (c_eta[310 + b * 4 : 310 + (b + 1) * 4] @ phi_fl).astype(np.float32)
+
+    dinuc_basis = B_eta[:, 326:342].astype(np.float32)
+    dinuc_basis[:, 6] = 0.0
+    dinuc_center = c_eta[326:342].astype(np.float32)
+    dinuc_center[6] = 0.0
+
+    prof.phys_latent_k = k_use
+    prof.phys_latent_r_clip = eff_r_clip
+    prof.phys_latent_rad_scale = rad_scale
+    prof.phys_latent_end4_basis = end4_basis
+    prof.phys_latent_end4_center = end4_center
+    prof.phys_latent_ed_tail_basis = ed_tail_basis
+    prof.phys_latent_ed_tail_center = ed_tail_center
+    prof.phys_latent_comp_basis = comp_basis
+    prof.phys_latent_comp_center = comp_center
+    prof.phys_latent_flank_basis = flank_basis
+    prof.phys_latent_flank_center = flank_center
+    prof.phys_latent_dinuc_basis = dinuc_basis
+    prof.phys_latent_dinuc_center = dinuc_center
+    prof.phys_latent_qc_names = list(qc_names)
+    prof.phys_latent_qc_basis = B_qc.astype(np.float64)
+    prof.phys_latent_qc_center = c_qc.astype(np.float64)
+    prof.phys_latent_sat_basis = B_sat.astype(np.float64)
+    prof.phys_latent_sat_center = c_sat.astype(np.float64)
+
+    # Also keep legacy `qc_latent_names/mean/cov` centred on the current profile's base rates (M3.1!)
+    leg_names = [qn for qn in qc_names if qn in qc_bounds and base_qc_map.get(qn, 0.0) > 0.0]
+    if leg_names:
+        leg_idx = [qc_names.index(qn) for qn in leg_names]
+        prof.qc_latent_names = leg_names
+        prof.qc_latent_mean = np.array(
+            [math.log(base_qc_map[qn]) - float(c_qc[i]) for qn, i in zip(leg_names, leg_idx)],
+            dtype=np.float64,
+        )
+        B_leg = B_qc[:, leg_idx]
+        prof.qc_latent_cov = (B_leg.T @ B_leg).astype(np.float64)
+
+    # Evaluate predicted acceptance multiplier across Z_qmc
+    k7_all = np.arange(16384, dtype=np.int32)
+    acc_mults = []
+    from .engine import _viterbi_max_delta_flank_np
+
+    for m in range(min(128, M_qmc)):
+        zm = Z_qmc[m]
+        d_e4 = zm @ end4_basis.astype(np.float64) - end4_center.astype(np.float64)
+        d_ed = np.tensordot(zm, ed_tail_basis.astype(np.float64), axes=([0], [0])) - ed_tail_center.astype(np.float64)
+        le7 = d_e4[k7_all >> 6] + d_ed[0, (k7_all >> 4) & 15] + d_ed[1, (k7_all >> 2) & 15] + d_ed[2, k7_all & 15]
+        m_e7 = float(le7.max() - le7.mean())
+        dc = np.tensordot(zm, comp_basis.astype(np.float64), axes=([0], [0])) - comp_center.astype(np.float64)
+        m_c = float(dc.max() - float(np.sum(comp.mean(axis=0) * dc)))
+        dfl = np.tensordot(zm, flank_basis.astype(np.float64), axes=([0], [0])) - flank_center.astype(np.float64)
+        ddn = zm @ dinuc_basis.astype(np.float64) - dinuc_center.astype(np.float64)
+        ddn_t = np.zeros((L_fl - 1, 16), dtype=np.float64)
+        ddn_t[6:49, :] = ddn[None, :]
+        dp_m = _viterbi_max_delta_flank_np(dfl, ddn_t, k_end=7)
+        mean_fl = float(np.dot(mu_T0[310:342], (zm @ B_eta[:, 310:342] - c_eta[310:342])))
+        acc_mults.append(math.exp(-(m_e7 + m_c + max(0.0, dp_m - mean_fl))))
+
+    diag: Dict[str, Any] = {
+        "k_factors": k_use,
+        "shrinkage_alpha": alpha_use,
+        "retained_var_frac": round(retained_frac, 4),
+        "trace_comp": round(trace_comp, 4),
+        "r_clip": round(eff_r_clip, 4),
+        "rad_scale": round(rad_scale, 5),
+        "qc_names": qc_names,
+        "qc_center_rel_err": qc_center_err,
+        "jensen_end4_l1_start_end": [round(jensen_l1_hist[0], 7), round(jensen_l1_hist[-1], 7)],
+        "jensen_comp_l1_start_end": [round(jensen_comp_l1_hist[0], 7), round(jensen_comp_l1_hist[-1], 7)],
+        "pred_acc_mult_median": round(float(np.median(acc_mults)), 4),
+        "pred_acc_mult_min": round(float(np.min(acc_mults)), 4),
+        "in_fold_cv": cv_diag,
+    }
+    return prof, diag
+
+
 def _renormalize_panel_blocks(mu: np.ndarray, clip_hp: bool = False) -> np.ndarray:
     """Renormalize the 5 probability-simplex blocks of the 861-dim feature vector."""
     out = np.asarray(mu, dtype=np.float64).copy()

@@ -42,8 +42,8 @@ from cfdna_gen.sample_ids import LeakageError, assert_manifest_disjoint
 from cfdna_gen.validate_fast_path import ValidationError, compare_panels
 
 # CPU, one worker, latents off, uncompressed. Pinned on this generator
-# (updated for M1 read-centric SE sampling and exact true-max rejection).
-PINNED_R1_SHA256 = "ba0ac98c9abdd9cca199d92959ca5c4f65e7b602fa5c857a64841aa055aea4d2"
+# (updated for M1 read-centric SE + exact true-max and M2 interior indel pos>=7 protecting 7-mer ends).
+PINNED_R1_SHA256 = "620872efb471be70fb90582b55422d182db994103d615b476aaffb2288ac20a2"
 
 
 def _git(repo: Path, args: list[str]) -> None:

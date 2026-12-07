@@ -200,9 +200,17 @@ class FragmentomicsProfile:
     fetal_end4_shift: np.ndarray = field(default_factory=lambda: np.zeros(256, dtype=np.float32))
     ctdna_end4_shift: np.ndarray = field(default_factory=lambda: np.zeros(256, dtype=np.float32))
 
-    # M1 exact 6-mer 5'-end acceptance weights (4096,) = P_real(6mer) / P_proposal(6mer).
-    # Empty (size 0) disables the 6-mer table and uses legacy 4-mer theta[0:256].
+    # M1/M2 exact 5'-end acceptance weights:
+    # - end7_weights: (16384,) = P_real(7mer 0..6) / P_proposal(7mer 0..6) [M2.0; takes precedence]
+    # - end6_weights: (4096,)  = P_real(6mer 0..5) / P_proposal(6mer 0..5) [M1 backward-compatible]
+    # - comp_gc_cpg_weights: (n_gc, n_cpg) exact GC-bin x CpG-count composition factor [M2.2]
+    # Empty (size 0) disables the corresponding exact table.
     end6_weights: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    end7_weights: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    comp_gc_cpg_weights: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float64))
+    comp_gc_min: int = 6
+    comp_gc_max: int = 36
+    comp_cpg_max: int = 2
     max_rejection_loops: Optional[int] = None
 
     # Coverage / aligner survival & regional 100kb bin coverage calibration
@@ -593,6 +601,8 @@ class FragmentomicsProfile:
             "fetal_end4_shift": self.fetal_end4_shift.astype(np.float32),
             "ctdna_end4_shift": self.ctdna_end4_shift.astype(np.float32),
             "end6_weights": np.asarray(self.end6_weights, dtype=np.float64),
+            "end7_weights": np.asarray(self.end7_weights, dtype=np.float64),
+            "comp_gc_cpg_weights": np.asarray(self.comp_gc_cpg_weights, dtype=np.float64),
             "q_mean_r1": self.q_mean_r1.astype(np.float32),
             "q_mean_r2": self.q_mean_r2.astype(np.float32),
             "adapter1": self.adapter1.astype(np.uint8),
@@ -664,6 +674,9 @@ class FragmentomicsProfile:
             "qc_latent_names": list(self.qc_latent_names),
             "pcr_cluster_zipf_alpha": float(self.pcr_cluster_zipf_alpha),
             "pcr_cluster_max_size": int(self.pcr_cluster_max_size),
+            "comp_gc_min": int(self.comp_gc_min),
+            "comp_gc_max": int(self.comp_gc_max),
+            "comp_cpg_max": int(self.comp_cpg_max),
             "max_rejection_loops": (
                 None if self.max_rejection_loops is None else int(self.max_rejection_loops)
             ),
@@ -752,6 +765,16 @@ class FragmentomicsProfile:
             if "end6_weights" in arrs.files
             else np.zeros(0, dtype=np.float64)
         )
+        end7_weights = (
+            arrs["end7_weights"].astype(np.float64)
+            if "end7_weights" in arrs.files
+            else np.zeros(0, dtype=np.float64)
+        )
+        comp_gc_cpg_weights = (
+            arrs["comp_gc_cpg_weights"].astype(np.float64)
+            if "comp_gc_cpg_weights" in arrs.files
+            else np.zeros((0, 0), dtype=np.float64)
+        )
         return cls(
             name=meta["name"],
             platform=meta["platform"],
@@ -771,6 +794,11 @@ class FragmentomicsProfile:
             fetal_end4_shift=arrs["fetal_end4_shift"].astype(np.float32),
             ctdna_end4_shift=arrs["ctdna_end4_shift"].astype(np.float32),
             end6_weights=end6_weights,
+            end7_weights=end7_weights,
+            comp_gc_cpg_weights=comp_gc_cpg_weights,
+            comp_gc_min=int(meta.get("comp_gc_min", 6)),
+            comp_gc_max=int(meta.get("comp_gc_max", 36)),
+            comp_cpg_max=int(meta.get("comp_cpg_max", 2)),
             max_rejection_loops=(
                 None
                 if meta.get("max_rejection_loops") is None

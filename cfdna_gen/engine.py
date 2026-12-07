@@ -97,6 +97,26 @@ def _rand_human_dinuc_np(n_rows: int, n_cols: int, rng: np.random.Generator) -> 
     return out
 
 
+def _rand_human_dinuc_continue_np(prev_base: np.ndarray, n_cols: int, rng: np.random.Generator) -> np.ndarray:
+    """Continue human Markov-1 chain for `n_cols` bases conditioned on `prev_base` `[N]`."""
+    n_rows = len(prev_base)
+    if n_rows <= 0 or n_cols <= 0:
+        return np.empty((n_rows, n_cols), dtype=np.uint8)
+    out = np.empty((n_rows, n_cols), dtype=np.uint8)
+    u = rng.random((n_rows, n_cols), dtype=np.float32)
+    cur = prev_base
+    for j in range(n_cols):
+        cdf = _HUMAN_COND_CDF_NP[cur]
+        uj = u[:, j]
+        cur = (
+            (uj >= cdf[:, 0]).astype(np.uint8)
+            + (uj >= cdf[:, 1]).astype(np.uint8)
+            + (uj >= cdf[:, 2]).astype(np.uint8)
+        )
+        out[:, j] = cur
+    return out
+
+
 def _rand_human_dinuc_gpu(n_rows: int, n_cols: int, device, gen, cond_cdf_t=None):
     """Generate `[n_rows, n_cols]` uint8 bases on GPU from the CpG-depleted human Markov-1 model."""
     if n_rows <= 0 or n_cols <= 0:
@@ -115,6 +135,263 @@ def _rand_human_dinuc_gpu(n_rows: int, n_cols: int, device, gen, cond_cdf_t=None
             + (uj >= cdf[:, 1]).to(torch.uint8)
             + (uj >= cdf[:, 2]).to(torch.uint8)
         )
+    return out
+
+
+def _rand_human_dinuc_continue_gpu(prev_base, n_cols: int, device, gen, cond_cdf_t=None):
+    """Continue human Markov-1 chain on GPU for `n_cols` bases from `prev_base` `[N]`."""
+    n_rows = int(prev_base.numel())
+    if n_rows <= 0 or n_cols <= 0:
+        return torch.empty((n_rows, n_cols), device=device, dtype=torch.uint8)
+    if cond_cdf_t is None:
+        cond_cdf_t = torch.from_numpy(_HUMAN_COND_CDF_NP).to(device=device)
+    u = torch.rand((n_rows, n_cols), device=device, generator=gen)
+    out = torch.empty((n_rows, n_cols), device=device, dtype=torch.uint8)
+    cur = prev_base
+    for j in range(n_cols):
+        cdf = cond_cdf_t[cur.long()]
+        uj = u[:, j]
+        cur = (
+            (uj >= cdf[:, 0]).to(torch.uint8)
+            + (uj >= cdf[:, 1]).to(torch.uint8)
+            + (uj >= cdf[:, 2]).to(torch.uint8)
+        )
+        out[:, j] = cur
+    return out
+
+
+@dataclass
+class _ExactAcceptanceSpec:
+    """Unified exact acceptance specification: single combined weight `w_end * w_comp` and true `w_max`."""
+
+    k_end: int  # 0 (none), 6 (4096), or 7 (16384)
+    w_end: Optional[np.ndarray]  # raw non-negative (4096,) or (16384,) float64
+    w_comp: Optional[np.ndarray]  # raw non-negative (n_gc, n_cpg) float64
+    gc_min: int
+    gc_max: int
+    cpg_max: int
+    m_comp_by_end: Optional[np.ndarray]  # max feasible w_comp for each end k-mer
+    w_max_true: float
+    p1_lut: Optional[np.ndarray]  # (w_end * m_comp_by_end) / w_max_true in [0, 1]
+    comp_scale: Optional[np.ndarray]  # 1 / m_comp_by_end so p1 * (w_comp * comp_scale) == W / w_max_true
+    w_comp_norm: Optional[np.ndarray]  # w_comp / w_max_true when w_end is None
+    w_comp_max: float
+
+
+def _encode_endk_np(b: np.ndarray, k_end: int) -> np.ndarray:
+    if k_end == 7:
+        return (
+            (b[:, 0].astype(np.int32) << 12)
+            | (b[:, 1].astype(np.int32) << 10)
+            | (b[:, 2].astype(np.int32) << 8)
+            | (b[:, 3].astype(np.int32) << 6)
+            | (b[:, 4].astype(np.int32) << 4)
+            | (b[:, 5].astype(np.int32) << 2)
+            | b[:, 6].astype(np.int32)
+        )
+    if k_end == 6:
+        return (
+            (b[:, 0].astype(np.int32) << 10)
+            | (b[:, 1].astype(np.int32) << 8)
+            | (b[:, 2].astype(np.int32) << 6)
+            | (b[:, 3].astype(np.int32) << 4)
+            | (b[:, 4].astype(np.int32) << 2)
+            | b[:, 5].astype(np.int32)
+        )
+    raise ValueError(f"Unsupported k_end={k_end}")
+
+
+def _encode_endk_torch(b, k_end: int):
+    bi = b.to(torch.int64)
+    if k_end == 7:
+        return (
+            (bi[:, 0] << 12)
+            | (bi[:, 1] << 10)
+            | (bi[:, 2] << 8)
+            | (bi[:, 3] << 6)
+            | (bi[:, 4] << 4)
+            | (bi[:, 5] << 2)
+            | bi[:, 6]
+        )
+    if k_end == 6:
+        return (
+            (bi[:, 0] << 10)
+            | (bi[:, 1] << 8)
+            | (bi[:, 2] << 6)
+            | (bi[:, 3] << 4)
+            | (bi[:, 4] << 2)
+            | bi[:, 5]
+        )
+    raise ValueError(f"Unsupported k_end={k_end}")
+
+
+def _comp_bin_np(x50: np.ndarray, gc_min: int, gc_max: int, cpg_max: int) -> Tuple[np.ndarray, np.ndarray]:
+    x = x50[:, :50]
+    gc = ((x == 1) | (x == 2)).sum(axis=1, dtype=np.int32)
+    cpg = ((x[:, :-1] == 1) & (x[:, 1:] == 2)).sum(axis=1, dtype=np.int32)
+    gb = np.clip(gc, gc_min, gc_max) - gc_min
+    cb = np.minimum(cpg, cpg_max)
+    return gb, cb
+
+
+def _comp_bin_torch(x50, gc_min: int, gc_max: int, cpg_max: int):
+    x = x50[:, :50]
+    gc = ((x == 1) | (x == 2)).sum(dim=1).to(torch.int64)
+    cpg = ((x[:, :-1] == 1) & (x[:, 1:] == 2)).sum(dim=1).to(torch.int64)
+    gb = gc.clamp(min=gc_min, max=gc_max) - gc_min
+    cb = cpg.clamp(max=cpg_max)
+    return gb, cb
+
+
+def _build_exact_acceptance_spec(
+    profile: FragmentomicsProfile,
+    contributor: Optional[ContributorSpec] = None,
+    delta_t_end4: Optional[np.ndarray] = None,
+) -> Optional[_ExactAcceptanceSpec]:
+    """Build exact combined acceptance spec (`end7` or `end6` x `comp_gc_cpg_weights`) with true `w_max`."""
+    raw7 = getattr(profile, "end7_weights", None)
+    raw6 = getattr(profile, "end6_weights", None)
+    raw_c = getattr(profile, "comp_gc_cpg_weights", None)
+
+    has7 = raw7 is not None and len(raw7) > 0
+    has6 = (not has7) and raw6 is not None and len(raw6) > 0
+    has_c = raw_c is not None and np.asarray(raw_c).size > 0
+    if not has7 and not has6 and not has_c:
+        return None
+
+    k_end = 7 if has7 else (6 if has6 else 0)
+    w_end: Optional[np.ndarray] = None
+    if k_end > 0:
+        w_end = np.asarray(raw7 if has7 else raw6, dtype=np.float64).copy()
+        n_exp = 16384 if k_end == 7 else 4096
+        if w_end.shape != (n_exp,):
+            raise ValueError(f"end{k_end}_weights must have shape ({n_exp},), got {w_end.shape}")
+        if not np.all(np.isfinite(w_end)) or np.any(w_end < 0.0):
+            raise ValueError(f"end{k_end}_weights must be finite and non-negative")
+        shift4 = 2 * (k_end - 4)  # 6 for 7-mer, 4 for 6-mer
+        k4_map = np.arange(n_exp, dtype=np.int32) >> shift4
+        if contributor is not None:
+            if contributor.role == "fetal" and np.any(profile.fetal_end4_shift):
+                w_end *= np.exp(np.asarray(profile.fetal_end4_shift, dtype=np.float64)[k4_map])
+            elif contributor.role == "ctdna" and np.any(profile.ctdna_end4_shift):
+                w_end *= np.exp(np.asarray(profile.ctdna_end4_shift, dtype=np.float64)[k4_map])
+        if delta_t_end4 is not None and np.any(delta_t_end4):
+            w_end *= np.exp(np.asarray(delta_t_end4, dtype=np.float64)[k4_map])
+
+    gc_min = int(getattr(profile, "comp_gc_min", 6))
+    gc_max = int(getattr(profile, "comp_gc_max", 36))
+    cpg_max = int(getattr(profile, "comp_cpg_max", 2))
+    w_comp: Optional[np.ndarray] = None
+    w_comp_max = 1.0
+    if has_c:
+        w_comp = np.asarray(raw_c, dtype=np.float64).copy()
+        n_gc = gc_max - gc_min + 1
+        n_cpg = cpg_max + 1
+        if w_comp.shape != (n_gc, n_cpg):
+            raise ValueError(f"comp_gc_cpg_weights must have shape {(n_gc, n_cpg)}, got {w_comp.shape}")
+        if not np.all(np.isfinite(w_comp)) or np.any(w_comp < 0.0):
+            raise ValueError("comp_gc_cpg_weights must be finite and non-negative")
+        w_comp_max = float(w_comp.max())
+        if w_comp_max <= 0.0:
+            raise ValueError("comp_gc_cpg_weights must have max > 0")
+
+    if w_end is not None and w_comp is not None:
+        n_end = len(w_end)
+        ks = np.arange(n_end, dtype=np.int32)
+        b_cols = [(ks >> (2 * (k_end - 1 - pos))) & 3 for pos in range(k_end)]
+        k_gc = np.zeros(n_end, dtype=np.int32)
+        for bc in b_cols:
+            k_gc += ((bc == 1) | (bc == 2)).astype(np.int32)
+        k_cpg = np.zeros(n_end, dtype=np.int32)
+        for pos in range(k_end - 1):
+            k_cpg += ((b_cols[pos] == 1) & (b_cols[pos + 1] == 2)).astype(np.int32)
+        rem_bp = 50 - k_end
+        n_gc = gc_max - gc_min + 1
+        m_comp = np.zeros(n_end, dtype=np.float64)
+        for g_k in range(k_end + 1):
+            gl = max(0, g_k - gc_min)
+            gh = min(n_gc - 1, g_k + rem_bp - gc_min)
+            if gh < gl:
+                continue
+            for c_k in range(k_end // 2 + 1):
+                cl = min(c_k, cpg_max)
+                m = (k_gc == g_k) & (k_cpg == c_k)
+                if m.any():
+                    m_comp[m] = float(w_comp[gl : gh + 1, cl:].max())
+        w_max_true = float((w_end * m_comp).max())
+        if w_max_true <= 0.0:
+            raise ValueError("Combined (w_end * w_comp) acceptance table has max <= 0")
+        p1_lut = (w_end * m_comp) / w_max_true
+        comp_scale = np.where(m_comp > 0.0, 1.0 / np.maximum(m_comp, 1e-30), 0.0)
+        return _ExactAcceptanceSpec(
+            k_end=k_end,
+            w_end=w_end,
+            w_comp=w_comp,
+            gc_min=gc_min,
+            gc_max=gc_max,
+            cpg_max=cpg_max,
+            m_comp_by_end=m_comp,
+            w_max_true=w_max_true,
+            p1_lut=p1_lut,
+            comp_scale=comp_scale,
+            w_comp_norm=None,
+            w_comp_max=w_comp_max,
+        )
+    elif w_end is not None:
+        w_max_true = float(w_end.max())
+        if w_max_true <= 0.0:
+            raise ValueError(f"end{k_end}_weights must have max > 0")
+        p1_lut = w_end / w_max_true
+        return _ExactAcceptanceSpec(
+            k_end=k_end,
+            w_end=w_end,
+            w_comp=None,
+            gc_min=gc_min,
+            gc_max=gc_max,
+            cpg_max=cpg_max,
+            m_comp_by_end=np.ones(len(w_end), dtype=np.float64),
+            w_max_true=w_max_true,
+            p1_lut=p1_lut,
+            comp_scale=None,
+            w_comp_norm=None,
+            w_comp_max=1.0,
+        )
+    else:
+        assert w_comp is not None
+        return _ExactAcceptanceSpec(
+            k_end=0,
+            w_end=None,
+            w_comp=w_comp,
+            gc_min=gc_min,
+            gc_max=gc_max,
+            cpg_max=cpg_max,
+            m_comp_by_end=None,
+            w_max_true=w_comp_max,
+            p1_lut=None,
+            comp_scale=None,
+            w_comp_norm=w_comp / w_comp_max,
+            w_comp_max=w_comp_max,
+        )
+
+
+def _eval_exact_weight_np(x50: np.ndarray, spec: _ExactAcceptanceSpec) -> np.ndarray:
+    """Evaluate exact unnormalized combined weight `W(x) = w_end[k(x)] * w_comp[gb(x), cb(x)]`."""
+    n = len(x50)
+    out = np.zeros(n, dtype=np.float64)
+    if n == 0:
+        return out
+    ok = (x50[:, :50] < 4).all(axis=1)
+    if not ok.any():
+        return out
+    xs = x50[ok, :50]
+    w = np.ones(len(xs), dtype=np.float64)
+    if spec.w_end is not None:
+        ke = _encode_endk_np(xs[:, : spec.k_end], spec.k_end)
+        w *= spec.w_end[ke]
+    if spec.w_comp is not None:
+        gb, cb = _comp_bin_np(xs, spec.gc_min, spec.gc_max, spec.cpg_max)
+        w *= spec.w_comp[gb, cb]
+    out[ok] = w
     return out
 
 
@@ -350,6 +627,88 @@ def _cpu_worker_init(npy_path: str, meta_dict: Dict[str, Any], cfg_dict: Dict[st
     _CPU_W_CFG = cfg_dict
 
 
+def _diverge_bases_np(seq_r: np.ndarray, sat_div: float, rng: np.random.Generator) -> np.ndarray:
+    if sat_div <= 0.0 or seq_r.size == 0:
+        return seq_r
+    dm = (rng.random(seq_r.shape) < sat_div) & (seq_r < 4)
+    if dm.any():
+        di, dj = np.nonzero(dm)
+        ud = rng.random(len(di), dtype=np.float32)
+        rb = seq_r[di, dj]
+        seq_r[di, dj] = np.where(
+            ud < 0.67,
+            _TI_LUT_NP[rb],
+            np.where(ud < 0.835, _TV1_LUT_NP[rb], _TV2_LUT_NP[rb]),
+        )
+    return seq_r
+
+
+def _sample_accepted_unmapped_np(
+    k_u: int,
+    rl: int,
+    rng: np.random.Generator,
+    acc_spec: Optional[_ExactAcceptanceSpec],
+    max_loops_cfg: Optional[int] = None,
+) -> Tuple[np.ndarray, int]:
+    """Sample `k_u` unmapped human Markov-1 reads; passes through exact acceptance when `acc_spec` is set."""
+    if k_u <= 0:
+        return np.empty((0, rl), dtype=np.uint8), 0
+    if acc_spec is None:
+        return _rand_human_dinuc_np(k_u, rl, rng), k_u
+
+    k_end = acc_spec.k_end
+    p1_lut = acc_spec.p1_lut
+    w_comp = acc_spec.w_comp
+    comp_scale = acc_spec.comp_scale
+    w_comp_norm = acc_spec.w_comp_norm
+    gc_min, gc_max, cpg_max = acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max
+
+    batch = min(200_000, max(16_384, k_u * 20))
+    if max_loops_cfg is not None:
+        max_loops = max(1, int(max_loops_cfg))
+    else:
+        max_loops = max(800, int(math.ceil(k_u / max(batch * 0.0005, 1.0))))
+
+    acc_parts: List[np.ndarray] = []
+    have = 0
+    loops = 0
+    while have < k_u and loops < max_loops:
+        loops += 1
+        if p1_lut is not None and k_end > 0:
+            pref = _rand_human_dinuc_np(batch, k_end, rng)
+            ke = _encode_endk_np(pref, k_end)
+            m1 = rng.random(batch) < p1_lut[ke]
+            if not m1.any():
+                continue
+            pref_s = pref[m1]
+            ke_s = ke[m1]
+            tail = _rand_human_dinuc_continue_np(pref_s[:, -1], rl - k_end, rng)
+            cand = np.concatenate([pref_s, tail], axis=1)
+            if w_comp is not None and comp_scale is not None:
+                gb, cb = _comp_bin_np(cand, gc_min, gc_max, cpg_max)
+                m2 = rng.random(len(cand)) < (w_comp[gb, cb] * comp_scale[ke_s])
+                if not m2.any():
+                    continue
+                cand = cand[m2]
+        else:
+            cand = _rand_human_dinuc_np(batch, rl, rng)
+            assert w_comp_norm is not None
+            gb, cb = _comp_bin_np(cand, gc_min, gc_max, cpg_max)
+            m2 = rng.random(len(cand)) < w_comp_norm[gb, cb]
+            if not m2.any():
+                continue
+            cand = cand[m2]
+        acc_parts.append(cand)
+        have += len(cand)
+
+    if have < k_u:
+        raise RuntimeError(
+            f"Unmapped rejection sampling exhausted loop budget ({loops}/{max_loops} loops): "
+            f"accepted {have:,}/{k_u:,}. Refusing to emit unscored unmapped reads."
+        )
+    return np.vstack(acc_parts)[:k_u], 0
+
+
 def _apply_seq_pool_np(
     r1: np.ndarray,
     r2: Optional[np.ndarray],
@@ -362,8 +721,17 @@ def _apply_seq_pool_np(
     sat_div: float,
     rng: np.random.Generator,
     exclude_mask: Optional[np.ndarray] = None,
+    acc_spec: Optional[_ExactAcceptanceSpec] = None,
+    max_loops_cfg: Optional[int] = None,
+    counters: Optional[Dict[str, int]] = None,
+    pool_label: str = "seq_pool",
 ) -> Optional[np.ndarray]:
-    """Replace a fraction `rate` of reads with windows from `pool` (CPU NumPy)."""
+    """Replace a fraction `rate` of reads with windows from `pool` (CPU NumPy).
+
+    When `acc_spec` is active, every emitted pool read passes through the exact
+    same combined acceptance `W(x) / W_max_true` (zero unscored reads; raises
+    `RuntimeError` loudly if loop budget is exhausted).
+    """
     if (
         rate <= 0.0
         or pool is None
@@ -384,51 +752,159 @@ def _apply_seq_pool_np(
     if weights is not None and len(weights) == n_rep and float(np.sum(weights)) > 0.0:
         cdf_r = np.cumsum(np.asarray(weights, dtype=np.float64))
         cdf_r /= cdf_r[-1]
-        p_idx = np.clip(np.searchsorted(cdf_r, rng.random(k_r), side="right"), 0, n_rep - 1)
     else:
-        p_idx = rng.integers(0, n_rep, size=k_r)
-    st_r = rng.random(k_r) < 0.5
-    if r2 is not None:
-        fl_r = np.clip(fl[idx_r], rl, l_rep)
-        max_off = np.maximum(1, l_rep - fl_r + 1)
-        off_r = np.floor(rng.random(k_r) * max_off).astype(np.int64)
-        pos_l = off_r[:, None] + r_idx
-        pos_r = (off_r + fl_r - 1)[:, None] - r_idx
-        left_r = pool[p_idx[:, None], pos_l]
-        right_r = COMPLEMENT_LUT[pool[p_idx[:, None], pos_r]]
-        r1_rep = np.where(st_r[:, None], left_r, right_r)
-        r2_rep = np.where(st_r[:, None], right_r, left_r)
+        cdf_r = None
+
+    if acc_spec is None:
+        if cdf_r is not None:
+            p_idx = np.clip(np.searchsorted(cdf_r, rng.random(k_r), side="right"), 0, n_rep - 1)
+        else:
+            p_idx = rng.integers(0, n_rep, size=k_r)
+        st_r = rng.random(k_r) < 0.5
+        if r2 is not None:
+            fl_r = np.clip(fl[idx_r], rl, l_rep)
+            max_off = np.maximum(1, l_rep - fl_r + 1)
+            off_r = np.floor(rng.random(k_r) * max_off).astype(np.int64)
+            pos_l = off_r[:, None] + r_idx
+            pos_r = (off_r + fl_r - 1)[:, None] - r_idx
+            left_r = pool[p_idx[:, None], pos_l]
+            right_r = COMPLEMENT_LUT[pool[p_idx[:, None], pos_r]]
+            r1_rep = np.where(st_r[:, None], left_r, right_r)
+            r2_rep = np.where(st_r[:, None], right_r, left_r)
+        else:
+            max_off = max(1, l_rep - rl + 1)
+            off_r = rng.integers(0, max_off, size=k_r, dtype=np.int64)
+            pos_l = off_r[:, None] + r_idx
+            pos_r = (off_r + rl - 1)[:, None] - r_idx
+            left_r = pool[p_idx[:, None], pos_l]
+            right_r = COMPLEMENT_LUT[pool[p_idx[:, None], pos_r]]
+            r1_rep = np.where(st_r[:, None], left_r, right_r)
+            r2_rep = None
+
+        if sat_div > 0.0:
+            r1_rep = _diverge_bases_np(r1_rep.copy(), sat_div, rng)
+            if r2_rep is not None:
+                r2_rep = _diverge_bases_np(r2_rep.copy(), sat_div, rng)
+
+        r1[idx_r] = r1_rep
+        if r2 is not None and r2_rep is not None:
+            r2[idx_r] = r2_rep
+        if counters is not None:
+            counters["n_unscored_reads"] = counters.get("n_unscored_reads", 0) + k_r
+        return mask
+
+    # Exact acceptance rejection loop over pool windows (zero unscored pool reads!)
+    k_end = acc_spec.k_end
+    p1_lut = acc_spec.p1_lut
+    w_comp = acc_spec.w_comp
+    comp_scale = acc_spec.comp_scale
+    w_comp_norm = acc_spec.w_comp_norm
+    gc_min, gc_max, cpg_max = acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max
+    k_idx = np.arange(k_end, dtype=np.int64)[None, :] if k_end > 0 else None
+    k_valid = min(50, rl)
+
+    batch = min(200_000, max(16_384, k_r * 20))
+    if max_loops_cfg is not None:
+        max_loops = max(1, int(max_loops_cfg))
     else:
-        max_off = max(1, l_rep - rl + 1)
-        off_r = rng.integers(0, max_off, size=k_r, dtype=np.int64)
+        max_loops = max(800, int(math.ceil(k_r / max(batch * 0.0005, 1.0))))
+
+    fl_pool = np.clip(fl[idx_r], rl, l_rep) if r2 is not None else None
+    acc_r1: List[np.ndarray] = []
+    acc_r2: List[np.ndarray] = []
+    have = 0
+    loops = 0
+    max_off_se = max(1, l_rep - rl + 1)
+
+    while have < k_r and loops < max_loops:
+        loops += 1
+        if cdf_r is not None:
+            p_idx = np.clip(np.searchsorted(cdf_r, rng.random(batch), side="right"), 0, n_rep - 1)
+        else:
+            p_idx = rng.integers(0, n_rep, size=batch)
+        st_r = rng.random(batch) < 0.5
+        if r2 is not None:
+            assert fl_pool is not None
+            fl_c = fl_pool[rng.integers(0, k_r, size=batch)]
+            max_off = np.maximum(1, l_rep - fl_c + 1)
+            off_r = np.floor(rng.random(batch) * max_off).astype(np.int64)
+            end_r = off_r + fl_c - 1
+        else:
+            off_r = rng.integers(0, max_off_se, size=batch, dtype=np.int64)
+            end_r = off_r + rl - 1
+
+        if p1_lut is not None and k_end > 0 and k_idx is not None:
+            l_k = pool[p_idx[:, None], off_r[:, None] + k_idx]
+            r_k = COMPLEMENT_LUT[pool[p_idx[:, None], end_r[:, None] - k_idx]]
+            b_k = np.where(st_r[:, None], l_k, r_k)
+            if sat_div > 0.0:
+                b_k = _diverge_bases_np(b_k.copy(), sat_div, rng)
+            no_n = (b_k < 4).all(axis=1)
+            if not no_n.any():
+                continue
+            p_idx, st_r, off_r, end_r, b_k = p_idx[no_n], st_r[no_n], off_r[no_n], end_r[no_n], b_k[no_n]
+            ke = _encode_endk_np(b_k, k_end)
+            m1 = rng.random(len(p_idx)) < p1_lut[ke]
+            if not m1.any():
+                continue
+            p_idx, st_r, off_r, end_r, b_k, ke = p_idx[m1], st_r[m1], off_r[m1], end_r[m1], b_k[m1], ke[m1]
+        else:
+            b_k = None
+            ke = None
+
+        # Extract full rl bases on Stage-1A survivors
         pos_l = off_r[:, None] + r_idx
-        pos_r = (off_r + rl - 1)[:, None] - r_idx
-        left_r = pool[p_idx[:, None], pos_l]
-        right_r = COMPLEMENT_LUT[pool[p_idx[:, None], pos_r]]
-        r1_rep = np.where(st_r[:, None], left_r, right_r)
-        r2_rep = None
+        pos_r = end_r[:, None] - r_idx
+        left_s = pool[p_idx[:, None], pos_l]
+        right_s = COMPLEMENT_LUT[pool[p_idx[:, None], pos_r]]
+        r1_s = np.where(st_r[:, None], left_s, right_s)
+        r2_s = np.where(st_r[:, None], right_s, left_s) if r2 is not None else None
+        if sat_div > 0.0:
+            if b_k is not None and k_end > 0:
+                r1_s = r1_s.copy()
+                r1_s[:, :k_end] = b_k
+                r1_s[:, k_end:] = _diverge_bases_np(r1_s[:, k_end:], sat_div, rng)
+            else:
+                r1_s = _diverge_bases_np(r1_s.copy(), sat_div, rng)
+            if r2_s is not None:
+                r2_s = _diverge_bases_np(r2_s.copy(), sat_div, rng)
 
-    if sat_div > 0.0:
-        def _diverge_np(seq_r: np.ndarray) -> np.ndarray:
-            dm = (rng.random((k_r, rl)) < sat_div) & (seq_r < 4)
-            if dm.any():
-                di, dj = np.nonzero(dm)
-                ud = rng.random(len(di), dtype=np.float32)
-                rb = seq_r[di, dj]
-                seq_r[di, dj] = np.where(
-                    ud < 0.67,
-                    _TI_LUT_NP[rb],
-                    np.where(ud < 0.835, _TV1_LUT_NP[rb], _TV2_LUT_NP[rb]),
-                )
-            return seq_r
+        ok_acgt = (r1_s[:, :k_valid] < 4).all(axis=1)
+        if not ok_acgt.any():
+            continue
+        r1_s = r1_s[ok_acgt]
+        if r2_s is not None:
+            r2_s = r2_s[ok_acgt]
+        if ke is not None:
+            ke = ke[ok_acgt]
 
-        r1_rep = _diverge_np(r1_rep)
-        if r2_rep is not None:
-            r2_rep = _diverge_np(r2_rep)
+        if w_comp is not None:
+            gb, cb = _comp_bin_np(r1_s, gc_min, gc_max, cpg_max)
+            if comp_scale is not None and ke is not None:
+                p2 = w_comp[gb, cb] * comp_scale[ke]
+            else:
+                assert w_comp_norm is not None
+                p2 = w_comp_norm[gb, cb]
+            m2 = rng.random(len(r1_s)) < p2
+            if not m2.any():
+                continue
+            r1_s = r1_s[m2]
+            if r2_s is not None:
+                r2_s = r2_s[m2]
 
-    r1[idx_r] = r1_rep
-    if r2 is not None and r2_rep is not None:
-        r2[idx_r] = r2_rep
+        acc_r1.append(r1_s)
+        if r2_s is not None:
+            acc_r2.append(r2_s)
+        have += len(r1_s)
+
+    if have < k_r:
+        raise RuntimeError(
+            f"Pool {pool_label!r} rejection sampling exhausted loop budget ({loops}/{max_loops} loops): "
+            f"accepted {have:,}/{k_r:,}. Refusing to emit unscored pool reads."
+        )
+    r1[idx_r] = np.vstack(acc_r1)[:k_r]
+    if r2 is not None and acc_r2:
+        r2[idx_r] = np.vstack(acc_r2)[:k_r]
     return mask
 
 
@@ -483,8 +959,10 @@ def _cpu_worker_plan_render_and_gz(task):
     perm = rng_p.permutation(len(gpos))
     gpos, fl, st, cid, sbits = gpos[perm], fl[perm], st[perm], cid[perm], sbits[perm]
 
+    local_counters: Dict[str, int] = {"n_unscored_reads": 0}
+    cfg["_counters"] = local_counters
     cid_out, gz1, gz2, tgz = _cpu_worker_render_and_gz((chunk_id, start_id, gpos, fl, st, cid, sbits))
-    return cid_out, gz1, gz2, tgz, float(fl.mean()), float(fl.var())
+    return cid_out, gz1, gz2, tgz, float(fl.mean()), float(fl.var()), int(local_counters["n_unscored_reads"])
 
 
 def _render_chunk_sequences_np(
@@ -549,6 +1027,20 @@ def _render_chunk_sequences_np(
     r1 = np.where(st[:, None], left, right)
     r2 = np.where(st[:, None], right, left) if paired else None
 
+    # Resolve exact acceptance spec (M1/M2 6-mer/7-mer + GCxCpG) so EVERY pool/artifact read is scored
+    acc_spec: Optional[_ExactAcceptanceSpec] = cfg.get("acceptance_spec")
+    if acc_spec is None and "profile" in cfg:
+        prof_c = cfg["profile"]
+        th_s = cfg.get("theta_sample")
+        delta_e4 = (
+            (np.asarray(th_s[:256], dtype=np.float64) - np.asarray(prof_c.theta[:256], dtype=np.float64))
+            if th_s is not None
+            else None
+        )
+        acc_spec = _build_exact_acceptance_spec(prof_c, contributor=None, delta_t_end4=delta_e4)
+    max_loops_cfg = getattr(cfg.get("profile"), "max_rejection_loops", None) if "profile" in cfg else None
+    counters: Optional[Dict[str, int]] = cfg.get("_counters")
+
     # Pericentromeric / KI/GL repeat pool + GRCh38 MAPQ==0 pool injection (right before indels)
     sat_div = float(cfg.get("satellite_divergence_rate", 0.0))
     rep_m = _apply_seq_pool_np(
@@ -562,6 +1054,10 @@ def _render_chunk_sequences_np(
         float(cfg.get("repeat_pool_rate", 0.0)),
         sat_div,
         rng,
+        acc_spec=acc_spec,
+        max_loops_cfg=max_loops_cfg,
+        counters=counters,
+        pool_label="repeat_pool",
     )
     _apply_seq_pool_np(
         r1,
@@ -575,9 +1071,13 @@ def _render_chunk_sequences_np(
         0.0,
         rng,
         exclude_mask=rep_m,
+        acc_spec=acc_spec,
+        max_loops_cfg=max_loops_cfg,
+        counters=counters,
+        pool_label="low_mapq_pool",
     )
 
-    # Vectorized 1-2bp indels (germline + sequencing), interior to preserve 5' end4 cleavage motif
+    # Vectorized 1-2bp indels (germline + sequencing), interior >=7 to preserve full 5' 7-mer (0..6)
     indel_rate = float(cfg.get("indel_rate", 0.0))
 
     def apply_indels_np(seq: np.ndarray) -> None:
@@ -591,7 +1091,7 @@ def _render_chunk_sequences_np(
         k = len(idx_i)
         is_del = rng.random(k) < 0.5
         elen = np.where(rng.random(k) < 0.82, 1, 2)
-        pos = rng.integers(6, rl - 4, size=k)
+        pos = rng.integers(7, rl - 4, size=k)
         rb1 = rng.integers(0, 4, size=k, dtype=np.uint8)
         rb2 = rng.integers(0, 4, size=k, dtype=np.uint8)
         for j in range(k):
@@ -639,7 +1139,7 @@ def _render_chunk_sequences_np(
     sc1 = apply_softclip_np(r1)
     sc2 = apply_softclip_np(r2) if r2 is not None else None
 
-    # 2-color poly-G artifact injection ("tail" = low-Q 3' tail, "full" = legacy full-read G)
+    # 2-color poly-G artifact injection under exact acceptance when `acc_spec` is active
     polyg_rate = float(cfg["polyg_rate"])
     polyg_mode = str(cfg.get("polyg_mode", "tail"))
     pg1_mask = None
@@ -648,13 +1148,51 @@ def _render_chunk_sequences_np(
         pg_m = rng.random(n) < polyg_rate
         if pg_m.any():
             if polyg_mode == "full":
+                if acc_spec is not None:
+                    g50 = np.full((1, max(50, rl)), 2, dtype=np.uint8)
+                    if float(_eval_exact_weight_np(g50, acc_spec)[0]) <= 0.0:
+                        raise RuntimeError(
+                            "polyg_mode='full' (all-G) has zero acceptance weight under exact end/composition table; "
+                            "refusing to emit unscored poly-G reads."
+                        )
+                elif counters is not None:
+                    counters["n_unscored_reads"] = counters.get("n_unscored_reads", 0) + int(pg_m.sum())
                 r1[pg_m, :] = 2  # 'G'
                 if r2 is not None:
                     r2[pg_m, :] = 2
             else:
                 pg1_mask = np.zeros((n, rl), dtype=bool)
                 idx_p = np.nonzero(pg_m)[0]
-                p_starts = rng.integers(max(1, rl // 2), max(2, rl - 4), size=len(idx_p))
+                lo_pg = max(acc_spec.k_end if acc_spec is not None else 1, rl // 2)
+                hi_pg = max(lo_pg + 1, rl - 4)
+                p_starts = rng.integers(lo_pg, hi_pg, size=len(idx_p))
+                if acc_spec is not None and acc_spec.w_comp is not None:
+                    # Ensure any poly-G tail encroaching into bases <50 also obeys w_comp acceptance!
+                    wc = acc_spec.w_comp
+                    wc_max = acc_spec.w_comp_max
+                    max_try = max(64, int(max_loops_cfg) if max_loops_cfg is not None else 256)
+                    for j_p, ri in enumerate(idx_p):
+                        s0 = int(p_starts[j_p])
+                        if s0 < 50:
+                            accepted_pg = False
+                            for _ in range(max_try):
+                                cand = r1[ri : ri + 1, :50].copy()
+                                if s0 < 50:
+                                    cand[0, s0:] = 2
+                                gb, cb = _comp_bin_np(cand, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
+                                w_c = float(wc[int(gb[0]), int(cb[0])])
+                                if w_c > 0.0 and rng.random() < (w_c / wc_max):
+                                    accepted_pg = True
+                                    break
+                                s0 = int(rng.integers(lo_pg, hi_pg))
+                                if s0 >= 50:
+                                    accepted_pg = True
+                                    break
+                            if not accepted_pg:
+                                raise RuntimeError(
+                                    "Poly-G tail rejection sampling exhausted loop budget; refusing unscored read."
+                                )
+                            p_starts[j_p] = s0
                 for ri, s0 in zip(idx_p, p_starts):
                     r1[ri, int(s0) :] = 2
                     pg1_mask[ri, int(s0) :] = True
@@ -664,7 +1202,7 @@ def _render_chunk_sequences_np(
                         r2[ri, int(s0) :] = 2
                         pg2_mask[ri, int(s0) :] = True
 
-    # Realistic unmapped reads (CpG-depleted human Markov-1 background; avoids adapter 4-mer spikes)
+    # Realistic unmapped reads (CpG-depleted human Markov-1 background under exact acceptance)
     unmapped_rate = float(cfg.get("unmapped_rate", 0.0))
     unmap_m = None
     if unmapped_rate > 0.0:
@@ -672,9 +1210,13 @@ def _render_chunk_sequences_np(
         if unmap_m.any():
             idx_u = np.nonzero(unmap_m)[0]
             k_u = len(idx_u)
-            r1[idx_u] = _rand_human_dinuc_np(k_u, rl, rng)
+            u_r1, n_unsc = _sample_accepted_unmapped_np(k_u, rl, rng, acc_spec, max_loops_cfg=max_loops_cfg)
+            r1[idx_u] = u_r1
+            if counters is not None and n_unsc > 0:
+                counters["n_unscored_reads"] = counters.get("n_unscored_reads", 0) + n_unsc
             if r2 is not None:
-                r2[idx_u] = _rand_human_dinuc_np(k_u, rl, rng)
+                u_r2, _ = _sample_accepted_unmapped_np(k_u, rl, rng, acc_spec, max_loops_cfg=max_loops_cfg)
+                r2[idx_u] = u_r2
 
     # Coupled AR(1) Phred quality + Q-coupled sequence-context sequencing errors
     q_lut_base = (10.0 ** (-np.arange(41, dtype=np.float32) / 10.0)).astype(np.float32)
@@ -897,9 +1439,9 @@ class FastCfDNAEngine:
         if not np.all(np.isfinite(w6)) or np.any(w6 < 0.0):
             raise ValueError("profile.end6_weights must be finite and non-negative")
         if contributor.role == "fetal" and np.any(self.profile.fetal_end4_shift):
-            w6 *= np.exp(np.asarray(self.profile.fetal_end4_shift, dtype=np.float64)[np.arange(4096) >> 2])
+            w6 *= np.exp(np.asarray(self.profile.fetal_end4_shift, dtype=np.float64)[np.arange(4096) >> 4])
         elif contributor.role == "ctdna" and np.any(self.profile.ctdna_end4_shift):
-            w6 *= np.exp(np.asarray(self.profile.ctdna_end4_shift, dtype=np.float64)[np.arange(4096) >> 2])
+            w6 *= np.exp(np.asarray(self.profile.ctdna_end4_shift, dtype=np.float64)[np.arange(4096) >> 4])
         w_max = float(w6.max())
         if w_max <= 0.0:
             raise ValueError("profile.end6_weights must have max(w) > 0")
@@ -978,6 +1520,43 @@ class FastCfDNAEngine:
         eff_cap = (2.0 * single_max if use_sym else single_max) + 1e-5
         return True, eff_cap
 
+    def _pileup_accepted_categorical_np(
+        self,
+        p_starts_arr: np.ndarray,
+        acc_spec: _ExactAcceptanceSpec,
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Exact posterior categorical `(ps_all[2N], st_all[2N], cdf[2N])` for pileup starts under `acc_spec`."""
+        ps = np.clip(np.asarray(p_starts_arr, dtype=np.int64), 0, max(0, self.genome.total_length - 1))
+        n_ps = len(ps)
+        p_w_arr = getattr(self.profile, "pileup_weights", None)
+        if p_w_arr is not None and len(p_w_arr) == n_ps and float(np.sum(p_w_arr)) > 0.0:
+            pw = np.asarray(p_w_arr, dtype=np.float64)
+            pw = pw / pw.sum()
+        else:
+            pw = np.full(n_ps, 1.0 / max(n_ps, 1), dtype=np.float64)
+
+        rl_p = int(self.profile.read_length)
+        g_lim = max(0, self.genome.total_length - 1)
+        ps_2n = np.concatenate([ps, ps])
+        st_2n = np.concatenate([np.ones(n_ps, dtype=bool), np.zeros(n_ps, dtype=bool)])
+        p5_2n = np.where(st_2n, ps_2n, np.clip(ps_2n + rl_p - 1, 0, g_lim))
+        step = np.where(st_2n, 1, -1)
+        idx50 = np.clip(p5_2n[:, None] + step[:, None] * np.arange(50, dtype=np.int64)[None, :], 0, g_lim)
+        raw = self.genome.codes[idx50]
+        x50 = np.where(st_2n[:, None], raw, COMPLEMENT_LUT[raw])
+        w_acc = _eval_exact_weight_np(x50, acc_spec)
+        prior_2n = np.concatenate([0.5 * pw, 0.5 * pw])
+        post = prior_2n * w_acc
+        tot = float(post.sum())
+        if tot <= 0.0:
+            raise RuntimeError(
+                "All pileup_starts have zero acceptance weight under exact end/composition table; "
+                "refusing to emit unscored pileup reads."
+            )
+        cdf = np.cumsum(post / tot)
+        cdf[-1] = 1.0
+        return ps_2n, st_2n, cdf
+
     def _plan_contributor_np(
         self,
         n_target: int,
@@ -992,17 +1571,18 @@ class FastCfDNAEngine:
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Exact 2-Stage Cascaded Planning on CPU NumPy for one contributor.
 
-        Uses exact acceptance `w / max(w)` with true maximums (no quantile caps),
+        Uses exact acceptance `W(x) / W_max_true` with true maximums (no quantile caps),
         read-centric SE sampling (minus-strand 5' end invariant to fragment length),
-        5'-end-preserving epigenetic length shifts, and fails loudly if the loop
-        budget is exhausted (zero unscored fallback reads).
+        5'-end-preserving epigenetic length shifts, exact pileup scoring, and fails
+        loudly if the loop budget is exhausted (zero unscored fallback reads).
         """
         if n_target <= 0:
             z64 = np.empty(0, dtype=np.int64)
             return z64, z64, np.empty(0, dtype=bool), z64
 
         genome = self.genome.codes
-        w1_lut6 = self._resolve_end6_lut(contributor)
+        delta_t_end4 = np.asarray(theta[0:256], dtype=np.float64) - np.asarray(self.profile.theta[0:256], dtype=np.float64)
+        acc_spec = _build_exact_acceptance_spec(self.profile, contributor, delta_t_end4=delta_t_end4)
         t_end4 = theta[0:256].copy()
         if contributor.role == "fetal":
             t_end4 += self.profile.fetal_end4_shift
@@ -1033,7 +1613,8 @@ class FastCfDNAEngine:
         n_main = max(0, n_target - n_focus_tot)
         n_unique = int(round(n_main * (1.0 - dup_rate)))
         pos_idx4 = np.arange(4, dtype=np.int64)[None, :]
-        pos_idx6 = np.arange(6, dtype=np.int64)[None, :]
+        k_end = acc_spec.k_end if acc_spec is not None else 0
+        pos_idx_ke = np.arange(k_end, dtype=np.int64)[None, :] if k_end > 0 else None
         pos_idx50 = np.arange(50, dtype=np.int64)[None, :]
         d_idx6 = np.arange(6, dtype=np.int64)[None, :]
         p_idx50 = np.arange(50, dtype=np.int64)[None, :]
@@ -1070,7 +1651,9 @@ class FastCfDNAEngine:
         if cfg_max_loops is not None:
             max_loops = max(1, int(cfg_max_loops))
         else:
-            max_loops = max(500 if use_sym else 300, int(math.ceil(n_unique / max(cand_batch * 0.001, 1.0))))
+            has_comp = acc_spec is not None and acc_spec.w_comp is not None
+            base_min = 800 if (use_sym or has_comp or k_end == 7) else 400
+            max_loops = max(base_min, int(math.ceil(n_unique / max(cand_batch * 0.0005, 1.0))))
         loops = 0
         while have < n_unique and loops < max_loops:
             loops += 1
@@ -1078,21 +1661,19 @@ class FastCfDNAEngine:
             st_c = rng.integers(0, 2, size=cand_batch, dtype=np.uint8).astype(bool)
             if read_centric_se:
                 # Read-centric SE: `pos` IS the 5' end coordinate `p5` on BOTH strands (invariant to length!).
-                if w1_lut6 is not None:
-                    b6 = _extract_se_win_np(pos, st_c, pos_idx6)
-                    no_n = (b6 < 4).all(axis=1)
-                    pos, st_c, b6 = pos[no_n], st_c[no_n], b6[no_n]
-                    if len(pos) == 0:
-                        continue
-                    k6 = (
-                        (b6[:, 0].astype(np.int32) << 10)
-                        | (b6[:, 1].astype(np.int32) << 8)
-                        | (b6[:, 2].astype(np.int32) << 6)
-                        | (b6[:, 3].astype(np.int32) << 4)
-                        | (b6[:, 4].astype(np.int32) << 2)
-                        | b6[:, 5].astype(np.int32)
-                    )
-                    m1 = rng.random(len(pos)) < w1_lut6[k6]
+                ke_s1: Optional[np.ndarray] = None
+                if acc_spec is not None:
+                    if acc_spec.p1_lut is not None and pos_idx_ke is not None:
+                        bk = _extract_se_win_np(pos, st_c, pos_idx_ke)
+                        no_n = (bk < 4).all(axis=1)
+                        pos, st_c, bk = pos[no_n], st_c[no_n], bk[no_n]
+                        if len(pos) == 0:
+                            continue
+                        ke = _encode_endk_np(bk, k_end)
+                        m1 = rng.random(len(pos)) < acc_spec.p1_lut[ke]
+                        s1_p5, s1_st, ke_s1 = pos[m1], st_c[m1], ke[m1]
+                    else:
+                        s1_p5, s1_st = pos, st_c
                 else:
                     b4 = _extract_se_win_np(pos, st_c, pos_idx4)
                     no_n = (b4 < 4).all(axis=1)
@@ -1106,14 +1687,27 @@ class FastCfDNAEngine:
                         | b4[:, 3].astype(np.int32)
                     )
                     m1 = rng.random(len(pos)) < w1_lut[k4]
-                s1_p5, s1_st = pos[m1], st_c[m1]
+                    s1_p5, s1_st = pos[m1], st_c[m1]
                 if len(s1_p5) == 0:
                     continue
                 x = _extract_se_win_np(s1_p5, s1_st, pos_idx50)
                 ok_acgt = (x < 4).all(axis=1)
                 s1_p5, s1_st, x = s1_p5[ok_acgt], s1_st[ok_acgt], x[ok_acgt]
+                if ke_s1 is not None:
+                    ke_s1 = ke_s1[ok_acgt]
                 if len(s1_p5) == 0:
                     continue
+                if acc_spec is not None and acc_spec.w_comp is not None:
+                    gb, cb = _comp_bin_np(x, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
+                    if acc_spec.comp_scale is not None and ke_s1 is not None:
+                        p_comp = acc_spec.w_comp[gb, cb] * acc_spec.comp_scale[ke_s1]
+                    else:
+                        assert acc_spec.w_comp_norm is not None
+                        p_comp = acc_spec.w_comp_norm[gb, cb]
+                    mc = rng.random(len(s1_p5)) < p_comp
+                    if not mc.any():
+                        continue
+                    s1_p5, s1_st, x = s1_p5[mc], s1_st[mc], x[mc]
                 if has_stage2:
                     e2 = self._score_stage2_np(x, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
                     p2 = np.exp(e2 - eff_cap)
@@ -1126,17 +1720,24 @@ class FastCfDNAEngine:
                 have += len(s1_p5)
             elif use_sym:
                 fl_c = lv[np.minimum(np.searchsorted(lcdf, rng.random(cand_batch)), len(lv) - 1)].astype(np.int64)
-                p_end = np.clip(pos + fl_c - 1, 5, self.genome.total_length - 1)
-                if w1_lut6 is not None:
-                    bl = genome[np.clip(pos[:, None] + pos_idx6, 0, self.genome.total_length - 1)]
-                    br = COMPLEMENT_LUT[genome[np.clip(p_end[:, None] - pos_idx6, 0, self.genome.total_length - 1)]]
-                    no_n = (bl < 4).all(axis=1) & (br < 4).all(axis=1)
-                    pos, fl_c, st_c, bl, br = pos[no_n], fl_c[no_n], st_c[no_n], bl[no_n], br[no_n]
-                    if len(pos) == 0:
-                        continue
-                    k6_l = (bl[:, 0].astype(np.int32) << 10) | (bl[:, 1].astype(np.int32) << 8) | (bl[:, 2].astype(np.int32) << 6) | (bl[:, 3].astype(np.int32) << 4) | (bl[:, 4].astype(np.int32) << 2) | bl[:, 5].astype(np.int32)
-                    k6_r = (br[:, 0].astype(np.int32) << 10) | (br[:, 1].astype(np.int32) << 8) | (br[:, 2].astype(np.int32) << 6) | (br[:, 3].astype(np.int32) << 4) | (br[:, 4].astype(np.int32) << 2) | br[:, 5].astype(np.int32)
-                    m1 = rng.random(len(pos)) < (w1_lut6[k6_l] * w1_lut6[k6_r])
+                p_end = np.clip(pos + fl_c - 1, max(5, k_end), self.genome.total_length - 1)
+                kl_s1: Optional[np.ndarray] = None
+                kr_s1: Optional[np.ndarray] = None
+                if acc_spec is not None:
+                    if acc_spec.p1_lut is not None and pos_idx_ke is not None:
+                        bl = genome[np.clip(pos[:, None] + pos_idx_ke, 0, self.genome.total_length - 1)]
+                        br = COMPLEMENT_LUT[genome[np.clip(p_end[:, None] - pos_idx_ke, 0, self.genome.total_length - 1)]]
+                        no_n = (bl < 4).all(axis=1) & (br < 4).all(axis=1)
+                        pos, fl_c, st_c, bl, br = pos[no_n], fl_c[no_n], st_c[no_n], bl[no_n], br[no_n]
+                        if len(pos) == 0:
+                            continue
+                        kl = _encode_endk_np(bl, k_end)
+                        kr = _encode_endk_np(br, k_end)
+                        m1 = rng.random(len(pos)) < (acc_spec.p1_lut[kl] * acc_spec.p1_lut[kr])
+                        s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
+                        kl_s1, kr_s1 = kl[m1], kr[m1]
+                    else:
+                        s1_pos, s1_fl, s1_st = pos, fl_c, st_c
                 else:
                     bl0, bl1, bl2, bl3 = genome[pos], genome[pos + 1], genome[pos + 2], genome[pos + 3]
                     br0 = COMPLEMENT_LUT[genome[p_end]]
@@ -1151,14 +1752,30 @@ class FastCfDNAEngine:
                     k4_r = (br0[no_n].astype(np.int32) << 6) | (br1[no_n].astype(np.int32) << 4) | (br2[no_n].astype(np.int32) << 2) | br3[no_n].astype(np.int32)
                     p1 = np.exp((t_end4[k4_l] + t_end4[k4_r]) - s1_cap_sym)
                     m1 = rng.random(len(pos)) < p1
-                s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
+                    s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
                 if len(s1_pos) == 0:
                     continue
                 xl, xr = _extract_both_50_np(s1_pos, s1_fl)
                 ok_acgt = (xl < 4).all(axis=1) & (xr < 4).all(axis=1)
                 s1_pos, s1_fl, s1_st, xl, xr = s1_pos[ok_acgt], s1_fl[ok_acgt], s1_st[ok_acgt], xl[ok_acgt], xr[ok_acgt]
+                if kl_s1 is not None and kr_s1 is not None:
+                    kl_s1, kr_s1 = kl_s1[ok_acgt], kr_s1[ok_acgt]
                 if len(s1_pos) == 0:
                     continue
+                if acc_spec is not None and acc_spec.w_comp is not None:
+                    gbl, cbl = _comp_bin_np(xl, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
+                    gbr, cbr = _comp_bin_np(xr, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
+                    if acc_spec.comp_scale is not None and kl_s1 is not None and kr_s1 is not None:
+                        p_comp = (acc_spec.w_comp[gbl, cbl] * acc_spec.comp_scale[kl_s1]) * (
+                            acc_spec.w_comp[gbr, cbr] * acc_spec.comp_scale[kr_s1]
+                        )
+                    else:
+                        assert acc_spec.w_comp_norm is not None
+                        p_comp = acc_spec.w_comp_norm[gbl, cbl] * acc_spec.w_comp_norm[gbr, cbr]
+                    mc = rng.random(len(s1_pos)) < p_comp
+                    if not mc.any():
+                        continue
+                    s1_pos, s1_fl, s1_st, xl, xr = s1_pos[mc], s1_fl[mc], s1_st[mc], xl[mc], xr[mc]
                 if has_stage2:
                     e2 = self._score_stage2_sym_np(xl, xr, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
                     p2 = np.exp(e2 - eff_cap)
@@ -1173,15 +1790,20 @@ class FastCfDNAEngine:
             else:
                 # Non-symmetric PE (paired=True, symmetric_ends=False)
                 fl_c = lv[np.minimum(np.searchsorted(lcdf, rng.random(cand_batch)), len(lv) - 1)].astype(np.int64)
-                p5_c = np.where(st_c, pos, np.clip(pos + fl_c - 1, 5, self.genome.total_length - 1))
-                if w1_lut6 is not None:
-                    b6 = _extract_se_win_np(p5_c, st_c, pos_idx6)
-                    no_n = (b6 < 4).all(axis=1)
-                    pos, fl_c, st_c, b6 = pos[no_n], fl_c[no_n], st_c[no_n], b6[no_n]
-                    if len(pos) == 0:
-                        continue
-                    k6 = (b6[:, 0].astype(np.int32) << 10) | (b6[:, 1].astype(np.int32) << 8) | (b6[:, 2].astype(np.int32) << 6) | (b6[:, 3].astype(np.int32) << 4) | (b6[:, 4].astype(np.int32) << 2) | b6[:, 5].astype(np.int32)
-                    m1 = rng.random(len(pos)) < w1_lut6[k6]
+                p5_c = np.where(st_c, pos, np.clip(pos + fl_c - 1, max(5, k_end), self.genome.total_length - 1))
+                ke_s1 = None
+                if acc_spec is not None:
+                    if acc_spec.p1_lut is not None and pos_idx_ke is not None:
+                        bk = _extract_se_win_np(p5_c, st_c, pos_idx_ke)
+                        no_n = (bk < 4).all(axis=1)
+                        pos, fl_c, st_c, bk = pos[no_n], fl_c[no_n], st_c[no_n], bk[no_n]
+                        if len(pos) == 0:
+                            continue
+                        ke = _encode_endk_np(bk, k_end)
+                        m1 = rng.random(len(pos)) < acc_spec.p1_lut[ke]
+                        s1_pos, s1_fl, s1_st, ke_s1 = pos[m1], fl_c[m1], st_c[m1], ke[m1]
+                    else:
+                        s1_pos, s1_fl, s1_st = pos, fl_c, st_c
                 else:
                     b4 = _extract_se_win_np(p5_c, st_c, pos_idx4)
                     no_n = (b4 < 4).all(axis=1)
@@ -1190,14 +1812,27 @@ class FastCfDNAEngine:
                         continue
                     k4 = (b4[:, 0].astype(np.int32) << 6) | (b4[:, 1].astype(np.int32) << 4) | (b4[:, 2].astype(np.int32) << 2) | b4[:, 3].astype(np.int32)
                     m1 = rng.random(len(pos)) < w1_lut[k4]
-                s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
+                    s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
                 if len(s1_pos) == 0:
                     continue
                 x = _extract_r1_50_pe_np(s1_pos, s1_fl, s1_st)
                 ok_acgt = (x < 4).all(axis=1)
                 s1_pos, s1_fl, s1_st, x = s1_pos[ok_acgt], s1_fl[ok_acgt], s1_st[ok_acgt], x[ok_acgt]
+                if ke_s1 is not None:
+                    ke_s1 = ke_s1[ok_acgt]
                 if len(s1_pos) == 0:
                     continue
+                if acc_spec is not None and acc_spec.w_comp is not None:
+                    gb, cb = _comp_bin_np(x, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
+                    if acc_spec.comp_scale is not None and ke_s1 is not None:
+                        p_comp = acc_spec.w_comp[gb, cb] * acc_spec.comp_scale[ke_s1]
+                    else:
+                        assert acc_spec.w_comp_norm is not None
+                        p_comp = acc_spec.w_comp_norm[gb, cb]
+                    mc = rng.random(len(s1_pos)) < p_comp
+                    if not mc.any():
+                        continue
+                    s1_pos, s1_fl, s1_st, x = s1_pos[mc], s1_fl[mc], s1_st[mc], x[mc]
                 if has_stage2:
                     e2 = self._score_stage2_np(x, t_pb, t_gc, t_k4, t_ed, t_hp, d_idx6, p_idx50)
                     p2 = np.exp(e2 - eff_cap)
@@ -1285,31 +1920,42 @@ class FastCfDNAEngine:
             if pm.any():
                 idx_pm = np.nonzero(pm)[0]
                 k_pm = len(idx_pm)
-                n_ps = len(p_starts_arr)
-                p_w_arr = getattr(self.profile, "pileup_weights", None)
-                if p_w_arr is not None and len(p_w_arr) == n_ps and float(np.sum(p_w_arr)) > 0.0:
-                    cdf_p = np.cumsum(np.asarray(p_w_arr, dtype=np.float64))
-                    cdf_p /= cdf_p[-1]
-                    ps_idx = np.clip(np.searchsorted(cdf_p, rng.random(k_pm), side="right"), 0, n_ps - 1)
+                if acc_spec is not None:
+                    # Exact importance sampling over (pileup_start, strand) weighted by W(x)
+                    ps_2n, st_2n, cdf_2n = self._pileup_accepted_categorical_np(p_starts_arr, acc_spec)
+                    draw_i = np.clip(np.searchsorted(cdf_2n, rng.random(k_pm), side="right"), 0, len(ps_2n) - 1)
+                    ps_drawn = ps_2n[draw_i]
+                    st_drawn = st_2n[draw_i]
+                    st[idx_pm] = st_drawn
                 else:
-                    ps_idx = rng.integers(0, n_ps, size=k_pm)
-                ps_drawn = np.clip(
-                    np.asarray(p_starts_arr, dtype=np.int64)[ps_idx],
-                    0,
-                    max(0, self.genome.total_length - 1),
-                )
+                    n_ps = len(p_starts_arr)
+                    p_w_arr = getattr(self.profile, "pileup_weights", None)
+                    if p_w_arr is not None and len(p_w_arr) == n_ps and float(np.sum(p_w_arr)) > 0.0:
+                        cdf_p = np.cumsum(np.asarray(p_w_arr, dtype=np.float64))
+                        cdf_p /= cdf_p[-1]
+                        ps_idx = np.clip(np.searchsorted(cdf_p, rng.random(k_pm), side="right"), 0, n_ps - 1)
+                    else:
+                        ps_idx = rng.integers(0, n_ps, size=k_pm)
+                    ps_drawn = np.clip(
+                        np.asarray(p_starts_arr, dtype=np.int64)[ps_idx],
+                        0,
+                        max(0, self.genome.total_length - 1),
+                    )
                 cidx_p, _ = self.genome.locate(ps_drawn)
                 c_off = self.genome.offsets[cidx_p]
                 c_end = self.genome.ends[cidx_p]
                 fl_pm = fl[idx_pm]
                 if not self.profile.paired:
                     rl_p = int(self.profile.read_length)
-                    # Align both forward and reverse SE pileup reads to the exact BAM start ps_drawn
-                    ps_target = np.where(st[idx_pm], ps_drawn, ps_drawn - np.maximum(0, fl_pm - rl_p))
+                    p5_pm = np.where(st[idx_pm], ps_drawn, np.minimum(c_end - 1, ps_drawn + rl_p - 1))
+                    max_fl_plus = np.maximum(1, c_end - p5_pm)
+                    max_fl_minus = np.maximum(1, p5_pm - c_off + 1)
+                    fl_pm = np.where(st[idx_pm], np.minimum(fl_pm, max_fl_plus), np.minimum(fl_pm, max_fl_minus))
+                    fl[idx_pm] = fl_pm
+                    gpos[idx_pm] = np.where(st[idx_pm], p5_pm, p5_pm - fl_pm + 1)
                 else:
-                    ps_target = ps_drawn
-                max_ps = np.maximum(c_off, c_end - fl_pm)
-                gpos[idx_pm] = np.minimum(np.maximum(ps_target, c_off), max_ps)
+                    max_ps = np.maximum(c_off, c_end - fl_pm)
+                    gpos[idx_pm] = np.minimum(np.maximum(ps_drawn, c_off), max_ps)
 
         for es in contributor.epigenetic_shifts:
             if es.length_shift_bp != 0.0 and self.genome.has_contig(es.chrom) and 0 <= es.start < self.genome.contig_length(es.chrom):
@@ -1389,10 +2035,27 @@ class FastCfDNAEngine:
             return z, z, torch.empty(0, device=device, dtype=torch.bool), z
 
         th = torch.from_numpy(theta_np).to(device=device, dtype=torch.float32)
-        w1_lut6_np = self._resolve_end6_lut(contributor)
-        w1_lut6_t = (
-            torch.from_numpy(w1_lut6_np.astype(np.float32)).to(device=device)
-            if w1_lut6_np is not None
+        delta_t_end4 = np.asarray(theta_np[0:256], dtype=np.float64) - np.asarray(self.profile.theta[0:256], dtype=np.float64)
+        acc_spec = _build_exact_acceptance_spec(self.profile, contributor, delta_t_end4=delta_t_end4)
+        k_end = acc_spec.k_end if acc_spec is not None else 0
+        p1_lut_t = (
+            torch.from_numpy(acc_spec.p1_lut.astype(np.float32)).to(device=device)
+            if (acc_spec is not None and acc_spec.p1_lut is not None)
+            else None
+        )
+        w_comp_t = (
+            torch.from_numpy(acc_spec.w_comp.astype(np.float32)).to(device=device)
+            if (acc_spec is not None and acc_spec.w_comp is not None)
+            else None
+        )
+        comp_scale_t = (
+            torch.from_numpy(acc_spec.comp_scale.astype(np.float32)).to(device=device)
+            if (acc_spec is not None and acc_spec.comp_scale is not None)
+            else None
+        )
+        w_comp_norm_t = (
+            torch.from_numpy(acc_spec.w_comp_norm.astype(np.float32)).to(device=device)
+            if (acc_spec is not None and acc_spec.w_comp_norm is not None)
             else None
         )
         t_end4 = th[0:256].clone()
@@ -1469,7 +2132,7 @@ class FastCfDNAEngine:
         g_lim = self.genome.total_length - 1
 
         pos_idx4_t = torch.arange(4, device=device, dtype=torch.long)
-        pos_idx6_t = torch.arange(6, device=device, dtype=torch.long)
+        pos_idx_ke_t = torch.arange(k_end, device=device, dtype=torch.long) if k_end > 0 else None
 
         def _extract_se_win_t(p5_t, st_t, offs_t):
             step = torch.where(st_t, torch.ones_like(p5_t), -torch.ones_like(p5_t))
@@ -1493,21 +2156,28 @@ class FastCfDNAEngine:
         if cfg_max_loops is not None:
             max_loops = max(1, int(cfg_max_loops))
         else:
-            max_loops = max(500 if use_sym else 300, int(math.ceil(n_unique / max(cand_batch * 0.001, 1.0))))
+            has_comp = acc_spec is not None and acc_spec.w_comp is not None
+            base_min = 800 if (use_sym or has_comp or k_end == 7) else 400
+            max_loops = max(base_min, int(math.ceil(n_unique / max(cand_batch * 0.0005, 1.0))))
         loops = 0
         while have < n_unique and loops < max_loops:
             loops += 1
             pos = dosage.propose_torch(cand_batch, device, gen)
             st_c = torch.randint(0, 2, (cand_batch,), device=device, generator=gen, dtype=torch.bool)
             if read_centric_se:
-                if w1_lut6_t is not None:
-                    b6 = _extract_se_win_t(pos, st_c, pos_idx6_t).to(torch.int64)
-                    no_n = (b6 < 4).all(dim=1)
-                    pos, st_c, b6 = pos[no_n], st_c[no_n], b6[no_n]
-                    if pos.numel() == 0:
-                        continue
-                    k6 = (b6[:, 0] << 10) | (b6[:, 1] << 8) | (b6[:, 2] << 6) | (b6[:, 3] << 4) | (b6[:, 4] << 2) | b6[:, 5]
-                    m1 = torch.rand(pos.numel(), device=device, generator=gen) < w1_lut6_t[k6]
+                ke_s1 = None
+                if acc_spec is not None:
+                    if p1_lut_t is not None and pos_idx_ke_t is not None:
+                        bk = _extract_se_win_t(pos, st_c, pos_idx_ke_t)
+                        no_n = (bk < 4).all(dim=1)
+                        pos, st_c, bk = pos[no_n], st_c[no_n], bk[no_n]
+                        if pos.numel() == 0:
+                            continue
+                        ke = _encode_endk_torch(bk, k_end)
+                        m1 = torch.rand(pos.numel(), device=device, generator=gen) < p1_lut_t[ke]
+                        s1_p5, s1_st, ke_s1 = pos[m1], st_c[m1], ke[m1]
+                    else:
+                        s1_p5, s1_st = pos, st_c
                 else:
                     b4 = _extract_se_win_t(pos, st_c, pos_idx4_t).to(torch.int64)
                     no_n = (b4 < 4).all(dim=1)
@@ -1516,14 +2186,27 @@ class FastCfDNAEngine:
                         continue
                     k4 = (b4[:, 0] << 6) | (b4[:, 1] << 4) | (b4[:, 2] << 2) | b4[:, 3]
                     m1 = torch.rand(pos.numel(), device=device, generator=gen) < w1_lut[k4]
-                s1_p5, s1_st = pos[m1], st_c[m1]
+                    s1_p5, s1_st = pos[m1], st_c[m1]
                 if s1_p5.numel() == 0:
                     continue
                 x50 = _extract_se_win_t(s1_p5, s1_st, self._pos_idx50)
                 ok_acgt = (x50 < 4).all(dim=1)
                 s1_p5, s1_st, x50 = s1_p5[ok_acgt], s1_st[ok_acgt], x50[ok_acgt]
+                if ke_s1 is not None:
+                    ke_s1 = ke_s1[ok_acgt]
                 if s1_p5.numel() == 0:
                     continue
+                if acc_spec is not None and w_comp_t is not None:
+                    gb, cb = _comp_bin_torch(x50, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
+                    if comp_scale_t is not None and ke_s1 is not None:
+                        p_comp = w_comp_t[gb, cb] * comp_scale_t[ke_s1]
+                    else:
+                        assert w_comp_norm_t is not None
+                        p_comp = w_comp_norm_t[gb, cb]
+                    mc = torch.rand(s1_p5.numel(), device=device, generator=gen) < p_comp
+                    if not mc.any():
+                        continue
+                    s1_p5, s1_st, x50 = s1_p5[mc], s1_st[mc], x50[mc]
                 if has_stage2:
                     e2 = score_s2(x50)
                     p2 = torch.exp(e2 - eff_cap)
@@ -1536,17 +2219,24 @@ class FastCfDNAEngine:
                 have += int(s1_p5.numel())
             elif use_sym:
                 fl_c = lv_t[torch.searchsorted(lcdf_t, torch.rand(cand_batch, device=device, generator=gen)).clamp(max=len(lv_np) - 1)]
-                p_end = (pos + fl_c - 1).clamp(5, g_lim)
-                if w1_lut6_t is not None:
-                    bl = self._genome_gpu[(pos.unsqueeze(1) + pos_idx6_t.unsqueeze(0)).clamp(0, g_lim)].to(torch.int64)
-                    br = comp_lut[self._genome_gpu[(p_end.unsqueeze(1) - pos_idx6_t.unsqueeze(0)).clamp(0, g_lim)].long()].to(torch.int64)
-                    no_n = (bl < 4).all(dim=1) & (br < 4).all(dim=1)
-                    pos, fl_c, st_c, bl, br = pos[no_n], fl_c[no_n], st_c[no_n], bl[no_n], br[no_n]
-                    if pos.numel() == 0:
-                        continue
-                    k6_l = (bl[:, 0] << 10) | (bl[:, 1] << 8) | (bl[:, 2] << 6) | (bl[:, 3] << 4) | (bl[:, 4] << 2) | bl[:, 5]
-                    k6_r = (br[:, 0] << 10) | (br[:, 1] << 8) | (br[:, 2] << 6) | (br[:, 3] << 4) | (br[:, 4] << 2) | br[:, 5]
-                    m1 = torch.rand(pos.numel(), device=device, generator=gen) < (w1_lut6_t[k6_l] * w1_lut6_t[k6_r])
+                p_end = (pos + fl_c - 1).clamp(max(5, k_end), g_lim)
+                kl_s1 = None
+                kr_s1 = None
+                if acc_spec is not None:
+                    if p1_lut_t is not None and pos_idx_ke_t is not None:
+                        bl = self._genome_gpu[(pos.unsqueeze(1) + pos_idx_ke_t.unsqueeze(0)).clamp(0, g_lim)]
+                        br = comp_lut[self._genome_gpu[(p_end.unsqueeze(1) - pos_idx_ke_t.unsqueeze(0)).clamp(0, g_lim)].long()]
+                        no_n = (bl < 4).all(dim=1) & (br < 4).all(dim=1)
+                        pos, fl_c, st_c, bl, br = pos[no_n], fl_c[no_n], st_c[no_n], bl[no_n], br[no_n]
+                        if pos.numel() == 0:
+                            continue
+                        kl = _encode_endk_torch(bl, k_end)
+                        kr = _encode_endk_torch(br, k_end)
+                        m1 = torch.rand(pos.numel(), device=device, generator=gen) < (p1_lut_t[kl] * p1_lut_t[kr])
+                        s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
+                        kl_s1, kr_s1 = kl[m1], kr[m1]
+                    else:
+                        s1_pos, s1_fl, s1_st = pos, fl_c, st_c
                 else:
                     bl0 = self._genome_gpu[pos].to(torch.int64)
                     bl1 = self._genome_gpu[pos + 1].to(torch.int64)
@@ -1564,14 +2254,28 @@ class FastCfDNAEngine:
                     k4_r = (br0[no_n] << 6) | (br1[no_n] << 4) | (br2[no_n] << 2) | br3[no_n]
                     p1 = torch.exp((t_end4[k4_l] + t_end4[k4_r]) - s1_cap_sym)
                     m1 = torch.rand(pos.numel(), device=device, generator=gen) < p1
-                s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
+                    s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
                 if s1_pos.numel() == 0:
                     continue
                 xl, xr = _extract_both_50_t(s1_pos, s1_fl)
                 ok_acgt = (xl < 4).all(dim=1) & (xr < 4).all(dim=1)
                 s1_pos, s1_fl, s1_st, xl, xr = s1_pos[ok_acgt], s1_fl[ok_acgt], s1_st[ok_acgt], xl[ok_acgt], xr[ok_acgt]
+                if kl_s1 is not None and kr_s1 is not None:
+                    kl_s1, kr_s1 = kl_s1[ok_acgt], kr_s1[ok_acgt]
                 if s1_pos.numel() == 0:
                     continue
+                if acc_spec is not None and w_comp_t is not None:
+                    gbl, cbl = _comp_bin_torch(xl, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
+                    gbr, cbr = _comp_bin_torch(xr, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
+                    if comp_scale_t is not None and kl_s1 is not None and kr_s1 is not None:
+                        p_comp = (w_comp_t[gbl, cbl] * comp_scale_t[kl_s1]) * (w_comp_t[gbr, cbr] * comp_scale_t[kr_s1])
+                    else:
+                        assert w_comp_norm_t is not None
+                        p_comp = w_comp_norm_t[gbl, cbl] * w_comp_norm_t[gbr, cbr]
+                    mc = torch.rand(s1_pos.numel(), device=device, generator=gen) < p_comp
+                    if not mc.any():
+                        continue
+                    s1_pos, s1_fl, s1_st, xl, xr = s1_pos[mc], s1_fl[mc], s1_st[mc], xl[mc], xr[mc]
                 if has_stage2:
                     e2 = score_s2_sym(xl, xr)
                     p2 = torch.exp(e2 - eff_cap)
@@ -1585,15 +2289,20 @@ class FastCfDNAEngine:
                 have += int(s1_pos.numel())
             else:
                 fl_c = lv_t[torch.searchsorted(lcdf_t, torch.rand(cand_batch, device=device, generator=gen)).clamp(max=len(lv_np) - 1)]
-                p5_c = torch.where(st_c, pos, (pos + fl_c - 1).clamp(5, g_lim))
-                if w1_lut6_t is not None:
-                    b6 = _extract_se_win_t(p5_c, st_c, pos_idx6_t).to(torch.int64)
-                    no_n = (b6 < 4).all(dim=1)
-                    pos, fl_c, st_c, b6 = pos[no_n], fl_c[no_n], st_c[no_n], b6[no_n]
-                    if pos.numel() == 0:
-                        continue
-                    k6 = (b6[:, 0] << 10) | (b6[:, 1] << 8) | (b6[:, 2] << 6) | (b6[:, 3] << 4) | (b6[:, 4] << 2) | b6[:, 5]
-                    m1 = torch.rand(pos.numel(), device=device, generator=gen) < w1_lut6_t[k6]
+                p5_c = torch.where(st_c, pos, (pos + fl_c - 1).clamp(max(5, k_end), g_lim))
+                ke_s1 = None
+                if acc_spec is not None:
+                    if p1_lut_t is not None and pos_idx_ke_t is not None:
+                        bk = _extract_se_win_t(p5_c, st_c, pos_idx_ke_t)
+                        no_n = (bk < 4).all(dim=1)
+                        pos, fl_c, st_c, bk = pos[no_n], fl_c[no_n], st_c[no_n], bk[no_n]
+                        if pos.numel() == 0:
+                            continue
+                        ke = _encode_endk_torch(bk, k_end)
+                        m1 = torch.rand(pos.numel(), device=device, generator=gen) < p1_lut_t[ke]
+                        s1_pos, s1_fl, s1_st, ke_s1 = pos[m1], fl_c[m1], st_c[m1], ke[m1]
+                    else:
+                        s1_pos, s1_fl, s1_st = pos, fl_c, st_c
                 else:
                     b4 = _extract_se_win_t(p5_c, st_c, pos_idx4_t).to(torch.int64)
                     no_n = (b4 < 4).all(dim=1)
@@ -1602,14 +2311,27 @@ class FastCfDNAEngine:
                         continue
                     k4 = (b4[:, 0] << 6) | (b4[:, 1] << 4) | (b4[:, 2] << 2) | b4[:, 3]
                     m1 = torch.rand(pos.numel(), device=device, generator=gen) < w1_lut[k4]
-                s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
+                    s1_pos, s1_fl, s1_st = pos[m1], fl_c[m1], st_c[m1]
                 if s1_pos.numel() == 0:
                     continue
                 x50 = _extract_r1_50_t(s1_pos, s1_fl, s1_st)
                 ok_acgt = (x50 < 4).all(dim=1)
                 s1_pos, s1_fl, s1_st, x50 = s1_pos[ok_acgt], s1_fl[ok_acgt], s1_st[ok_acgt], x50[ok_acgt]
+                if ke_s1 is not None:
+                    ke_s1 = ke_s1[ok_acgt]
                 if s1_pos.numel() == 0:
                     continue
+                if acc_spec is not None and w_comp_t is not None:
+                    gb, cb = _comp_bin_torch(x50, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
+                    if comp_scale_t is not None and ke_s1 is not None:
+                        p_comp = w_comp_t[gb, cb] * comp_scale_t[ke_s1]
+                    else:
+                        assert w_comp_norm_t is not None
+                        p_comp = w_comp_norm_t[gb, cb]
+                    mc = torch.rand(s1_pos.numel(), device=device, generator=gen) < p_comp
+                    if not mc.any():
+                        continue
+                    s1_pos, s1_fl, s1_st, x50 = s1_pos[mc], s1_fl[mc], s1_st[mc], x50[mc]
                 if has_stage2:
                     e2 = score_s2(x50)
                     p2 = torch.exp(e2 - eff_cap)
@@ -1703,19 +2425,30 @@ class FastCfDNAEngine:
             if pm.any():
                 idx_pm = torch.nonzero(pm, as_tuple=False).squeeze(1)
                 k_pm = int(idx_pm.numel())
-                ps_t = torch.from_numpy(np.asarray(p_starts_arr, dtype=np.int64)).to(device=device)
-                n_ps = int(ps_t.numel())
-                p_w_arr = getattr(self.profile, "pileup_weights", None)
-                if p_w_arr is not None and len(p_w_arr) == n_ps and float(np.sum(p_w_arr)) > 0.0:
-                    cdf_p = np.cumsum(np.asarray(p_w_arr, dtype=np.float64))
-                    cdf_p = (cdf_p / cdf_p[-1]).astype(np.float32)
-                    cdf_t = torch.from_numpy(cdf_p).to(device=device)
-                    ps_idx = torch.searchsorted(
-                        cdf_t, torch.rand(k_pm, device=device, generator=gen), right=True
-                    ).clamp(max=n_ps - 1)
+                if acc_spec is not None:
+                    ps_2n, st_2n, cdf_2n = self._pileup_accepted_categorical_np(p_starts_arr, acc_spec)
+                    ps_2n_t = torch.from_numpy(ps_2n).to(device=device)
+                    st_2n_t = torch.from_numpy(st_2n).to(device=device)
+                    cdf_2n_t = torch.from_numpy(cdf_2n.astype(np.float64)).to(device=device)
+                    draw_i = torch.searchsorted(
+                        cdf_2n_t, torch.rand(k_pm, device=device, generator=gen, dtype=torch.float64), right=True
+                    ).clamp(max=ps_2n_t.numel() - 1)
+                    ps_drawn = ps_2n_t[draw_i]
+                    st[idx_pm] = st_2n_t[draw_i]
                 else:
-                    ps_idx = torch.randint(0, n_ps, (k_pm,), device=device, generator=gen)
-                ps_drawn = ps_t[ps_idx].clamp(0, max(0, self.genome.total_length - 1))
+                    ps_t = torch.from_numpy(np.asarray(p_starts_arr, dtype=np.int64)).to(device=device)
+                    n_ps = int(ps_t.numel())
+                    p_w_arr = getattr(self.profile, "pileup_weights", None)
+                    if p_w_arr is not None and len(p_w_arr) == n_ps and float(np.sum(p_w_arr)) > 0.0:
+                        cdf_p = np.cumsum(np.asarray(p_w_arr, dtype=np.float64))
+                        cdf_p = (cdf_p / cdf_p[-1]).astype(np.float32)
+                        cdf_t = torch.from_numpy(cdf_p).to(device=device)
+                        ps_idx = torch.searchsorted(
+                            cdf_t, torch.rand(k_pm, device=device, generator=gen), right=True
+                        ).clamp(max=n_ps - 1)
+                    else:
+                        ps_idx = torch.randint(0, n_ps, (k_pm,), device=device, generator=gen)
+                    ps_drawn = ps_t[ps_idx].clamp(0, max(0, self.genome.total_length - 1))
                 ends_t = torch.from_numpy(self.genome.ends).to(device=device)
                 offs_t = torch.from_numpy(self.genome.offsets).to(device=device)
                 cidx_p = torch.searchsorted(ends_t, ps_drawn, right=True).clamp(
@@ -1726,13 +2459,15 @@ class FastCfDNAEngine:
                 fl_pm = fl[idx_pm]
                 if not self.profile.paired:
                     rl_p = int(self.profile.read_length)
-                    ps_target = torch.where(
-                        st[idx_pm], ps_drawn, ps_drawn - (fl_pm - rl_p).clamp(min=0)
-                    )
+                    p5_pm = torch.where(st[idx_pm], ps_drawn, torch.minimum(c_end - 1, ps_drawn + rl_p - 1))
+                    max_fl_plus = (c_end - p5_pm).clamp(min=1)
+                    max_fl_minus = (p5_pm - c_off + 1).clamp(min=1)
+                    fl_pm = torch.where(st[idx_pm], torch.minimum(fl_pm, max_fl_plus), torch.minimum(fl_pm, max_fl_minus))
+                    fl[idx_pm] = fl_pm
+                    gpos[idx_pm] = torch.where(st[idx_pm], p5_pm, p5_pm - fl_pm + 1)
                 else:
-                    ps_target = ps_drawn
-                max_ps = torch.maximum(c_off, c_end - fl_pm)
-                gpos[idx_pm] = torch.minimum(torch.maximum(ps_target, c_off), max_ps)
+                    max_ps = torch.maximum(c_off, c_end - fl_pm)
+                    gpos[idx_pm] = torch.minimum(torch.maximum(ps_drawn, c_off), max_ps)
 
         for es in contributor.epigenetic_shifts:
             if es.length_shift_bp != 0.0 and self.genome.has_contig(es.chrom) and 0 <= es.start < self.genome.contig_length(es.chrom):
@@ -2038,9 +2773,38 @@ class FastCfDNAEngine:
         )
         dinuc_cdf_gpu = torch.from_numpy(_HUMAN_COND_CDF_NP).to(device=device)
 
+        # Build exact acceptance spec on GPU for pool/unmapped/poly-G scoring (zero unscored reads!)
+        delta_t_end4_gpu = np.asarray(theta_sample[0:256], dtype=np.float64) - np.asarray(p.theta[0:256], dtype=np.float64)
+        acc_spec_gpu = _build_exact_acceptance_spec(p, contributor=None, delta_t_end4=delta_t_end4_gpu)
+        k_end_gpu = acc_spec_gpu.k_end if acc_spec_gpu is not None else 0
+        p1_lut_gpu = (
+            torch.from_numpy(acc_spec_gpu.p1_lut.astype(np.float32)).to(device=device)
+            if (acc_spec_gpu is not None and acc_spec_gpu.p1_lut is not None)
+            else None
+        )
+        w_comp_gpu = (
+            torch.from_numpy(acc_spec_gpu.w_comp.astype(np.float32)).to(device=device)
+            if (acc_spec_gpu is not None and acc_spec_gpu.w_comp is not None)
+            else None
+        )
+        comp_scale_gpu = (
+            torch.from_numpy(acc_spec_gpu.comp_scale.astype(np.float32)).to(device=device)
+            if (acc_spec_gpu is not None and acc_spec_gpu.comp_scale is not None)
+            else None
+        )
+        w_comp_norm_gpu = (
+            torch.from_numpy(acc_spec_gpu.w_comp_norm.astype(np.float32)).to(device=device)
+            if (acc_spec_gpu is not None and acc_spec_gpu.w_comp_norm is not None)
+            else None
+        )
+        k_idx_gpu = torch.arange(k_end_gpu, device=device, dtype=torch.long) if k_end_gpu > 0 else None
+        max_loops_cfg_gpu = getattr(p, "max_rejection_loops", None)
+        n_unscored_gpu = 0
+
         stats: Dict[str, Any] = {
             "mean_fragment_length": float(fl_all.float().mean().cpu()),
             "std_fragment_length": float(fl_all.float().std().cpu()),
+            "n_unscored_reads": 0,
         }
         gz1_futs, gz2_futs, tr_futs = [], [], []
         n_threads = min(16, max(4, (os.cpu_count() or 8) // 2))
@@ -2115,10 +2879,26 @@ class FastCfDNAEngine:
                 r1 = torch.where(st.unsqueeze(1), left, right)
                 r2 = torch.where(st.unsqueeze(1), right, left) if paired else None
 
-                # Pericentromeric / KI/GL repeat pool + GRCh38 MAPQ==0 pool injection (right before indels)
+                # Pericentromeric / KI/GL repeat pool + GRCh38 MAPQ==0 pool injection (under exact acceptance!)
+                def _diverge_tensor_gpu(seq_r, div_rate: float):
+                    if div_rate <= 0.0 or seq_r.numel() == 0:
+                        return seq_r
+                    dm = (torch.rand(seq_r.shape, device=device, generator=gen) < div_rate) & (seq_r < 4)
+                    if dm.any():
+                        ud = torch.rand(seq_r.shape, device=device, generator=gen)
+                        sl = seq_r.long()
+                        alt_d = torch.where(
+                            ud < 0.67,
+                            ti_lut[sl],
+                            torch.where(ud < 0.835, tv1_lut[sl], tv2_lut[sl]),
+                        )
+                        seq_r = torch.where(dm, alt_d, seq_r)
+                    return seq_r
+
                 def _apply_pool_gpu(
-                    r1_t, r2_t, pool_gpu, cdf_gpu, rate: float, div_rate: float = 0.0, exclude_mask=None
+                    r1_t, r2_t, pool_gpu, cdf_gpu, rate: float, div_rate: float = 0.0, exclude_mask=None, label: str = "pool"
                 ):
+                    nonlocal n_unscored_gpu
                     if pool_gpu is None or rate <= 0.0:
                         return r1_t, r2_t, None
                     mask = torch.rand(n, device=device, generator=gen) < rate
@@ -2127,68 +2907,164 @@ class FastCfDNAEngine:
                     if not mask.any():
                         return r1_t, r2_t, mask
                     idx_r = torch.nonzero(mask, as_tuple=False).squeeze(1)
-                    k_r = idx_r.numel()
+                    k_r = int(idx_r.numel())
                     n_rep, l_rep = pool_gpu.shape
-                    if cdf_gpu is not None:
-                        p_idx = torch.searchsorted(
-                            cdf_gpu, torch.rand(k_r, device=device, generator=gen), right=True
-                        ).clamp(max=n_rep - 1)
+
+                    if acc_spec_gpu is None:
+                        if cdf_gpu is not None:
+                            p_idx = torch.searchsorted(
+                                cdf_gpu, torch.rand(k_r, device=device, generator=gen), right=True
+                            ).clamp(max=n_rep - 1)
+                        else:
+                            p_idx = torch.randint(0, n_rep, (k_r,), device=device, generator=gen)
+                        st_r = torch.rand(k_r, device=device, generator=gen) < 0.5
+                        if r2_t is not None:
+                            fl_r = fl[idx_r].clamp(min=rl, max=l_rep)
+                            max_off = (l_rep - fl_r + 1).clamp(min=1)
+                            off_r = torch.floor(
+                                torch.rand(k_r, device=device, generator=gen) * max_off.float()
+                            ).to(torch.long)
+                            pos_l = off_r.unsqueeze(1) + r_idx.unsqueeze(0)
+                            pos_r = (off_r + fl_r - 1).unsqueeze(1) - r_idx.unsqueeze(0)
+                            left_r = pool_gpu[p_idx.unsqueeze(1), pos_l]
+                            right_r = comp_lut[pool_gpu[p_idx.unsqueeze(1), pos_r].long()]
+                            r1_rep = torch.where(st_r.unsqueeze(1), left_r, right_r)
+                            r2_rep = torch.where(st_r.unsqueeze(1), right_r, left_r)
+                        else:
+                            max_off = max(1, l_rep - rl + 1)
+                            off_r = torch.randint(0, max_off, (k_r,), device=device, generator=gen)
+                            pos_l = off_r.unsqueeze(1) + r_idx.unsqueeze(0)
+                            pos_r = (off_r + rl - 1).unsqueeze(1) - r_idx.unsqueeze(0)
+                            left_r = pool_gpu[p_idx.unsqueeze(1), pos_l]
+                            right_r = comp_lut[pool_gpu[p_idx.unsqueeze(1), pos_r].long()]
+                            r1_rep = torch.where(st_r.unsqueeze(1), left_r, right_r)
+                            r2_rep = None
+
+                        if div_rate > 0.0:
+                            r1_rep = _diverge_tensor_gpu(r1_rep, div_rate)
+                            if r2_rep is not None:
+                                r2_rep = _diverge_tensor_gpu(r2_rep, div_rate)
+
+                        r1_t[idx_r] = r1_rep
+                        if r2_t is not None and r2_rep is not None:
+                            r2_t[idx_r] = r2_rep
+                        n_unscored_gpu += k_r
+                        return r1_t, r2_t, mask
+
+                    # Exact GPU rejection loop over pool windows (zero unscored reads!)
+                    batch_p = min(500_000, max(32_768, k_r * 20))
+                    if max_loops_cfg_gpu is not None:
+                        max_lp = max(1, int(max_loops_cfg_gpu))
                     else:
-                        p_idx = torch.randint(0, n_rep, (k_r,), device=device, generator=gen)
-                    st_r = torch.rand(k_r, device=device, generator=gen) < 0.5
-                    if r2_t is not None:
-                        fl_r = fl[idx_r].clamp(min=rl, max=l_rep)
-                        max_off = (l_rep - fl_r + 1).clamp(min=1)
-                        off_r = torch.floor(
-                            torch.rand(k_r, device=device, generator=gen) * max_off.float()
-                        ).to(torch.long)
+                        max_lp = max(800, int(math.ceil(k_r / max(batch_p * 0.0005, 1.0))))
+                    fl_pool_t = fl[idx_r].clamp(min=rl, max=l_rep) if r2_t is not None else None
+                    max_off_se = max(1, l_rep - rl + 1)
+                    k_valid_p = min(50, rl)
+                    acc_r1_t, acc_r2_t = [], []
+                    have_p = 0
+                    loops_p = 0
+                    while have_p < k_r and loops_p < max_lp:
+                        loops_p += 1
+                        if cdf_gpu is not None:
+                            p_idx = torch.searchsorted(
+                                cdf_gpu, torch.rand(batch_p, device=device, generator=gen), right=True
+                            ).clamp(max=n_rep - 1)
+                        else:
+                            p_idx = torch.randint(0, n_rep, (batch_p,), device=device, generator=gen)
+                        st_r = torch.rand(batch_p, device=device, generator=gen) < 0.5
+                        if r2_t is not None:
+                            assert fl_pool_t is not None
+                            fl_c = fl_pool_t[torch.randint(0, k_r, (batch_p,), device=device, generator=gen)]
+                            max_off = (l_rep - fl_c + 1).clamp(min=1)
+                            off_r = torch.floor(
+                                torch.rand(batch_p, device=device, generator=gen) * max_off.float()
+                            ).to(torch.long)
+                            end_r = off_r + fl_c - 1
+                        else:
+                            off_r = torch.randint(0, max_off_se, (batch_p,), device=device, generator=gen)
+                            end_r = off_r + rl - 1
+
+                        if p1_lut_gpu is not None and k_idx_gpu is not None:
+                            l_k = pool_gpu[p_idx.unsqueeze(1), off_r.unsqueeze(1) + k_idx_gpu.unsqueeze(0)]
+                            r_k = comp_lut[pool_gpu[p_idx.unsqueeze(1), end_r.unsqueeze(1) - k_idx_gpu.unsqueeze(0)].long()]
+                            b_k = torch.where(st_r.unsqueeze(1), l_k, r_k)
+                            if div_rate > 0.0:
+                                b_k = _diverge_tensor_gpu(b_k, div_rate)
+                            no_n = (b_k < 4).all(dim=1)
+                            if not no_n.any():
+                                continue
+                            p_idx, st_r, off_r, end_r, b_k = p_idx[no_n], st_r[no_n], off_r[no_n], end_r[no_n], b_k[no_n]
+                            ke = _encode_endk_torch(b_k, k_end_gpu)
+                            m1 = torch.rand(p_idx.numel(), device=device, generator=gen) < p1_lut_gpu[ke]
+                            if not m1.any():
+                                continue
+                            p_idx, st_r, off_r, end_r, b_k, ke = p_idx[m1], st_r[m1], off_r[m1], end_r[m1], b_k[m1], ke[m1]
+                        else:
+                            b_k = None
+                            ke = None
+
                         pos_l = off_r.unsqueeze(1) + r_idx.unsqueeze(0)
-                        pos_r = (off_r + fl_r - 1).unsqueeze(1) - r_idx.unsqueeze(0)
-                        left_r = pool_gpu[p_idx.unsqueeze(1), pos_l]
-                        right_r = comp_lut[pool_gpu[p_idx.unsqueeze(1), pos_r].long()]
-                        r1_rep = torch.where(st_r.unsqueeze(1), left_r, right_r)
-                        r2_rep = torch.where(st_r.unsqueeze(1), right_r, left_r)
-                    else:
-                        max_off = max(1, l_rep - rl + 1)
-                        off_r = torch.randint(0, max_off, (k_r,), device=device, generator=gen)
-                        pos_l = off_r.unsqueeze(1) + r_idx.unsqueeze(0)
-                        pos_r = (off_r + rl - 1).unsqueeze(1) - r_idx.unsqueeze(0)
-                        left_r = pool_gpu[p_idx.unsqueeze(1), pos_l]
-                        right_r = comp_lut[pool_gpu[p_idx.unsqueeze(1), pos_r].long()]
-                        r1_rep = torch.where(st_r.unsqueeze(1), left_r, right_r)
-                        r2_rep = None
+                        pos_r = end_r.unsqueeze(1) - r_idx.unsqueeze(0)
+                        left_s = pool_gpu[p_idx.unsqueeze(1), pos_l]
+                        right_s = comp_lut[pool_gpu[p_idx.unsqueeze(1), pos_r].long()]
+                        r1_s = torch.where(st_r.unsqueeze(1), left_s, right_s)
+                        r2_s = torch.where(st_r.unsqueeze(1), right_s, left_s) if r2_t is not None else None
+                        if div_rate > 0.0:
+                            if b_k is not None and k_end_gpu > 0:
+                                r1_s = r1_s.clone()
+                                r1_s[:, :k_end_gpu] = b_k
+                                r1_s[:, k_end_gpu:] = _diverge_tensor_gpu(r1_s[:, k_end_gpu:], div_rate)
+                            else:
+                                r1_s = _diverge_tensor_gpu(r1_s, div_rate)
+                            if r2_s is not None:
+                                r2_s = _diverge_tensor_gpu(r2_s, div_rate)
 
-                    if div_rate > 0.0:
-                        def _diverge_gpu(seq_r):
-                            dm = (torch.rand((k_r, rl), device=device, generator=gen) < div_rate) & (seq_r < 4)
-                            if dm.any():
-                                ud = torch.rand((k_r, rl), device=device, generator=gen)
-                                sl = seq_r.long()
-                                alt_d = torch.where(
-                                    ud < 0.67,
-                                    ti_lut[sl],
-                                    torch.where(ud < 0.835, tv1_lut[sl], tv2_lut[sl]),
-                                )
-                                seq_r = torch.where(dm, alt_d, seq_r)
-                            return seq_r
+                        ok_acgt = (r1_s[:, :k_valid_p] < 4).all(dim=1)
+                        if not ok_acgt.any():
+                            continue
+                        r1_s = r1_s[ok_acgt]
+                        if r2_s is not None:
+                            r2_s = r2_s[ok_acgt]
+                        if ke is not None:
+                            ke = ke[ok_acgt]
 
-                        r1_rep = _diverge_gpu(r1_rep)
-                        if r2_rep is not None:
-                            r2_rep = _diverge_gpu(r2_rep)
+                        if w_comp_gpu is not None:
+                            gb, cb = _comp_bin_torch(r1_s, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
+                            if comp_scale_gpu is not None and ke is not None:
+                                p2 = w_comp_gpu[gb, cb] * comp_scale_gpu[ke]
+                            else:
+                                assert w_comp_norm_gpu is not None
+                                p2 = w_comp_norm_gpu[gb, cb]
+                            m2 = torch.rand(r1_s.shape[0], device=device, generator=gen) < p2
+                            if not m2.any():
+                                continue
+                            r1_s = r1_s[m2]
+                            if r2_s is not None:
+                                r2_s = r2_s[m2]
 
-                    r1_t[idx_r] = r1_rep
-                    if r2_t is not None and r2_rep is not None:
-                        r2_t[idx_r] = r2_rep
+                        acc_r1_t.append(r1_s)
+                        if r2_s is not None:
+                            acc_r2_t.append(r2_s)
+                        have_p += int(r1_s.shape[0])
+
+                    if have_p < k_r:
+                        raise RuntimeError(
+                            f"GPU pool {label!r} rejection sampling exhausted loop budget ({loops_p}/{max_lp} loops): "
+                            f"accepted {have_p:,}/{k_r:,}. Refusing to emit unscored pool reads."
+                        )
+                    r1_t[idx_r] = torch.cat(acc_r1_t, dim=0)[:k_r]
+                    if r2_t is not None and acc_r2_t:
+                        r2_t[idx_r] = torch.cat(acc_r2_t, dim=0)[:k_r]
                     return r1_t, r2_t, mask
 
                 r1, r2, rep_m = _apply_pool_gpu(
-                    r1, r2, rep_pool_gpu, rep_cdf_gpu, rep_rate, div_rate=sat_div_rate
+                    r1, r2, rep_pool_gpu, rep_cdf_gpu, rep_rate, div_rate=sat_div_rate, label="repeat_pool"
                 )
                 r1, r2, _ = _apply_pool_gpu(
-                    r1, r2, low_mapq_pool_gpu, low_mapq_cdf_gpu, low_mapq_rate, div_rate=0.0, exclude_mask=rep_m
+                    r1, r2, low_mapq_pool_gpu, low_mapq_cdf_gpu, low_mapq_rate, div_rate=0.0, exclude_mask=rep_m, label="low_mapq_pool"
                 )
 
-                # Vectorized GPU 1-2bp indels (interior [6, rl-4) to preserve 5' end4 cleavage motif)
+                # Vectorized GPU 1-2bp indels (interior [7, rl-4) to preserve full 5' 7-mer 0..6)
                 def apply_indels_gpu(seq):
                     if indel_rate <= 0.0 or rl < 15:
                         return seq
@@ -2201,7 +3077,7 @@ class FastCfDNAEngine:
                     sub = seq[idx_i]
                     is_del = torch.rand(k, device=device, generator=gen) < 0.5
                     el = torch.where(torch.rand(k, device=device, generator=gen) < 0.82, 1, 2)
-                    pos = torch.randint(6, rl - 4, (k,), device=device, generator=gen)
+                    pos = torch.randint(7, rl - 4, (k,), device=device, generator=gen)
                     # Build shifted source index map for deletions & insertions in one vectorized gather!
                     cols = r_idx.unsqueeze(0)  # [1, rl]
                     p_u = pos.unsqueeze(1)
@@ -2254,26 +3130,116 @@ class FastCfDNAEngine:
                     pg_m = torch.rand(n, device=device, generator=gen) < polyg_rate
                     if pg_m.any():
                         if polyg_mode == "full":
+                            if acc_spec_gpu is not None:
+                                g50 = np.full((1, max(50, rl)), 2, dtype=np.uint8)
+                                if float(_eval_exact_weight_np(g50, acc_spec_gpu)[0]) <= 0.0:
+                                    raise RuntimeError(
+                                        "polyg_mode='full' (all-G) has zero acceptance weight under exact end/composition table; "
+                                        "refusing to emit unscored poly-G reads."
+                                    )
+                            else:
+                                n_unscored_gpu += int(pg_m.sum().item())
                             r1[pg_m, :] = 2
                             if r2 is not None:
                                 r2[pg_m, :] = 2
                         else:
-                            p_starts = torch.randint(max(1, rl // 2), max(2, rl - 4), (n,), device=device, generator=gen)
+                            lo_pg = max(k_end_gpu if acc_spec_gpu is not None else 1, rl // 2)
+                            hi_pg = max(lo_pg + 1, rl - 4)
+                            p_starts = torch.randint(lo_pg, hi_pg, (n,), device=device, generator=gen)
+                            if acc_spec_gpu is not None and acc_spec_gpu.w_comp is not None:
+                                # Re-accept any poly-G tail encroaching into <50 bp on CPU (tiny fraction <0.1%)
+                                idx_pg_np = torch.nonzero(pg_m, as_tuple=False).squeeze(1).cpu().numpy()
+                                ps_np = p_starts[pg_m].cpu().numpy()
+                                r1_pg_np = r1[pg_m, :50].cpu().numpy()
+                                wc_np = acc_spec_gpu.w_comp
+                                wc_max_np = acc_spec_gpu.w_comp_max
+                                rng_pg = np.random.default_rng(seed + start + 31337)
+                                max_try_pg = max(64, int(max_loops_cfg_gpu) if max_loops_cfg_gpu is not None else 256)
+                                for j_p in range(len(idx_pg_np)):
+                                    s0 = int(ps_np[j_p])
+                                    if s0 < 50:
+                                        ok_pg = False
+                                        for _ in range(max_try_pg):
+                                            cand = r1_pg_np[j_p : j_p + 1].copy()
+                                            if s0 < 50:
+                                                cand[0, s0:] = 2
+                                            gb_p, cb_p = _comp_bin_np(cand, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
+                                            w_c = float(wc_np[int(gb_p[0]), int(cb_p[0])])
+                                            if w_c > 0.0 and rng_pg.random() < (w_c / wc_max_np):
+                                                ok_pg = True
+                                                break
+                                            s0 = int(rng_pg.integers(lo_pg, hi_pg))
+                                            if s0 >= 50:
+                                                ok_pg = True
+                                                break
+                                        if not ok_pg:
+                                            raise RuntimeError(
+                                                "GPU Poly-G tail rejection sampling exhausted loop budget; refusing unscored read."
+                                            )
+                                        ps_np[j_p] = s0
+                                p_starts[pg_m] = torch.from_numpy(ps_np).to(device=device, dtype=torch.long)
                             pg1_mask = pg_m.unsqueeze(1) & (r_idx.unsqueeze(0) >= p_starts.unsqueeze(1))
                             r1 = torch.where(pg1_mask, torch.tensor(2, device=device, dtype=torch.uint8), r1)
                             if r2 is not None:
                                 pg2_mask = pg1_mask
                                 r2 = torch.where(pg2_mask, torch.tensor(2, device=device, dtype=torch.uint8), r2)
 
+                def _sample_unmapped_gpu(k_u: int):
+                    nonlocal n_unscored_gpu
+                    if acc_spec_gpu is None:
+                        n_unscored_gpu += k_u
+                        return _rand_human_dinuc_gpu(k_u, rl, device, gen, cond_cdf_t=dinuc_cdf_gpu)
+                    batch_u = min(500_000, max(32_768, k_u * 20))
+                    if max_loops_cfg_gpu is not None:
+                        max_lu = max(1, int(max_loops_cfg_gpu))
+                    else:
+                        max_lu = max(800, int(math.ceil(k_u / max(batch_u * 0.0005, 1.0))))
+                    acc_u = []
+                    have_u = 0
+                    loops_u = 0
+                    while have_u < k_u and loops_u < max_lu:
+                        loops_u += 1
+                        if p1_lut_gpu is not None and k_end_gpu > 0:
+                            pref = _rand_human_dinuc_gpu(batch_u, k_end_gpu, device, gen, cond_cdf_t=dinuc_cdf_gpu)
+                            ke = _encode_endk_torch(pref, k_end_gpu)
+                            m1 = torch.rand(batch_u, device=device, generator=gen) < p1_lut_gpu[ke]
+                            if not m1.any():
+                                continue
+                            pref_s, ke_s = pref[m1], ke[m1]
+                            tail = _rand_human_dinuc_continue_gpu(pref_s[:, -1], rl - k_end_gpu, device, gen, cond_cdf_t=dinuc_cdf_gpu)
+                            cand = torch.cat([pref_s, tail], dim=1)
+                            if w_comp_gpu is not None and comp_scale_gpu is not None:
+                                gb, cb = _comp_bin_torch(cand, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
+                                m2 = torch.rand(cand.shape[0], device=device, generator=gen) < (w_comp_gpu[gb, cb] * comp_scale_gpu[ke_s])
+                                if not m2.any():
+                                    continue
+                                cand = cand[m2]
+                        else:
+                            cand = _rand_human_dinuc_gpu(batch_u, rl, device, gen, cond_cdf_t=dinuc_cdf_gpu)
+                            assert w_comp_norm_gpu is not None
+                            gb, cb = _comp_bin_torch(cand, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
+                            m2 = torch.rand(cand.shape[0], device=device, generator=gen) < w_comp_norm_gpu[gb, cb]
+                            if not m2.any():
+                                continue
+                            cand = cand[m2]
+                        acc_u.append(cand)
+                        have_u += int(cand.shape[0])
+                    if have_u < k_u:
+                        raise RuntimeError(
+                            f"GPU unmapped rejection sampling exhausted loop budget ({loops_u}/{max_lu} loops): "
+                            f"accepted {have_u:,}/{k_u:,}. Refusing to emit unscored unmapped reads."
+                        )
+                    return torch.cat(acc_u, dim=0)[:k_u]
+
                 unmap_m = None
                 if unmapped_rate > 0.0:
                     unmap_m = torch.rand(n, device=device, generator=gen) < unmapped_rate
                     if unmap_m.any():
                         idx_u = torch.nonzero(unmap_m, as_tuple=False).squeeze(1)
-                        k_u = idx_u.numel()
-                        r1[idx_u] = _rand_human_dinuc_gpu(k_u, rl, device, gen, cond_cdf_t=dinuc_cdf_gpu)
+                        k_u = int(idx_u.numel())
+                        r1[idx_u] = _sample_unmapped_gpu(k_u)
                         if r2 is not None:
-                            r2[idx_u] = _rand_human_dinuc_gpu(k_u, rl, device, gen, cond_cdf_t=dinuc_cdf_gpu)
+                            r2[idx_u] = _sample_unmapped_gpu(k_u)
 
                 def synth_q_err_gpu(seq, q_mean, err_mult, sc_mask=None, pg_mask=None):
                     low_c = torch.rand(n, 1, device=device, generator=gen) < 0.12
@@ -2386,6 +3352,7 @@ class FastCfDNAEngine:
                         for fut in tr_futs:
                             ft.write(fut.result())
 
+        stats["n_unscored_reads"] = int(n_unscored_gpu)
         return stats
 
     def _run_cpu_fastq(
@@ -2488,6 +3455,7 @@ class FastCfDNAEngine:
             stats: Dict[str, Any] = {
                 "mean_fragment_length": round(mean_fl, 2),
                 "std_fragment_length": round(std_fl, 2),
+                "n_unscored_reads": int(sum(r[6] for r in mp_res)),
             }
             results = [(r[0], r[1], r[2], r[3]) for r in mp_res]
         else:
@@ -2517,10 +3485,6 @@ class FastCfDNAEngine:
             gpos_all, fl_all, st_all, cid_all, sb_all = (
                 gpos_all[perm], fl_all[perm], st_all[perm], cid_all[perm], sb_all[perm],
             )
-            stats = {
-                "mean_fragment_length": round(float(fl_all.mean()), 2),
-                "std_fragment_length": round(float(fl_all.std()), 2),
-            }
             eff_chunk = min(chunk_size, max(8192, n_fragments))
             tasks = []
             cid_blk = 0
@@ -2528,10 +3492,17 @@ class FastCfDNAEngine:
                 e0 = min(n_fragments, s0 + eff_chunk)
                 tasks.append((cid_blk, s0, gpos_all[s0:e0], fl_all[s0:e0], st_all[s0:e0], cid_all[s0:e0], sb_all[s0:e0]))
                 cid_blk += 1
+            local_counters: Dict[str, int] = {"n_unscored_reads": 0}
+            cfg_dict["_counters"] = local_counters
             global _CPU_W_GENOME, _CPU_W_CFG
             _CPU_W_GENOME = self.genome
             _CPU_W_CFG = cfg_dict
             results = [_cpu_worker_render_and_gz(t) for t in tasks]
+            stats = {
+                "mean_fragment_length": round(float(fl_all.mean()), 2),
+                "std_fragment_length": round(float(fl_all.std()), 2),
+                "n_unscored_reads": int(local_counters["n_unscored_reads"]),
+            }
 
         results.sort(key=lambda r: r[0])
         with open(r1_path, "wb") as f1:
@@ -2840,6 +3811,8 @@ class FastCfDNAEngine:
             gpos_all[perm], fl_all[perm], st_all[perm], cid_all[perm], sb_all[perm],
         )
 
+        local_counters: Dict[str, int] = {"n_unscored_reads": 0}
+        cfg_dict["_counters"] = local_counters
         eff_chunk = min(chunk_size, max(8192, n_fragments))
         r1_parts: List[np.ndarray] = []
         cid_blk = 0
@@ -2857,7 +3830,7 @@ class FastCfDNAEngine:
         pos0 = None
         if sort_by_coord:
             chrom_ids, pos0 = self.genome.locate(gpos_all)
-        return extract_features_from_rendered(
+        feat_out = extract_features_from_rendered(
             r1_k,
             strand=st_all,
             chrom_ids=chrom_ids,
@@ -2867,3 +3840,5 @@ class FastCfDNAEngine:
             sort_by_coord=sort_by_coord,
             compute_strand_split=compute_strand_split,
         )
+        feat_out["n_unscored_reads"] = int(local_counters["n_unscored_reads"])
+        return feat_out

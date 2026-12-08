@@ -75,6 +75,20 @@ _HUMAN_PI = _HUMAN_DINUC_JOINT.sum(axis=1)
 _HUMAN_PI_CDF_NP = np.array([0.295, 0.500, 0.705, 1.000], dtype=np.float32)
 _HUMAN_COND_CDF_NP = np.cumsum(_HUMAN_DINUC_JOINT / _HUMAN_PI[:, None], axis=1).astype(np.float32)
 _HUMAN_COND_CDF_NP[:, -1] = 1.0
+_T_EXACT_NP = np.diff(np.concatenate([np.zeros((4, 1)), _HUMAN_COND_CDF_NP.astype(np.float64)], axis=1), axis=1)
+_K4_IDX_NP = np.arange(256, dtype=np.int64)
+_B0_4_NP = (_K4_IDX_NP >> 6) & 3
+_B1_4_NP = (_K4_IDX_NP >> 4) & 3
+_B2_4_NP = (_K4_IDX_NP >> 2) & 3
+_B3_4_NP = _K4_IDX_NP & 3
+_P4_NP = (
+    _T_EXACT_NP[:, _B0_4_NP]
+    * _T_EXACT_NP[_B0_4_NP, _B1_4_NP][None, :]
+    * _T_EXACT_NP[_B1_4_NP, _B2_4_NP][None, :]
+    * _T_EXACT_NP[_B2_4_NP, _B3_4_NP][None, :]
+)
+_HUMAN_COND4_CDF_NP = np.cumsum(_P4_NP, axis=1).astype(np.float64)
+_HUMAN_COND4_CDF_NP[:, -1] = 1.0
 
 
 def _rand_human_dinuc_np(n_rows: int, n_cols: int, rng: np.random.Generator) -> np.ndarray:
@@ -120,46 +134,59 @@ def _rand_human_dinuc_continue_np(prev_base: np.ndarray, n_cols: int, rng: np.ra
     return out
 
 
-def _rand_human_dinuc_gpu(n_rows: int, n_cols: int, device, gen, cond_cdf_t=None):
+def _rand_human_dinuc_gpu(n_rows: int, n_cols: int, device, gen, cond_cdf_t=None, cond4_cdf_t=None):
     """Generate `[n_rows, n_cols]` uint8 bases on GPU from the CpG-depleted human Markov-1 model."""
     if n_rows <= 0 or n_cols <= 0:
         return torch.empty((n_rows, n_cols), device=device, dtype=torch.uint8)
+    if cond4_cdf_t is None and cond_cdf_t is None and n_cols > 4:
+        cond4_cdf_t = torch.from_numpy(_HUMAN_COND4_CDF_NP).to(device=device)
     if cond_cdf_t is None:
         cond_cdf_t = torch.from_numpy(_HUMAN_COND_CDF_NP).to(device=device)
-    u = torch.rand((n_rows, n_cols), device=device, generator=gen)
     out = torch.empty((n_rows, n_cols), device=device, dtype=torch.uint8)
-    u0 = u[:, 0]
+    u0 = torch.rand((n_rows,), device=device, generator=gen)
     out[:, 0] = (u0 >= 0.295).to(torch.uint8) + (u0 >= 0.500).to(torch.uint8) + (u0 >= 0.705).to(torch.uint8)
-    for j in range(1, n_cols):
-        cdf = cond_cdf_t[out[:, j - 1].long()]
-        uj = u[:, j]
-        out[:, j] = (
-            (uj >= cdf[:, 0]).to(torch.uint8)
-            + (uj >= cdf[:, 1]).to(torch.uint8)
-            + (uj >= cdf[:, 2]).to(torch.uint8)
+    if n_cols > 1:
+        out[:, 1:] = _rand_human_dinuc_continue_gpu(
+            out[:, 0], n_cols - 1, device, gen, cond_cdf_t=cond_cdf_t, cond4_cdf_t=cond4_cdf_t
         )
     return out
 
 
-def _rand_human_dinuc_continue_gpu(prev_base, n_cols: int, device, gen, cond_cdf_t=None):
+def _rand_human_dinuc_continue_gpu(prev_base, n_cols: int, device, gen, cond_cdf_t=None, cond4_cdf_t=None):
     """Continue human Markov-1 chain on GPU for `n_cols` bases from `prev_base` `[N]`."""
     n_rows = int(prev_base.numel())
     if n_rows <= 0 or n_cols <= 0:
         return torch.empty((n_rows, n_cols), device=device, dtype=torch.uint8)
-    if cond_cdf_t is None:
-        cond_cdf_t = torch.from_numpy(_HUMAN_COND_CDF_NP).to(device=device)
-    u = torch.rand((n_rows, n_cols), device=device, generator=gen)
+    if cond4_cdf_t is None and cond_cdf_t is None and n_cols >= 4:
+        cond4_cdf_t = torch.from_numpy(_HUMAN_COND4_CDF_NP).to(device=device)
     out = torch.empty((n_rows, n_cols), device=device, dtype=torch.uint8)
     cur = prev_base
-    for j in range(n_cols):
-        cdf = cond_cdf_t[cur.long()]
-        uj = u[:, j]
-        cur = (
-            (uj >= cdf[:, 0]).to(torch.uint8)
-            + (uj >= cdf[:, 1]).to(torch.uint8)
-            + (uj >= cdf[:, 2]).to(torch.uint8)
-        )
-        out[:, j] = cur
+    col = 0
+    if cond4_cdf_t is not None and n_cols >= 4:
+        n_steps4 = n_cols // 4
+        u4 = torch.rand((n_steps4, n_rows, 1), device=device, generator=gen, dtype=torch.float64)
+        for s in range(n_steps4):
+            k4 = torch.searchsorted(cond4_cdf_t[cur.long()], u4[s], right=True).squeeze(1).clamp(max=255)
+            out[:, col] = ((k4 >> 6) & 3).to(torch.uint8)
+            out[:, col + 1] = ((k4 >> 4) & 3).to(torch.uint8)
+            out[:, col + 2] = ((k4 >> 2) & 3).to(torch.uint8)
+            cur = (k4 & 3).to(torch.uint8)
+            out[:, col + 3] = cur
+            col += 4
+    rem = n_cols - col
+    if rem > 0:
+        if cond_cdf_t is None:
+            cond_cdf_t = torch.from_numpy(_HUMAN_COND_CDF_NP).to(device=device)
+        u = torch.rand((n_rows, rem), device=device, generator=gen)
+        for j in range(rem):
+            cdf = cond_cdf_t[cur.long()]
+            uj = u[:, j]
+            cur = (
+                (uj >= cdf[:, 0]).to(torch.uint8)
+                + (uj >= cdf[:, 1]).to(torch.uint8)
+                + (uj >= cdf[:, 2]).to(torch.uint8)
+            )
+            out[:, col + j] = cur
     return out
 
 
@@ -1053,8 +1080,15 @@ def _apply_snps_and_denom_torch(
     b_end_t=None,
     b_body_t=None,
     k_end_split: int = 0,
+    b_r0_t=None,
+    b_r1_t=None,
+    b_r2_t=None,
+    b_r3_t=None,
+    k_r0: int = 0,
+    k_r1: int = 0,
+    k_r2: int = 0,
 ):
-    """GPU PyTorch twin of `_apply_snps_and_denom_np` (with optional exact per-SNP `(b_end, b_body)` bounds)."""
+    """GPU PyTorch twin of `_apply_snps_and_denom_np` (with optional exact per-SNP 2- or 4-region bounds)."""
     device = x_kv.device
     m = int(snp_pos_t.numel())
     n = int(p5.numel())
@@ -1066,7 +1100,13 @@ def _apply_snps_and_denom_torch(
     lo = torch.where(st, p5, p5 - (k - 1))
     hi = torch.where(st, p5 + (k - 1), p5)
     idx0 = torch.searchsorted(snp_pos_t, lo, right=False)
-    use_split_b = (b_end_t is not None) and (b_body_t is not None)
+    use_4reg = (
+        b_r0_t is not None
+        and b_r1_t is not None
+        and b_r2_t is not None
+        and b_r3_t is not None
+    )
+    use_split_b = (not use_4reg) and (b_end_t is not None) and (b_body_t is not None)
     r = 0
     while True:
         idx = idx0 + r
@@ -1082,7 +1122,14 @@ def _apply_snps_and_denom_torch(
         g = snp_pos_t[idx_a]
         alt_p = snp_alt_t[idx_a]
         j = torch.where(st[ai], g - p5[ai], p5[ai] - g)
-        if use_split_b:
+        if use_4reg:
+            b_hit = torch.where(
+                j < k_r0,
+                b_r0_t[idx_a],
+                torch.where(j < k_r1, b_r1_t[idx_a], torch.where(j < k_r2, b_r2_t[idx_a], b_r3_t[idx_a])),
+            )
+            denom[ai] = denom[ai] + b_hit
+        elif use_split_b:
             denom[ai] = denom[ai] + torch.where(j < k_end_split, b_end_t[idx_a], b_body_t[idx_a])
         else:
             denom[ai] = denom[ai] + rho_snp_max_t[idx_a]
@@ -1099,6 +1146,150 @@ def _apply_snps_and_denom_torch(
                 x_kv[ai_n, j_n] = torch.where(st[ai_n], ap_n, comp_lut[ap_n.long()])
         r += 1
     return denom
+
+
+def _fuse_acc_spec_np(acc_spec: _ExactAcceptanceSpec) -> Dict[str, Any]:
+    """Pre-fuse base weights and per-sample physical tilts into single-pass NumPy arrays."""
+    k_end = int(acc_spec.k_end)
+    we_f_np = acc_spec.w_end_base.astype(np.float64).copy() if acc_spec.w_end_base is not None else None
+    k_end_f = k_end
+    if acc_spec.r_end7_lut is not None and k_end == 7:
+        r7 = acc_spec.r_end7_lut.astype(np.float64)
+        we_f_np = r7.copy() if we_f_np is None else (we_f_np * r7)
+    elif acc_spec.r_end4_lut is not None:
+        r4 = acc_spec.r_end4_lut.astype(np.float64)
+        if we_f_np is not None and k_end == 7:
+            we_f_np = we_f_np * r4[np.arange(16384, dtype=np.int32) >> 6]
+        elif we_f_np is not None and k_end == 6:
+            we_f_np = we_f_np * r4[np.arange(4096, dtype=np.int32) >> 4]
+        else:
+            we_f_np = r4.copy()
+            k_end_f = 4
+
+    wc_b_np = acc_spec.w_comp_base if acc_spec.w_comp_base is not None else acc_spec.w_comp
+    wc_f_np = wc_b_np.astype(np.float64).copy() if wc_b_np is not None else None
+    if acc_spec.r_comp_lut is not None:
+        rc_np = acc_spec.r_comp_lut.astype(np.float64)
+        wc_f_np = rc_np.copy() if wc_f_np is None else (wc_f_np * rc_np)
+
+    fl_b_np = acc_spec.flank_log_base if acc_spec.flank_log_base is not None else acc_spec.flank_log_weights
+    fd_b_np = acc_spec.flank_dinuc_base if acc_spec.flank_dinuc_base is not None else acc_spec.flank_dinuc_log_weights
+    ik4_b_np = acc_spec.interior_kmer4_base
+    hp_b_np = acc_spec.hp_log_base
+
+    def _add_pad_rows(a: Optional[np.ndarray], b: Optional[np.ndarray]) -> Optional[np.ndarray]:
+        if a is None and b is None:
+            return None
+        if a is None:
+            return np.asarray(b, dtype=np.float64).copy()
+        if b is None:
+            return np.asarray(a, dtype=np.float64).copy()
+        aa = np.asarray(a, dtype=np.float64)
+        bb = np.asarray(b, dtype=np.float64)
+        L = max(aa.shape[0], bb.shape[0])
+        out = np.zeros((L, aa.shape[1]), dtype=np.float64)
+        out[: aa.shape[0]] += aa
+        out[: bb.shape[0]] += bb
+        return out
+
+    fl_f_np = _add_pad_rows(fl_b_np, acc_spec.delta_flank_log)
+    dn_f_np = _add_pad_rows(fd_b_np, acc_spec.delta_dinuc_log)
+    ik4_f_np = None
+    if ik4_b_np is not None or acc_spec.delta_ik4_log is not None:
+        ik4_f_np = np.zeros(256, dtype=np.float64)
+        if ik4_b_np is not None:
+            ik4_f_np += np.asarray(ik4_b_np, dtype=np.float64).reshape(256)
+        if acc_spec.delta_ik4_log is not None:
+            ik4_f_np += np.asarray(acc_spec.delta_ik4_log, dtype=np.float64).reshape(256)
+    hp_f_np = None
+    if hp_b_np is not None or acc_spec.delta_hp_log is not None:
+        hp_f_np = np.zeros(2, dtype=np.float64)
+        if hp_b_np is not None:
+            hp_f_np += np.asarray(hp_b_np, dtype=np.float64).reshape(2)
+        if acc_spec.delta_hp_log is not None:
+            hp_f_np += np.asarray(acc_spec.delta_hp_log, dtype=np.float64).reshape(2)
+
+    return {
+        "k_end_f": k_end_f,
+        "we_f_np": we_f_np,
+        "wc_b_np": wc_b_np,
+        "wc_f_np": wc_f_np,
+        "wc_fused_max": float(wc_f_np.max()) if wc_f_np is not None else 1.0,
+        "fl_b_np": fl_b_np,
+        "fd_b_np": fd_b_np,
+        "ik4_b_np": ik4_b_np,
+        "hp_b_np": hp_b_np,
+        "fl_f_np": fl_f_np,
+        "dn_f_np": dn_f_np,
+        "ik4_f_np": ik4_f_np,
+        "hp_f_np": hp_f_np,
+        "d_log_shift": float(acc_spec.delta_flank_max + acc_spec.delta_ik4_max + acc_spec.delta_hp_max),
+    }
+
+
+def _build_4reg_luts_np(
+    wc_b_np: np.ndarray,
+    gc_min: int,
+    cpg_max: int,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Build exact `(3, 3, ng, ng, nc)` 1-bp GCxCpG ratio-max LUT and `(ng, ng, nc)` value-max LUT."""
+    ng, nc = wc_b_np.shape
+    wc_f = np.asarray(wc_b_np, dtype=np.float64)
+    rc_pt = np.zeros((3, 3, ng, nc), dtype=np.float64)
+    for gi in range(ng):
+        g_up = 50 if gi == ng - 1 else (gc_min + gi)
+        for ci in range(nc):
+            if 2 * ci > g_up:
+                continue
+            v0 = float(wc_f[gi, ci])
+            for dg in (-1, 0, 1):
+                gi2_cands = []
+                g_step = gi + dg
+                if 0 <= g_step < ng:
+                    gi2_cands.append(g_step)
+                if (gi == 0 and gc_min > 0 and dg != 0) or (gi == ng - 1 and dg != 0):
+                    gi2_cands.append(gi)
+                if not gi2_cands:
+                    continue
+                for dc in (-1, 0, 1):
+                    ci2_cands = []
+                    c_step = ci + dc
+                    if 0 <= c_step < nc:
+                        ci2_cands.append(c_step)
+                    if ci == nc - 1 and dc != 0:
+                        ci2_cands.append(ci)
+                    if not ci2_cands:
+                        continue
+                    for gi2 in gi2_cands:
+                        g2_up = 50 if gi2 == ng - 1 else (gc_min + gi2)
+                        for ci2 in ci2_cands:
+                            if 2 * ci2 > g2_up:
+                                continue
+                            v1 = float(wc_f[gi2, ci2])
+                            if v1 > 0.0:
+                                if v0 <= 0.0:
+                                    rc_pt[dg + 1, dc + 1, gi, ci] = np.inf
+                                else:
+                                    r = v1 / v0
+                                    if r > rc_pt[dg + 1, dc + 1, gi, ci]:
+                                        rc_pt[dg + 1, dc + 1, gi, ci] = r
+
+    rc_lut = np.zeros((3, 3, ng, ng, nc), dtype=np.float32)
+    for d_idx in range(9):
+        dg_i, dc_i = divmod(d_idx, 3)
+        pt = rc_pt[dg_i, dc_i]
+        for g_lo in range(ng):
+            cum_g = np.maximum.accumulate(pt[g_lo:, :], axis=0)
+            cum_gc = np.maximum.accumulate(cum_g, axis=1)
+            rc_lut[dg_i, dc_i, g_lo, g_lo:, :] = cum_gc.astype(np.float32)
+
+    wc_lut = np.zeros((ng, ng, nc), dtype=np.float32)
+    for g_lo in range(ng):
+        cum_g = np.maximum.accumulate(wc_f[g_lo:, :], axis=0)
+        cum_gc = np.maximum.accumulate(cum_g, axis=1)
+        wc_lut[g_lo, g_lo:, :] = cum_gc.astype(np.float32)
+
+    return rc_lut, wc_lut
 
 
 def _cpu_worker_init(npy_path: str, meta_dict: Dict[str, Any], cfg_dict: Dict[str, Any]):
@@ -1225,6 +1416,152 @@ def _sample_accepted_unmapped_np(
     return np.vstack(acc_parts)[:k_u], 0
 
 
+def _normalize_polyg_early_probs(start_probs: np.ndarray) -> np.ndarray:
+    probs = np.asarray(start_probs, dtype=np.float64).reshape(-1)
+    if len(probs) == 0 or float(probs.sum()) <= 0.0:
+        probs = np.array([0.22, 0.48, 0.10, 0.09, 0.07, 0.04], dtype=np.float64)
+    probs = np.maximum(probs, 0.0)
+    return probs / float(probs.sum())
+
+
+def _compute_polyg_early_w_max(
+    rl: int,
+    n_s: int,
+    acc_spec: _ExactAcceptanceSpec,
+    mode: str,
+) -> float:
+    """Compute exact tight upper bound `w_max_local <= acc_spec.w_max_true` over reachable early poly-G support."""
+    w_true = float(acc_spec.w_max_true)
+    if acc_spec.w_end is None and acc_spec.w_comp is None and not acc_spec.has_flank:
+        return w_true
+    kv = min(rl, acc_spec.k_valid)
+    w50 = min(50, rl)
+    k_end = int(acc_spec.k_end)
+    fl = acc_spec.flank_log_weights[:kv] if acc_spec.flank_log_weights is not None else None
+    dn = acc_spec.flank_dinuc_log_weights[: max(0, kv - 1)] if acc_spec.flank_dinuc_log_weights is not None else None
+    ik4 = acc_spec.interior_kmer4_log_weights
+    hp = acc_spec.hp_log_weights
+    is_scatter = str(mode) == "scatter"
+
+    if is_scatter:
+        k_max = min(max(0, n_s - 1), w50)
+        if acc_spec.w_end is not None and k_end > 0:
+            idx = np.arange(4 ** k_end, dtype=np.int32)
+            no_c = np.ones(len(idx), dtype=bool)
+            n_non_g = np.zeros(len(idx), dtype=np.int32)
+            for j in range(k_end):
+                b = (idx >> (2 * (k_end - 1 - j))) & 3
+                no_c &= (b != 1)
+                n_non_g += (b != 2).astype(np.int32)
+            reach_e = no_c & (n_non_g <= k_max)
+            w_end_m = float(acc_spec.w_end[reach_e].max()) if np.any(reach_e) else 0.0
+        else:
+            w_end_m = 1.0
+
+        if acc_spec.w_comp is not None and kv >= 50:
+            gb_lo = int(np.clip(max(0, w50 - k_max), acc_spec.gc_min, acc_spec.gc_max)) - acc_spec.gc_min
+            gb_hi = int(np.clip(w50, acc_spec.gc_min, acc_spec.gc_max)) - acc_spec.gc_min
+            w_comp_m = float(acc_spec.w_comp[gb_lo : gb_hi + 1, 0].max())
+        else:
+            w_comp_m = 1.0
+
+        from .end_model import eval_flank_logw_np
+
+        g_all = np.full((1, kv), 2, dtype=np.uint8)
+        L_g = float(
+            eval_flank_logw_np(
+                g_all, fl, dn, k_end=k_end, interior_kmer4_log_weights=ik4, hp_log_weights=None
+            )[0]
+        )
+        k_body = min(k_max, max(0, w50 - k_end))
+        k_dn = min(k_max, max(0, w50 - max(0, k_end - 1)))
+
+        dL_fl = 0.0
+        if fl is not None and k_body > 0:
+            p_fl_hi = min(w50, kv, int(fl.shape[0]))
+            if p_fl_hi > k_end:
+                fl_sub = fl[k_end:p_fl_hi]
+                pos_gain = np.maximum(0.0, np.maximum(fl_sub[:, 0] - fl_sub[:, 2], fl_sub[:, 3] - fl_sub[:, 2]))
+                k_take = min(k_body, len(pos_gain))
+                dL_fl = float(np.sort(pos_gain)[-k_take:].sum())
+
+        dL_dn = 0.0
+        if dn is not None and k_dn > 0:
+            p_dn_lo = max(0, k_end - 1)
+            p_dn_hi = min(w50, int(dn.shape[0]))
+            if p_dn_hi > p_dn_lo:
+                agt_dn = np.array([a * 4 + b for a in (0, 2, 3) for b in (0, 2, 3)], dtype=np.int32)
+                max_gain_dn = float(np.maximum(0.0, dn[p_dn_lo:p_dn_hi, agt_dn] - dn[p_dn_lo:p_dn_hi, 10:11]).max())
+                dL_dn = 2.0 * float(k_dn) * max_gain_dn
+
+        dL_k4 = 0.0
+        if ik4 is not None and min(50, kv) >= k_end + 4 and k_body > 0:
+            k4_idx = np.arange(256, dtype=np.int32)
+            agt4 = (
+                (((k4_idx >> 6) & 3) != 1)
+                & (((k4_idx >> 4) & 3) != 1)
+                & (((k4_idx >> 2) & 3) != 1)
+                & ((k4_idx & 3) != 1)
+            )
+            dL_k4 = 4.0 * float(k_body) * float(np.maximum(0.0, ik4[agt4] - ik4[170]).max())
+
+        dL_hp = 0.0
+        if hp is not None and len(hp) >= 2:
+            dL_hp = float(max(0.0, float(hp[0]), float(hp[0] + hp[1])))
+
+        return min(w_true, w_end_m * w_comp_m * math.exp(L_g + dL_fl + dL_dn + dL_k4 + dL_hp) * 1.001)
+
+    if n_s <= 6:
+        if acc_spec.w_end is not None and k_end > 0:
+            idx = np.arange(4 ** k_end, dtype=np.int32)
+            reach_e = np.ones(len(idx), dtype=bool)
+            for j in range(max(0, n_s - 1), k_end):
+                b = (idx >> (2 * (k_end - 1 - j))) & 3
+                reach_e &= (b == 2)
+            w_end_m = float(acc_spec.w_end[reach_e].max()) if np.any(reach_e) else 0.0
+        else:
+            w_end_m = 1.0
+
+        if acc_spec.w_comp is not None and kv >= 50:
+            gb_lo = int(np.clip(max(0, w50 - (n_s - 1)), acc_spec.gc_min, acc_spec.gc_max)) - acc_spec.gc_min
+            gb_hi = int(np.clip(w50, acc_spec.gc_min, acc_spec.gc_max)) - acc_spec.gc_min
+            cb_hi = min(acc_spec.cpg_max, n_s // 2)
+            w_comp_m = float(acc_spec.w_comp[gb_lo : gb_hi + 1, : cb_hi + 1].max())
+        else:
+            w_comp_m = 1.0
+
+        from .end_model import eval_flank_logw_np
+
+        g_all = np.full((1, kv), 2, dtype=np.uint8)
+        L_g = float(
+            eval_flank_logw_np(
+                g_all, fl, dn, k_end=k_end, interior_kmer4_log_weights=ik4, hp_log_weights=None
+            )[0]
+        )
+        k_mut = max(0, min(n_s - 1, w50) - k_end)
+        dL_fl = 0.0
+        if fl is not None and k_mut > 0:
+            p_fl_hi = min(n_s - 1, kv, int(fl.shape[0]))
+            if p_fl_hi > k_end:
+                fl_sub = fl[k_end:p_fl_hi]
+                dL_fl = float(np.maximum(0.0, fl_sub.max(axis=1) - fl_sub[:, 2]).sum())
+        dL_dn = 0.0
+        if dn is not None:
+            p_dn_lo = max(0, k_end - 1)
+            p_dn_hi = min(n_s - 1, int(dn.shape[0]))
+            if p_dn_hi > p_dn_lo:
+                dL_dn = float(np.maximum(0.0, dn[p_dn_lo:p_dn_hi].max(axis=1) - dn[p_dn_lo:p_dn_hi, 10]).sum())
+        dL_k4 = 0.0
+        if ik4 is not None and min(50, kv) >= k_end + 4 and k_mut > 0:
+            dL_k4 = 4.0 * float(k_mut) * float(np.maximum(0.0, ik4 - ik4[170]).max())
+        dL_hp = 0.0
+        if hp is not None and len(hp) >= 2:
+            dL_hp = float(max(0.0, float(hp[0]), float(hp[0] + hp[1])))
+        return min(w_true, w_end_m * w_comp_m * math.exp(L_g + dL_fl + dL_dn + dL_k4 + dL_hp) * 1.001)
+
+    return w_true
+
+
 def _sample_polyg_early_np(
     k_ep: int,
     rl: int,
@@ -1233,6 +1570,7 @@ def _sample_polyg_early_np(
     rng: np.random.Generator,
     max_loops_cfg: Optional[int] = None,
     mode: str = "prefix",
+    w_max_local: Optional[float] = None,
 ) -> Tuple[np.ndarray, np.ndarray, int]:
     """Sample `k_ep` early-onset NextSeq empty-cluster poly-G reads under exact `W(x)/W_max_true`.
 
@@ -1242,11 +1580,7 @@ def _sample_polyg_early_np(
       errors across bases `0..min(50, rl)-1` (exact `gc = 50 - k`, zero prefix `CGGG` artifact, full-read low-Q).
     When `acc_spec` is active, every emitted read is scored under exact `W(x)/W_max_true` (0 unscored).
     """
-    probs = np.asarray(start_probs, dtype=np.float64).reshape(-1)
-    if len(probs) == 0 or float(probs.sum()) <= 0.0:
-        probs = np.array([0.22, 0.48, 0.10, 0.09, 0.07, 0.04], dtype=np.float64)
-    probs = np.maximum(probs, 0.0)
-    probs = probs / float(probs.sum())
+    probs = _normalize_polyg_early_probs(start_probs)
     cdf = np.cumsum(probs)
     n_s = len(probs)
     pos_grid = np.arange(rl, dtype=np.int64)[None, :]
@@ -1277,7 +1611,10 @@ def _sample_polyg_early_np(
         return out, s_out, k_ep
 
     kv = min(rl, acc_spec.k_valid)
-    batch = max(512, min(65_536, k_ep * 48))
+    if w_max_local is None:
+        w_max_local = _compute_polyg_early_w_max(rl, n_s, acc_spec, mode)
+    w_denom = float(w_max_local)
+    batch = max(64, min(65_536, k_ep * 8)) if (w_denom < 0.25 * acc_spec.w_max_true) else max(512, min(65_536, k_ep * 48))
     max_loops = max(64, int(max_loops_cfg)) if max_loops_cfg is not None else 512
     acc_seqs: List[np.ndarray] = []
     acc_s: List[np.ndarray] = []
@@ -1286,7 +1623,17 @@ def _sample_polyg_early_np(
         s_b = np.clip(np.searchsorted(cdf, rng.random(batch), side="right"), 0, n_s - 1)
         cand, s_out_b = _build_cand(s_b)
         w = _eval_exact_weight_np(cand[:, :kv], acc_spec)
-        keep = (w > 0.0) & (rng.random(batch) < (w / acc_spec.w_max_true))
+        if w_denom > 0.0 and float(w.max()) > w_denom * 1.00001:
+            raise AssertionError(
+                f"_sample_polyg_early_np bound violated: w.max()={float(w.max()):.6g} > w_max_local={w_denom:.6g}"
+            )
+        if w_denom <= 0.0:
+            if float(w.max()) > 0.0:
+                raise AssertionError(
+                    f"_sample_polyg_early_np bound violated: w.max()={float(w.max()):.6g} > w_max_local=0"
+                )
+            break
+        keep = (w > 0.0) & (rng.random(batch) < (w / w_denom))
         if keep.any():
             acc_seqs.append(cand[keep])
             acc_s.append(s_out_b[keep])
@@ -2100,6 +2447,7 @@ class FastCfDNAEngine:
         self._block_max_cache: Dict[str, Tuple[np.ndarray, int, Dict[str, Any]]] = {}
         self._block_max_gpu_cache: Dict[str, Any] = {}
         self._pool_row_max_cache: Dict[str, Tuple[np.ndarray, Any]] = {}
+        self._snp_s1_cache: Dict[Tuple[Any, ...], Tuple[Any, ...]] = {}
         if self.backend == "cuda":
             self.device = torch.device(device if device is not None else "cuda:0")
             # Transfer flat uint8 genome once into GPU VRAM (~3.1 GB for hg38, fits easily on >=8GB GPUs)
@@ -2644,6 +2992,16 @@ class FastCfDNAEngine:
                         if not m2.any():
                             continue
                         s1_p5, s1_st = s1_p5[m2], s1_st[m2]
+                    if c_have + len(s1_p5) > n_u_copy:
+                        need_rem = n_u_copy - c_have
+                        if len(acc_p5_parts) > 1:
+                            # Randomly subsample across [S0, S1] so final-batch slicing never truncates Stratum 1!
+                            perm_rem = rng.permutation(len(s1_p5))[:need_rem]
+                            s1_p5 = s1_p5[perm_rem]
+                            s1_st = s1_st[perm_rem]
+                        else:
+                            s1_p5 = s1_p5[:need_rem]
+                            s1_st = s1_st[:need_rem]
                     c_pos.append(s1_p5)
                     c_st.append(s1_st)
                     c_have += len(s1_p5)
@@ -3469,72 +3827,26 @@ class FastCfDNAEngine:
             from .end_model import viterbi_max_kmer4_np
 
             # Pre-fuse base weights and per-sample physical tilts ONCE per sample for 100% exact single-pass scoring
-            we_f_np = acc_spec.w_end_base.astype(np.float64).copy() if acc_spec.w_end_base is not None else None
-            k_end_f = int(k_end)
-            if acc_spec.r_end7_lut is not None and k_end == 7:
-                r7 = acc_spec.r_end7_lut.astype(np.float64)
-                we_f_np = r7.copy() if we_f_np is None else (we_f_np * r7)
-            elif acc_spec.r_end4_lut is not None:
-                r4 = acc_spec.r_end4_lut.astype(np.float64)
-                if we_f_np is not None and k_end == 7:
-                    we_f_np = we_f_np * r4[np.arange(16384, dtype=np.int32) >> 6]
-                elif we_f_np is not None and k_end == 6:
-                    we_f_np = we_f_np * r4[np.arange(4096, dtype=np.int32) >> 4]
-                else:
-                    we_f_np = r4.copy()
-                    k_end_f = 4
+            fused = _fuse_acc_spec_np(acc_spec)
+            k_end_f = int(fused["k_end_f"])
             we_fused_t = (
-                torch.from_numpy(we_f_np.astype(np.float32)).to(device=device)
-                if we_f_np is not None
+                torch.from_numpy(fused["we_f_np"].astype(np.float32)).to(device=device)
+                if fused["we_f_np"] is not None
                 else None
             )
             pos_idx_kef_t = (
                 torch.arange(k_end_f, device=device, dtype=torch.long) if (we_fused_t is not None and k_end_f > 0) else None
             )
-
-            wc_f_np = wc_b_np.astype(np.float64).copy() if wc_b_np is not None else None
-            if acc_spec.r_comp_lut is not None:
-                rc_np = acc_spec.r_comp_lut.astype(np.float64)
-                wc_f_np = rc_np.copy() if wc_f_np is None else (wc_f_np * rc_np)
             wc_fused_t = (
-                torch.from_numpy(wc_f_np.astype(np.float32)).to(device=device)
-                if wc_f_np is not None
+                torch.from_numpy(fused["wc_f_np"].astype(np.float32)).to(device=device)
+                if fused["wc_f_np"] is not None
                 else None
             )
-            wc_fused_max = float(wc_f_np.max()) if wc_f_np is not None else 1.0
-
-            def _add_pad_rows(a: Optional[np.ndarray], b: Optional[np.ndarray]) -> Optional[np.ndarray]:
-                if a is None and b is None:
-                    return None
-                if a is None:
-                    return np.asarray(b, dtype=np.float64).copy()
-                if b is None:
-                    return np.asarray(a, dtype=np.float64).copy()
-                aa = np.asarray(a, dtype=np.float64)
-                bb = np.asarray(b, dtype=np.float64)
-                L = max(aa.shape[0], bb.shape[0])
-                out = np.zeros((L, aa.shape[1]), dtype=np.float64)
-                out[: aa.shape[0]] += aa
-                out[: bb.shape[0]] += bb
-                return out
-
-            fl_f_np = _add_pad_rows(fl_b_np, acc_spec.delta_flank_log)
-            dn_f_np = _add_pad_rows(fd_b_np, acc_spec.delta_dinuc_log)
-            ik4_f_np = None
-            if ik4_b_np is not None or acc_spec.delta_ik4_log is not None:
-                ik4_f_np = np.zeros(256, dtype=np.float64)
-                if ik4_b_np is not None:
-                    ik4_f_np += np.asarray(ik4_b_np, dtype=np.float64).reshape(256)
-                if acc_spec.delta_ik4_log is not None:
-                    ik4_f_np += np.asarray(acc_spec.delta_ik4_log, dtype=np.float64).reshape(256)
-            hp_f_np = None
-            if hp_b_np is not None or acc_spec.delta_hp_log is not None:
-                hp_f_np = np.zeros(2, dtype=np.float64)
-                if hp_b_np is not None:
-                    hp_f_np += np.asarray(hp_b_np, dtype=np.float64).reshape(2)
-                if acc_spec.delta_hp_log is not None:
-                    hp_f_np += np.asarray(acc_spec.delta_hp_log, dtype=np.float64).reshape(2)
-
+            wc_fused_max = float(fused["wc_fused_max"])
+            fl_f_np = fused["fl_f_np"]
+            dn_f_np = fused["dn_f_np"]
+            ik4_f_np = fused["ik4_f_np"]
+            hp_f_np = fused["hp_f_np"]
             fl_fused_t = torch.from_numpy(fl_f_np.astype(np.float32)).to(device=device) if fl_f_np is not None else None
             dn_fused_t = torch.from_numpy(dn_f_np.astype(np.float32)).to(device=device) if dn_f_np is not None else None
             ik4_fused_t = torch.from_numpy(ik4_f_np.astype(np.float32)).to(device=device) if ik4_f_np is not None else None
@@ -3546,7 +3858,7 @@ class FastCfDNAEngine:
                 or (hp_fused_t is not None)
                 or acc_spec.has_cgi
             )
-            d_log_shift = float(d_fl_max + d_ik4_max + d_hp_max)
+            d_log_shift = float(fused["d_log_shift"])
             # Exact mathematically guaranteed upper bound on `exp(tail_log - d_log_shift) * cgi_mult`
             fl_ik4_cap = _viterbi_max_delta_flank_ik4_np(
                 fl_f_np[:k_valid_se] if fl_f_np is not None else None,
@@ -3554,6 +3866,11 @@ class FastCfDNAEngine:
                 ik4_f_np if (ik4_f_np is not None and min(50, k_valid_se) >= k_end + 4) else None,
                 k_end=k_end,
             )
+            if k_end == 0:
+                if fl_f_np is not None and fl_f_np.shape[0] > 0:
+                    fl_ik4_cap += max(0.0, float(fl_f_np[0].max()))
+                if ik4_f_np is not None and min(50, k_valid_se) >= 4:
+                    fl_ik4_cap += max(0.0, float(ik4_f_np.max()))
             hp_cap = (
                 max(0.0, float(hp_f_np[0]), float(hp_f_np[0] + hp_f_np[1]))
                 if hp_f_np is not None
@@ -3562,6 +3879,87 @@ class FastCfDNAEngine:
             cgi_cap = max(1.0, float(acc_spec.cgi_depletion_weight)) if acc_spec.has_cgi else 1.0
             m_tail_max = float(math.exp(fl_ik4_cap + hp_cap - d_log_shift) * cgi_cap * 1.0005)
             has_flank_f = (fl_fused_t is not None) or (dn_fused_t is not None) or (ik4_fused_t is not None) or (hp_fused_t is not None)
+
+            # Exact 4-region per-SNP precomputation (Opt 4): [0..k_end), [k_end..k_r1), [k_r1..k_r2), [k_r2..k_valid_se)
+            k_r0 = int(k_end)
+            k_r1 = min(k_end + 2, 50, k_valid_se)
+            k_r2 = min(50, k_valid_se)
+            n0_r = k_r0
+            n1_r = k_r1 - k_r0
+            n2_r = k_r2 - k_r1
+            n3_r = k_valid_se - k_r2
+            use_4reg_cap = (wc_b_np is not None) and (k_end < k_valid_se)
+            rc_range_lut_t = wc_range_lut_t = off99_t = None
+            tail_base_cap = 1.0
+            r_fl_r1 = r_fl_r2 = r_fl_r3 = 1.0
+            r_dn_r1 = r_dn_r2 = r_dn_r3 = 1.0
+            r_k4_1bp = r_hp_1bp = 1.0
+            r_body_1bp = float("inf")
+            if use_4reg_cap:
+                assert wc_b_np is not None
+                rc_lut_np, wc_lut_np = _build_4reg_luts_np(wc_b_np, int(acc_spec.gc_min), int(acc_spec.cpg_max))
+                rc_range_lut_t = torch.from_numpy(rc_lut_np).to(device=device)
+                wc_range_lut_t = torch.from_numpy(wc_lut_np).to(device=device)
+                off99_t = torch.arange(-49, 50, device=device, dtype=torch.long)
+
+                fl_ik4_base_cap = _viterbi_max_delta_flank_ik4_np(
+                    fl_b_np[:k_valid_se] if fl_b_np is not None else None,
+                    fd_b_np[: max(0, k_valid_se - 1)] if fd_b_np is not None else None,
+                    ik4_b_np if (ik4_b_np is not None and min(50, k_valid_se) >= k_end + 4) else None,
+                    k_end=k_end,
+                )
+                if k_end == 0:
+                    if fl_b_np is not None and fl_b_np.shape[0] > 0:
+                        fl_ik4_base_cap += max(0.0, float(fl_b_np[0].max()))
+                    if ik4_b_np is not None and min(50, k_valid_se) >= 4:
+                        fl_ik4_base_cap += max(0.0, float(ik4_b_np.max()))
+                hp_base_cap = (
+                    max(0.0, float(hp_b_np[0]), float(hp_b_np[0] + hp_b_np[1]))
+                    if hp_b_np is not None
+                    else 0.0
+                )
+                tail_base_cap = float(math.exp(fl_ik4_base_cap + hp_base_cap) * cgi_cap * 1.0005)
+
+                def _fl_span(lo_p: int, hi_p: int) -> float:
+                    if fl_b_np is None or hi_p <= lo_p or fl_b_np.shape[0] <= lo_p:
+                        return 1.0
+                    sl = fl_b_np[lo_p : min(hi_p, int(fl_b_np.shape[0]))]
+                    return float(np.exp(float((sl.max(axis=1) - sl.min(axis=1)).max()))) if sl.shape[0] > 0 else 1.0
+
+                def _dn_span(lo_p: int, hi_p: int) -> float:
+                    if fd_b_np is None or hi_p <= lo_p:
+                        return 1.0
+                    dn_lo_e = max(0, k_end - 1)
+                    dn_hi_e = min(int(fd_b_np.shape[0]), k_valid_se - 1)
+                    p0 = max(dn_lo_e, lo_p - 1)
+                    p1 = min(dn_hi_e, hi_p)
+                    if p1 <= p0:
+                        return 1.0
+                    sl = fd_b_np[p0:p1]
+                    return float(np.exp(2.0 * float((sl.max(axis=1) - sl.min(axis=1)).max())))
+
+                r_fl_r1 = _fl_span(k_r0, k_r1)
+                r_fl_r2 = _fl_span(k_r1, k_r2)
+                r_fl_r3 = _fl_span(k_r2, k_valid_se)
+                r_dn_r1 = _dn_span(k_r0, k_r1)
+                r_dn_r2 = _dn_span(k_r1, k_r2)
+                r_dn_r3 = _dn_span(k_r2, k_valid_se)
+                if ik4_b_np is not None:
+                    r_k4_1bp = float(np.exp(4.0 * float(ik4_b_np.max() - ik4_b_np.min())))
+                if hp_b_np is not None:
+                    r_hp_1bp = float(np.exp(float(abs(hp_b_np[0]) + abs(hp_b_np[1]))))
+            elif k_end < k_valid_se:
+                # wc_b_np is None fallback: single-base body bound (r_c_1bp = 1.0)
+                r_fl_1bp = 1.0
+                if fl_b_np is not None and fl_b_np.shape[0] > k_end:
+                    r_fl_1bp = float(np.exp(float((fl_b_np[k_end:].max(axis=1) - fl_b_np[k_end:].min(axis=1)).max())))
+                r_dn_1bp = 1.0
+                if fd_b_np is not None and fd_b_np.shape[0] > max(0, k_end - 1):
+                    sp_dn = fd_b_np[max(0, k_end - 1) :]
+                    r_dn_1bp = float(np.exp(2.0 * float((sp_dn.max(axis=1) - sp_dn.min(axis=1)).max())))
+                r_k4_1bp_fb = float(np.exp(4.0 * float(ik4_b_np.max() - ik4_b_np.min()))) if ik4_b_np is not None else 1.0
+                r_hp_1bp_fb = float(np.exp(float(abs(hp_b_np[0]) + abs(hp_b_np[1])))) if hp_b_np is not None else 1.0
+                r_body_1bp = r_fl_1bp * r_dn_1bp * r_k4_1bp_fb * r_hp_1bp_fb * 1.0005
 
             def _eval_tail_fused_t(x_kv_in, p5_in):
                 if has_flank_f:
@@ -3583,19 +3981,218 @@ class FastCfDNAEngine:
                     continue
                 m_snps = int(snp_pos_t.numel())
                 use_tight_s1 = False
+                use_4reg_s1 = False
                 b_end_snp_t = b_body_snp_t = p_end_snp_t = None
+                b_r0_t = b_r1_t = b_r2_t = b_r3_t = None
+                p_c0_t = p_c1_t = p_c2_t = None
+                iso_s1_t = None
                 if m_snps > 0:
                     b_lo = torch.div(snp_pos_t - (k_valid_se - 1), B_blk, rounding_mode="floor").clamp(0, n_blocks - 1)
                     b_hi = torch.div(snp_pos_t + (k_valid_se - 1), B_blk, rounding_mode="floor").clamp(0, n_blocks - 1)
                     max_span = int((b_hi - b_lo).max().item())
                     rho_snp_max_t = d_bmax_t[b_lo].clone()
-                    m_local_snp_t = bmax_t[b_lo].clone()
                     for step_b in range(1, max_span + 1):
                         b_cur = torch.minimum(b_lo + step_b, b_hi)
                         rho_snp_max_t = torch.maximum(rho_snp_max_t, d_bmax_t[b_cur])
-                        m_local_snp_t = torch.maximum(m_local_snp_t, bmax_t[b_cur])
                     z0 = 2.0 * pi_sum
-                    if math.isfinite(r_body_1bp) and k_end < k_valid_se:
+                    if use_4reg_cap:
+                        assert rc_range_lut_t is not None and wc_range_lut_t is not None and off99_t is not None
+                        s1_cache_key = (fp_bm, k_end, k_valid_se, id(snp_pos_t), id(snp_alt_t))
+                        cached_s1 = self._snp_s1_cache.get(s1_cache_key)
+                        if cached_s1 is not None and cached_s1[0] is snp_pos_t and cached_s1[1] is snp_alt_t:
+                            _, _, iso_s1_t, w_r0_t, w_r1_t, w_r2_t, w_r3_t = cached_s1
+                        else:
+                            m_local_snp_t = bmax_t[b_lo].clone()
+                            for step_b in range(1, max_span + 1):
+                                m_local_snp_t = torch.maximum(m_local_snp_t, bmax_t[torch.minimum(b_lo + step_b, b_hi)])
+                            ng_s1, nc_s1 = wc_b_np.shape
+                            gc_min_s1 = int(acc_spec.gc_min)
+                            iso_s1_t = (snp_pos_t >= 50) & (snp_pos_t < self.genome.total_length - 50)
+                            if m_snps > 1:
+                                gaps_s = snp_pos_t[1:] - snp_pos_t[:-1]
+                                close_s = gaps_s < k_valid_se
+                                iso_s1_t[:-1] &= ~close_s
+                                iso_s1_t[1:] &= ~close_s
+
+                            w_r0_t = torch.full((m_snps,), w_max_s1, device=device, dtype=torch.float32)
+                            w_r1_t = torch.full((m_snps,), w_max_s1, device=device, dtype=torch.float32)
+                            w_r2_t = torch.full((m_snps,), w_max_s1, device=device, dtype=torch.float32)
+                            w_r3_t = torch.full((m_snps,), w_max_s1, device=device, dtype=torch.float32)
+
+                            iso_all_idx = torch.nonzero(iso_s1_t, as_tuple=False).squeeze(1)
+                            r_1bp_r1 = float(r_fl_r1 * r_dn_r1 * r_k4_1bp * r_hp_1bp * 1.0005)
+                            r_1bp_r2 = float(r_fl_r2 * r_dn_r2 * r_k4_1bp * r_hp_1bp * 1.0005)
+                            r_1bp_r3 = float(r_fl_r3 * r_dn_r3 * 1.0005)
+                            for c_s in range(0, int(iso_all_idx.numel()), 250_000):
+                                sub_idx = iso_all_idx[c_s : c_s + 250_000]
+                                s_pos_c = snp_pos_t[sub_idx]
+                                s_alt_c = snp_alt_t[sub_idx]
+                                win = self._genome_gpu[s_pos_c.unsqueeze(1) + off99_t.unsqueeze(0)]
+                                if k_end > 0:
+                                    has_n_end = (win[:, 49 - (k_end - 1) : 49 + k_end] >= 4).any(dim=1)
+                                else:
+                                    has_n_end = torch.zeros(win.shape[0], device=device, dtype=torch.bool)
+                                iso_clean = (~has_n_end) & (win[:, 48] < 4) & (win[:, 49] < 4) & (win[:, 50] < 4)
+
+                                is_gc_w = (win == 1) | (win == 2)
+                                cs_gc = torch.zeros((win.shape[0], 100), device=device, dtype=torch.int16)
+                                torch.cumsum(is_gc_w, dim=1, dtype=torch.int16, out=cs_gc[:, 1:])
+                                gc_50 = cs_gc[:, 50:] - cs_gc[:, :50]
+                                gc_50_min = gc_50.min(dim=1).values.to(torch.long)
+                                gc_50_max = gc_50.max(dim=1).values.to(torch.long)
+
+                                is_cpg_w = (win[:, :-1] == 1) & (win[:, 1:] == 2)
+                                cs_cpg = torch.zeros((win.shape[0], 99), device=device, dtype=torch.int16)
+                                torch.cumsum(is_cpg_w, dim=1, dtype=torch.int16, out=cs_cpg[:, 1:])
+                                cpg_50_max = (cs_cpg[:, 49:] - cs_cpg[:, :50]).max(dim=1).values.to(torch.long)
+
+                                ref_w = win[:, 49].to(torch.long)
+                                prv_w = win[:, 48].to(torch.long)
+                                nxt_w = win[:, 50].to(torch.long)
+                                alt_w = s_alt_c.to(torch.long)
+                                dg = ((alt_w == 1) | (alt_w == 2)).to(torch.long) - ((ref_w == 1) | (ref_w == 2)).to(torch.long)
+                                dc_prv = ((prv_w == 1) & (alt_w == 2)).to(torch.long) - ((prv_w == 1) & (ref_w == 2)).to(torch.long)
+                                dc_nxt = ((alt_w == 1) & (nxt_w == 2)).to(torch.long) - ((ref_w == 1) & (nxt_w == 2)).to(torch.long)
+                                dc_both = dc_prv + dc_nxt
+
+                                g_lo = (gc_50_min - gc_min_s1).clamp(0, ng_s1 - 1)
+                                g_hi = (gc_50_max - gc_min_s1).clamp(0, ng_s1 - 1)
+                                c_hi = cpg_50_max.clamp(0, nc_s1 - 1)
+                                r_c_loc = torch.maximum(
+                                    rc_range_lut_t[dg + 1, dc_both + 1, g_lo, g_hi, c_hi],
+                                    torch.maximum(
+                                        rc_range_lut_t[dg + 1, dc_prv + 1, g_lo, g_hi, c_hi],
+                                        rc_range_lut_t[dg + 1, dc_nxt + 1, g_lo, g_hi, c_hi],
+                                    ),
+                                )
+                                fin_rc = torch.isfinite(r_c_loc)
+                                m_loc_sub = m_local_snp_t[sub_idx]
+
+                                if k_end > 0 and w_end_base_t is not None:
+                                    win_e = win[:, 49 - (k_end - 1) : 49 + k_end].clone()
+                                    win_e[:, k_end - 1] = s_alt_c
+                                    win_e = win_e.clamp(max=3)
+                                    win_e_rc = comp_lut[win_e.long()]
+                                    w_end_loc_max = torch.zeros(win.shape[0], device=device, dtype=torch.float32)
+                                    for off_e in range(k_end):
+                                        ke_p = _encode_endk_torch(win_e[:, off_e : off_e + k_end], k_end)
+                                        w_end_loc_max = torch.maximum(w_end_loc_max, w_end_base_t[ke_p])
+                                        ke_m = _encode_endk_torch(win_e_rc[:, off_e : off_e + k_end].flip(dims=(1,)), k_end)
+                                        w_end_loc_max = torch.maximum(w_end_loc_max, w_end_base_t[ke_m])
+                                    dc_inc = ((prv_w == 1) & (alt_w == 2)).to(torch.long) + ((alt_w == 1) & (nxt_w == 2)).to(torch.long)
+                                    g_lo_m = (gc_50_min + dg - gc_min_s1).clamp(0, ng_s1 - 1)
+                                    g_hi_m = (gc_50_max + dg - gc_min_s1).clamp(0, ng_s1 - 1)
+                                    c_hi_m = (cpg_50_max + dc_inc).clamp(0, nc_s1 - 1)
+                                    w_comp_loc_max = wc_range_lut_t[g_lo_m, g_hi_m, c_hi_m]
+                                    w_r0_c = (w_end_loc_max * w_comp_loc_max * float(tail_base_cap)).clamp(max=w_max_s1)
+                                    w_r0_t[sub_idx] = torch.where(iso_clean, w_r0_c, w_max_s1)
+
+                                w_r1_t[sub_idx] = torch.where(
+                                    iso_clean & fin_rc, (m_loc_sub * r_c_loc * r_1bp_r1).clamp(max=w_max_s1), w_max_s1
+                                )
+                                w_r2_t[sub_idx] = torch.where(
+                                    iso_clean & fin_rc, (m_loc_sub * r_c_loc * r_1bp_r2).clamp(max=w_max_s1), w_max_s1
+                                )
+                                w_r3_t[sub_idx] = torch.where(
+                                    iso_clean, (m_loc_sub * r_1bp_r3).clamp(max=w_max_s1), w_max_s1
+                                )
+
+                            non_iso_clean = (
+                                (~iso_s1_t)
+                                & (snp_pos_t >= (k_valid_se - 1))
+                                & (snp_pos_t < self.genome.total_length - (k_valid_se - 1))
+                            )
+                            non_iso_idx = torch.nonzero(non_iso_clean, as_tuple=False).squeeze(1)
+                            if int(non_iso_idx.numel()) > 0:
+                                w_len_ni = 2 * k_valid_se - 1
+                                off_wlen_t = torch.arange(-(k_valid_se - 1), k_valid_se, device=device, dtype=torch.long)
+                                z_f32 = torch.zeros(1, device=device, dtype=torch.float32)
+                                for c_s in range(0, int(non_iso_idx.numel()), 100_000):
+                                    sub = non_iso_idx[c_s : c_s + 100_000]
+                                    s_pos_c = snp_pos_t[sub]
+                                    mut_win = self._genome_gpu[s_pos_c.unsqueeze(1) + off_wlen_t.unsqueeze(0)].clone()
+                                    apply_copy_snps_window_torch(
+                                        mut_win,
+                                        s_pos_c - (k_valid_se - 1),
+                                        torch.ones(s_pos_c.numel(), device=device, dtype=torch.bool),
+                                        snp_pos_t,
+                                        snp_alt_t,
+                                    )
+                                    if k_end > 0 and w_end_base_t is not None:
+                                        mut_win_rc = comp_lut[mut_win.long()]
+                                        w_end_mut_max = torch.zeros(mut_win.shape[0], device=device, dtype=torch.float32)
+                                        m_base_off = (k_valid_se - 1) - (k_end - 1)
+                                        for off_e in range(k_valid_se):
+                                            win_p = mut_win[:, off_e : off_e + k_end]
+                                            ok_p = (win_p < 4).all(dim=1)
+                                            ke_p = _encode_endk_torch(win_p.clamp(max=3), k_end)
+                                            w_end_mut_max = torch.maximum(
+                                                w_end_mut_max, torch.where(ok_p, w_end_base_t[ke_p], z_f32)
+                                            )
+
+                                            win_m = mut_win_rc[:, m_base_off + off_e : m_base_off + off_e + k_end].flip(dims=(1,))
+                                            ok_m = (win_m < 4).all(dim=1)
+                                            ke_m = _encode_endk_torch(win_m.clamp(max=3), k_end)
+                                            w_end_mut_max = torch.maximum(
+                                                w_end_mut_max, torch.where(ok_m, w_end_base_t[ke_m], z_f32)
+                                            )
+                                    else:
+                                        w_end_mut_max = torch.ones(mut_win.shape[0], device=device, dtype=torch.float32)
+
+                                    is_gc_m = (mut_win == 1) | (mut_win == 2)
+                                    cs_gc_m = torch.zeros((mut_win.shape[0], w_len_ni + 1), device=device, dtype=torch.int16)
+                                    torch.cumsum(is_gc_m, dim=1, dtype=torch.int16, out=cs_gc_m[:, 1:])
+                                    gc_50_m = cs_gc_m[:, 50:] - cs_gc_m[:, : w_len_ni - 49]
+                                    gc_50_min_m = gc_50_m.min(dim=1).values.to(torch.long)
+                                    gc_50_max_m = gc_50_m.max(dim=1).values.to(torch.long)
+
+                                    is_cpg_m = (mut_win[:, :-1] == 1) & (mut_win[:, 1:] == 2)
+                                    cs_cpg_m = torch.zeros((mut_win.shape[0], w_len_ni), device=device, dtype=torch.int16)
+                                    torch.cumsum(is_cpg_m, dim=1, dtype=torch.int16, out=cs_cpg_m[:, 1:])
+                                    cpg_50_max_m = (cs_cpg_m[:, 49:] - cs_cpg_m[:, : w_len_ni - 49]).max(dim=1).values.to(torch.long)
+
+                                    g_lo_ni = (gc_50_min_m - gc_min_s1).clamp(0, ng_s1 - 1)
+                                    g_hi_ni = (gc_50_max_m - gc_min_s1).clamp(0, ng_s1 - 1)
+                                    c_hi_ni = cpg_50_max_m.clamp(0, nc_s1 - 1)
+                                    w_comp_mut_max = wc_range_lut_t[g_lo_ni, g_hi_ni, c_hi_ni]
+
+                                    w_ni = (w_end_mut_max * w_comp_mut_max * float(tail_base_cap)).clamp(max=w_max_s1)
+                                    w_r0_t[sub] = w_r1_t[sub] = w_r2_t[sub] = w_r3_t[sub] = w_ni
+
+                            if len(self._snp_s1_cache) >= 8:
+                                self._snp_s1_cache.pop(next(iter(self._snp_s1_cache)))
+                            self._snp_s1_cache[s1_cache_key] = (
+                                snp_pos_t, snp_alt_t, iso_s1_t, w_r0_t, w_r1_t, w_r2_t, w_r3_t
+                            )
+
+                        b_r0_t = rho_snp_max_t * w_r0_t
+                        b_r1_t = rho_snp_max_t * w_r1_t
+                        b_r2_t = rho_snp_max_t * w_r2_t
+                        b_r3_t = rho_snp_max_t * w_r3_t
+                        w_snp_f64 = (
+                            float(n0_r) * b_r0_t.double()
+                            + float(n1_r) * b_r1_t.double()
+                            + float(n2_r) * b_r2_t.double()
+                            + float(n3_r) * b_r3_t.double()
+                        )
+                        sum_w_snp = float(w_snp_f64.sum().item())
+                        z1 = 2.0 * sum_w_snp
+                        p_s1 = (z1 / (z0 + z1)) if sum_w_snp > 0.0 else 0.0
+                        cdf_snp_t = torch.cumsum(w_snp_f64 / max(sum_w_snp, 1e-30), dim=0)
+                        cdf_snp_t[-1] = 1.0
+                        inv_w_s = 1.0 / w_snp_f64.clamp(min=1e-30)
+                        p_c0_t = (float(n0_r) * b_r0_t.double() * inv_w_s).float()
+                        p_c1_t = ((float(n0_r) * b_r0_t.double() + float(n1_r) * b_r1_t.double()) * inv_w_s).float()
+                        p_c2_t = (
+                            (float(n0_r) * b_r0_t.double() + float(n1_r) * b_r1_t.double() + float(n2_r) * b_r2_t.double())
+                            * inv_w_s
+                        ).float()
+                        use_4reg_s1 = True
+                        use_tight_s1 = True
+                    elif math.isfinite(r_body_1bp) and k_end < k_valid_se:
+                        m_local_snp_t = bmax_t[b_lo].clone()
+                        for step_b in range(1, max_span + 1):
+                            m_local_snp_t = torch.maximum(m_local_snp_t, bmax_t[torch.minimum(b_lo + step_b, b_hi)])
                         iso = torch.ones(m_snps, device=device, dtype=torch.bool)
                         if m_snps > 1:
                             gaps_s = snp_pos_t[1:] - snp_pos_t[:-1]
@@ -3632,12 +4229,37 @@ class FastCfDNAEngine:
                 c_pos_t, c_st_t = [], []
                 c_have = 0
                 c_loops = 0
-                bm_batch = min(2_500_000, max(131_072, n_u_copy * 4))
+                bm_batch = min(4_000_000, max(524_288, n_u_copy * 16))
                 while c_have < n_u_copy and c_loops < max_loops:
                     c_loops += 1
                     n_s1 = int(rng_copy.binomial(bm_batch, p_s1)) if p_s1 > 0.0 else 0
                     n_s0 = bm_batch - n_s1
                     acc_p5_p, acc_st_p, acc_x50_p = [], [], []
+
+                    def _finish_s1_stage23(p5_s, st_s, scale_s, u_s, x_kv_s, w_ec_s):
+                        if p5_s.numel() == 0:
+                            return
+                        if wc_fused_t is not None:
+                            gb_loc, cb_loc = _comp_bin_torch(x_kv_s, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
+                            w_ec_s = w_ec_s * wc_fused_t[gb_loc, cb_loc]
+                        if has_tail_f:
+                            k2 = u_s < (scale_s * w_ec_s * m_tail_max)
+                            if k2.any():
+                                p5_s, st_s, scale_s, u_s, x_kv_s, w_ec_s = (
+                                    p5_s[k2], st_s[k2], scale_s[k2], u_s[k2], x_kv_s[k2], w_ec_s[k2]
+                                )
+                                tail_v = _eval_tail_fused_t(x_kv_s, p5_s)
+                                m1 = u_s < (scale_s * w_ec_s * tail_v)
+                                if m1.any():
+                                    acc_p5_p.append(p5_s[m1])
+                                    acc_st_p.append(st_s[m1])
+                                    acc_x50_p.append(x_kv_s[m1, :50])
+                        else:
+                            m1 = u_s < (scale_s * w_ec_s * math.exp(-d_log_shift))
+                            if m1.any():
+                                acc_p5_p.append(p5_s[m1])
+                                acc_st_p.append(st_s[m1])
+                                acc_x50_p.append(x_kv_s[m1, :50])
 
                     # Stratum 0: reads with 0 SNPs in [0..k_valid-1] under cached reference M_b
                     if n_s0 > 0:
@@ -3685,34 +4307,39 @@ class FastCfDNAEngine:
                                             p5_c[ok_acgt], st_c[ok_acgt], scale_b[ok_acgt], u_acc[ok_acgt], x_kv[ok_acgt]
                                         )
                                         w_ec = w_end_v[ok_acgt] if w_end_v is not None else torch.ones(p5_c.numel(), device=device, dtype=torch.float32)
-                                        if wc_fused_t is not None:
-                                            gb_loc, cb_loc = _comp_bin_torch(x_kv, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
-                                            w_ec = w_ec * wc_fused_t[gb_loc, cb_loc]
-                                        if has_tail_f:
-                                            # Stage 2 exact early-exit before evaluating flank + kmer4 + hp + cgi!
-                                            k2 = u_acc < (scale_b * w_ec * m_tail_max)
-                                            if k2.any():
-                                                p5_c, st_c, scale_b, u_acc, x_kv, w_ec = (
-                                                    p5_c[k2], st_c[k2], scale_b[k2], u_acc[k2], x_kv[k2], w_ec[k2]
-                                                )
-                                                tail_v = _eval_tail_fused_t(x_kv, p5_c)
-                                                m1 = u_acc < (scale_b * w_ec * tail_v)
-                                                if m1.any():
-                                                    acc_p5_p.append(p5_c[m1])
-                                                    acc_st_p.append(st_c[m1])
-                                                    acc_x50_p.append(x_kv[m1, :50])
-                                        else:
-                                            m1 = u_acc < (scale_b * w_ec * math.exp(-d_log_shift))
-                                            if m1.any():
-                                                acc_p5_p.append(p5_c[m1])
-                                                acc_st_p.append(st_c[m1])
-                                                acc_x50_p.append(x_kv[m1, :50])
+                                        _finish_s1_stage23(p5_c, st_c, scale_b, u_acc, x_kv, w_ec)
 
-                    # Stratum 1: reads with >= 1 germline SNP in [0..k_valid-1] under exact bound (tight isolated-body + DP end)
+                    # Stratum 1: reads with >= 1 germline SNP in [0..k_valid-1] under exact 4-region per-SNP bound
                     if n_s1 > 0 and m_snps > 0:
                         u_s = torch.rand(n_s1, device=device, generator=gen, dtype=torch.float64)
                         si = torch.searchsorted(cdf_snp_t, u_s, right=True).clamp(max=m_snps - 1)
-                        if use_tight_s1 and p_end_snp_t is not None and k_end > 0:
+                        if use_4reg_s1:
+                            assert p_c0_t is not None and p_c1_t is not None and p_c2_t is not None
+                            u_reg = torch.rand(n_s1, device=device, generator=gen)
+                            c0 = p_c0_t[si] if n0_r > 0 else torch.zeros(n_s1, device=device, dtype=torch.float32)
+                            c1 = p_c1_t[si] if n1_r > 0 else c0
+                            c2 = p_c2_t[si] if n2_r > 0 else c1
+                            if n3_r == 0:
+                                if n2_r > 0:
+                                    c2 = torch.full_like(c2, 2.0)
+                                elif n1_r > 0:
+                                    c1 = torch.full_like(c1, 2.0)
+                                else:
+                                    c0 = torch.full_like(c0, 2.0)
+                            m_r0 = (u_reg < c0) if n0_r > 0 else torch.zeros(n_s1, device=device, dtype=torch.bool)
+                            m_r1 = ((~m_r0) & (u_reg < c1)) if n1_r > 0 else torch.zeros(n_s1, device=device, dtype=torch.bool)
+                            m_r2 = ((~m_r0) & (~m_r1) & (u_reg < c2)) if n2_r > 0 else torch.zeros(n_s1, device=device, dtype=torch.bool)
+                            m_r3 = (~m_r0) & (~m_r1) & (~m_r2)
+                            delta = torch.empty(n_s1, device=device, dtype=torch.long)
+                            if n0_r > 0:
+                                delta = torch.where(m_r0, torch.randint(0, k_r0, (n_s1,), device=device, generator=gen, dtype=torch.long), delta)
+                            if n1_r > 0:
+                                delta = torch.where(m_r1, torch.randint(k_r0, k_r1, (n_s1,), device=device, generator=gen, dtype=torch.long), delta)
+                            if n2_r > 0:
+                                delta = torch.where(m_r2, torch.randint(k_r1, k_r2, (n_s1,), device=device, generator=gen, dtype=torch.long), delta)
+                            if n3_r > 0:
+                                delta = torch.where(m_r3, torch.randint(k_r2, k_valid_se, (n_s1,), device=device, generator=gen, dtype=torch.long), delta)
+                        elif use_tight_s1 and p_end_snp_t is not None and k_end > 0:
                             is_end_d = torch.rand(n_s1, device=device, generator=gen) < p_end_snp_t[si]
                             d_end = torch.randint(0, k_end, (n_s1,), device=device, generator=gen, dtype=torch.long)
                             d_body = torch.randint(k_end, k_valid_se, (n_s1,), device=device, generator=gen, dtype=torch.long)
@@ -3724,52 +4351,94 @@ class FastCfDNAEngine:
                         valid_p = (p5_c >= 0) & (p5_c < self.genome.total_length)
                         if valid_p.any():
                             p5_c, st_c = p5_c[valid_p], st_c[valid_p]
+                            if use_4reg_s1:
+                                si_v, d_v = si[valid_p], delta[valid_p]
                             iv = torch.searchsorted(d_ends_t, p5_c, right=True)
                             in_iv = (iv < n_iv) & (p5_c >= d_starts_t[iv.clamp(max=n_iv - 1)])
                             if in_iv.any():
                                 p5_c, st_c, iv = p5_c[in_iv], st_c[in_iv], iv[in_iv]
-                                x_kv = _extract_se_win_t(p5_c, st_c, pos_idx_kv_t)
-                                denom_rho = _apply_snps_and_denom_torch(
-                                    x_kv, p5_c, st_c, snp_pos_t, snp_alt_t, rho_snp_max_t,
-                                    b_end_t=b_end_snp_t, b_body_t=b_body_snp_t, k_end_split=k_end,
-                                )
-                                ok_acgt = (x_kv < 4).all(dim=1) & (denom_rho > 0.0)
-                                if ok_acgt.any():
-                                    p5_c, st_c, iv, x_kv, denom_rho = (
-                                        p5_c[ok_acgt], st_c[ok_acgt], iv[ok_acgt], x_kv[ok_acgt], denom_rho[ok_acgt]
-                                    )
-                                    scale_s1 = (dens_iv_t[iv] / denom_rho) if use_tight_s1 else ((dens_iv_t[iv] / denom_rho) / w_max_s1)
-                                    u_acc = torch.rand(p5_c.numel(), device=device, generator=gen)
-                                    if we_fused_t is not None and k_end_f > 0:
-                                        w_ec = we_fused_t[_encode_endk_torch(x_kv[:, :k_end_f], k_end_f)]
-                                        k1 = u_acc < (scale_s1 * w_ec * (wc_fused_max * m_tail_max))
-                                        p5_c, st_c, scale_s1, u_acc, x_kv, w_ec = (
-                                            p5_c[k1], st_c[k1], scale_s1[k1], u_acc[k1], x_kv[k1], w_ec[k1]
+                                if use_4reg_s1:
+                                    assert iso_s1_t is not None and b_r1_t is not None and b_r2_t is not None and b_r3_t is not None
+                                    si_v, d_v = si_v[in_iv], d_v[in_iv]
+                                    fast_mask = iso_s1_t[si_v] & (d_v >= max(k_end, k_end_f))
+                                    if fast_mask.any():
+                                        p5_f = p5_c[fast_mask]
+                                        st_f = st_c[fast_mask]
+                                        iv_f = iv[fast_mask]
+                                        si_f = si_v[fast_mask]
+                                        d_f = d_v[fast_mask]
+                                        denom_f = torch.where(
+                                            d_f < k_r1, b_r1_t[si_f], torch.where(d_f < k_r2, b_r2_t[si_f], b_r3_t[si_f])
                                         )
-                                    else:
-                                        w_ec = torch.ones(p5_c.numel(), device=device, dtype=torch.float32)
-                                    if p5_c.numel() > 0:
-                                        if wc_fused_t is not None:
-                                            gb_loc, cb_loc = _comp_bin_torch(x_kv, acc_spec.gc_min, acc_spec.gc_max, acc_spec.cpg_max)
-                                            w_ec = w_ec * wc_fused_t[gb_loc, cb_loc]
-                                        if has_tail_f:
-                                            k2 = u_acc < (scale_s1 * w_ec * m_tail_max)
-                                            if k2.any():
-                                                p5_c, st_c, scale_s1, u_acc, x_kv, w_ec = (
-                                                    p5_c[k2], st_c[k2], scale_s1[k2], u_acc[k2], x_kv[k2], w_ec[k2]
-                                                )
-                                                tail_v = _eval_tail_fused_t(x_kv, p5_c)
-                                                m1 = u_acc < (scale_s1 * w_ec * tail_v)
-                                                if m1.any():
-                                                    acc_p5_p.append(p5_c[m1])
-                                                    acc_st_p.append(st_c[m1])
-                                                    acc_x50_p.append(x_kv[m1, :50])
+                                        ok_df = denom_f > 0.0
+                                        if ok_df.any():
+                                            p5_f, st_f, iv_f, si_f, d_f, denom_f = (
+                                                p5_f[ok_df], st_f[ok_df], iv_f[ok_df], si_f[ok_df], d_f[ok_df], denom_f[ok_df]
+                                            )
+                                            scale_f = dens_iv_t[iv_f] / denom_f
+                                            u_f = torch.rand(p5_f.numel(), device=device, generator=gen)
+                                            w_end_vf = None
+                                            if we_fused_t is not None and pos_idx_kef_t is not None:
+                                                # Stage-1 exact 7-bp early-exit BEFORE 75-bp gather (0 SNPs in 0..k_end_f-1!)
+                                                x_ke_f = _extract_se_win_t(p5_f, st_f, pos_idx_kef_t)
+                                                ok_ef = (x_ke_f < 4).all(dim=1)
+                                                if ok_ef.any():
+                                                    p5_f, st_f, si_f, d_f, scale_f, u_f, x_ke_f = (
+                                                        p5_f[ok_ef], st_f[ok_ef], si_f[ok_ef], d_f[ok_ef], scale_f[ok_ef], u_f[ok_ef], x_ke_f[ok_ef]
+                                                    )
+                                                    w_end_vf = we_fused_t[_encode_endk_torch(x_ke_f, k_end_f)]
+                                                    k1_f = u_f < (scale_f * w_end_vf * (wc_fused_max * m_tail_max))
+                                                    p5_f, st_f, si_f, d_f, scale_f, u_f, w_end_vf = (
+                                                        p5_f[k1_f], st_f[k1_f], si_f[k1_f], d_f[k1_f], scale_f[k1_f], u_f[k1_f], w_end_vf[k1_f]
+                                                    )
+                                                else:
+                                                    p5_f = p5_f[:0]
+                                            if p5_f.numel() > 0:
+                                                x_kv_f = _extract_se_win_t(p5_f, st_f, pos_idx_kv_t)
+                                                ar_f = torch.arange(p5_f.numel(), device=device, dtype=torch.long)
+                                                not_n_snp = x_kv_f[ar_f, d_f] < 4
+                                                if not_n_snp.any():
+                                                    ar_n = ar_f[not_n_snp]
+                                                    d_n = d_f[not_n_snp]
+                                                    alt_n = snp_alt_t[si_f[not_n_snp]]
+                                                    x_kv_f[ar_n, d_n] = torch.where(st_f[not_n_snp], alt_n, comp_lut[alt_n.long()])
+                                                ok_acgt_f = (x_kv_f < 4).all(dim=1)
+                                                if ok_acgt_f.any():
+                                                    p5_f, st_f, scale_f, u_f, x_kv_f = (
+                                                        p5_f[ok_acgt_f], st_f[ok_acgt_f], scale_f[ok_acgt_f], u_f[ok_acgt_f], x_kv_f[ok_acgt_f]
+                                                    )
+                                                    w_ec_f = w_end_vf[ok_acgt_f] if w_end_vf is not None else torch.ones(p5_f.numel(), device=device, dtype=torch.float32)
+                                                    _finish_s1_stage23(p5_f, st_f, scale_f, u_f, x_kv_f, w_ec_f)
+
+                                    gen_mask = ~fast_mask
+                                    p5_g, st_g, iv_g = p5_c[gen_mask], st_c[gen_mask], iv[gen_mask]
+                                else:
+                                    p5_g, st_g, iv_g = p5_c, st_c, iv
+
+                                if p5_g.numel() > 0:
+                                    x_kv = _extract_se_win_t(p5_g, st_g, pos_idx_kv_t)
+                                    denom_rho = _apply_snps_and_denom_torch(
+                                        x_kv, p5_g, st_g, snp_pos_t, snp_alt_t, rho_snp_max_t,
+                                        b_end_t=b_end_snp_t, b_body_t=b_body_snp_t, k_end_split=k_end,
+                                        b_r0_t=b_r0_t, b_r1_t=b_r1_t, b_r2_t=b_r2_t, b_r3_t=b_r3_t,
+                                        k_r0=k_r0, k_r1=k_r1, k_r2=k_r2,
+                                    )
+                                    ok_acgt = (x_kv < 4).all(dim=1) & (denom_rho > 0.0)
+                                    if ok_acgt.any():
+                                        p5_g, st_g, iv_g, x_kv, denom_rho = (
+                                            p5_g[ok_acgt], st_g[ok_acgt], iv_g[ok_acgt], x_kv[ok_acgt], denom_rho[ok_acgt]
+                                        )
+                                        scale_s1 = (dens_iv_t[iv_g] / denom_rho) if use_tight_s1 else ((dens_iv_t[iv_g] / denom_rho) / w_max_s1)
+                                        u_acc = torch.rand(p5_g.numel(), device=device, generator=gen)
+                                        if we_fused_t is not None and k_end_f > 0:
+                                            w_ec = we_fused_t[_encode_endk_torch(x_kv[:, :k_end_f], k_end_f)]
+                                            k1 = u_acc < (scale_s1 * w_ec * (wc_fused_max * m_tail_max))
+                                            p5_g, st_g, scale_s1, u_acc, x_kv, w_ec = (
+                                                p5_g[k1], st_g[k1], scale_s1[k1], u_acc[k1], x_kv[k1], w_ec[k1]
+                                            )
                                         else:
-                                            m1 = u_acc < (scale_s1 * w_ec * math.exp(-d_log_shift))
-                                            if m1.any():
-                                                acc_p5_p.append(p5_c[m1])
-                                                acc_st_p.append(st_c[m1])
-                                                acc_x50_p.append(x_kv[m1, :50])
+                                            w_ec = torch.ones(p5_g.numel(), device=device, dtype=torch.float32)
+                                        _finish_s1_stage23(p5_g, st_g, scale_s1, u_acc, x_kv, w_ec)
 
                     if not acc_p5_p:
                         continue
@@ -3782,6 +4451,16 @@ class FastCfDNAEngine:
                         if not m2.any():
                             continue
                         s1_p5, s1_st = s1_p5[m2], s1_st[m2]
+                    if c_have + int(s1_p5.numel()) > n_u_copy:
+                        need_rem = n_u_copy - c_have
+                        if len(acc_p5_p) > 1:
+                            # Randomly subsample across [S0, S1_fast, S1_gen] so final-batch slicing never truncates Stratum 1!
+                            perm_rem = torch.randperm(int(s1_p5.numel()), device=device, generator=gen)[:need_rem]
+                            s1_p5 = s1_p5[perm_rem]
+                            s1_st = s1_st[perm_rem]
+                        else:
+                            s1_p5 = s1_p5[:need_rem]
+                            s1_st = s1_st[:need_rem]
                     c_pos_t.append(s1_p5)
                     c_st_t.append(s1_st)
                     c_have += int(s1_p5.numel())
@@ -4548,6 +5227,7 @@ class FastCfDNAEngine:
             getattr(p, "low_mapq_pool", None), getattr(p, "low_mapq_weights", None), low_mapq_rate
         )
         dinuc_cdf_gpu = torch.from_numpy(_HUMAN_COND_CDF_NP).to(device=device)
+        dinuc4_cdf_gpu = torch.from_numpy(_HUMAN_COND4_CDF_NP).to(device=device)
 
         # Reuse pre-built `acc_spec_gpu` for pool/unmapped/poly-G scoring (zero unscored reads!)
         k_end_gpu = acc_spec_gpu.k_end if acc_spec_gpu is not None else 0
@@ -4566,11 +5246,6 @@ class FastCfDNAEngine:
             if acc_spec_gpu is not None
             else None
         )
-        w_comp_base_gpu = (
-            torch.from_numpy(wc_b_gpu_np.astype(np.float32)).to(device=device)
-            if wc_b_gpu_np is not None
-            else None
-        )
         comp_scale_gpu = (
             torch.from_numpy(acc_spec_gpu.comp_scale.astype(np.float32)).to(device=device)
             if (acc_spec_gpu is not None and acc_spec_gpu.comp_scale is not None)
@@ -4579,26 +5254,6 @@ class FastCfDNAEngine:
         w_comp_norm_gpu = (
             torch.from_numpy(acc_spec_gpu.w_comp_norm.astype(np.float32)).to(device=device)
             if (acc_spec_gpu is not None and acc_spec_gpu.w_comp_norm is not None)
-            else None
-        )
-        w_end_base_gpu = (
-            torch.from_numpy(acc_spec_gpu.w_end_base.astype(np.float32)).to(device=device)
-            if (acc_spec_gpu is not None and acc_spec_gpu.w_end_base is not None)
-            else None
-        )
-        r_end7_gpu = (
-            torch.from_numpy(acc_spec_gpu.r_end7_lut.astype(np.float32)).to(device=device)
-            if (acc_spec_gpu is not None and acc_spec_gpu.r_end7_lut is not None)
-            else None
-        )
-        r_end4_gpu = (
-            torch.from_numpy(acc_spec_gpu.r_end4_lut.astype(np.float32)).to(device=device)
-            if (acc_spec_gpu is not None and acc_spec_gpu.r_end4_lut is not None)
-            else None
-        )
-        r_comp_gpu = (
-            torch.from_numpy(acc_spec_gpu.r_comp_lut.astype(np.float32)).to(device=device)
-            if (acc_spec_gpu is not None and acc_spec_gpu.r_comp_lut is not None)
             else None
         )
         flank_log_gpu = (
@@ -4621,62 +5276,158 @@ class FastCfDNAEngine:
             if acc_spec_gpu is not None
             else None
         )
-        flank_log_base_gpu = (
-            torch.from_numpy(fl_b_gpu_np.astype(np.float32)).to(device=device)
-            if fl_b_gpu_np is not None
-            else None
-        )
-        flank_dn_base_gpu = (
-            torch.from_numpy(fd_b_gpu_np.astype(np.float32)).to(device=device)
-            if fd_b_gpu_np is not None
-            else None
-        )
         ik4_gpu = (
             torch.from_numpy(acc_spec_gpu.interior_kmer4_log_weights.astype(np.float32)).to(device=device)
             if (acc_spec_gpu is not None and acc_spec_gpu.interior_kmer4_log_weights is not None)
             else None
         )
-        ik4_base_gpu = (
-            torch.from_numpy(acc_spec_gpu.interior_kmer4_base.astype(np.float32)).to(device=device)
-            if (acc_spec_gpu is not None and acc_spec_gpu.interior_kmer4_base is not None)
-            else None
-        )
-        d_ik4_gpu = (
-            torch.from_numpy(acc_spec_gpu.delta_ik4_log.astype(np.float32)).to(device=device)
-            if (acc_spec_gpu is not None and acc_spec_gpu.delta_ik4_log is not None)
-            else None
-        )
-        d_ik4_max_gpu = float(acc_spec_gpu.delta_ik4_max) if acc_spec_gpu is not None else 0.0
         hp_gpu = (
             torch.from_numpy(acc_spec_gpu.hp_log_weights.astype(np.float32)).to(device=device)
             if (acc_spec_gpu is not None and acc_spec_gpu.hp_log_weights is not None)
             else None
         )
-        hp_base_gpu = (
-            torch.from_numpy(acc_spec_gpu.hp_log_base.astype(np.float32)).to(device=device)
-            if (acc_spec_gpu is not None and acc_spec_gpu.hp_log_base is not None)
-            else None
-        )
-        d_hp_gpu = (
-            torch.from_numpy(acc_spec_gpu.delta_hp_log.astype(np.float32)).to(device=device)
-            if (acc_spec_gpu is not None and acc_spec_gpu.delta_hp_log is not None)
-            else None
-        )
-        d_hp_max_gpu = float(acc_spec_gpu.delta_hp_max) if acc_spec_gpu is not None else 0.0
-        d_fl_gpu = (
-            torch.from_numpy(acc_spec_gpu.delta_flank_log.astype(np.float32)).to(device=device)
-            if (acc_spec_gpu is not None and acc_spec_gpu.delta_flank_log is not None)
-            else None
-        )
-        d_dn_gpu = (
-            torch.from_numpy(acc_spec_gpu.delta_dinuc_log.astype(np.float32)).to(device=device)
-            if (acc_spec_gpu is not None and acc_spec_gpu.delta_dinuc_log is not None)
-            else None
-        )
-        d_fl_max_gpu = float(acc_spec_gpu.delta_flank_max) if acc_spec_gpu is not None else 0.0
         k_idx_gpu = torch.arange(k_end_gpu, device=device, dtype=torch.long) if k_end_gpu > 0 else None
         max_loops_cfg_gpu = getattr(p, "max_rejection_loops", None)
         n_unscored_gpu = 0
+
+        # Pre-fuse GPU pool tensors & tail envelope ONCE outside chunk loop (Opt 3)
+        we_fused_gpu = pos_idx_kef_gpu = wc_fused_gpu = None
+        fl_fused_gpu = dn_fused_gpu = ik4_fused_gpu = hp_fused_gpu = None
+        k_end_f_gpu = k_end_gpu
+        wc_fused_max_gpu = 1.0
+        d_log_shift_gpu = 0.0
+        m_tail_max_gpu = 1.0
+        has_flank_f_gpu = False
+        if acc_spec_gpu is not None:
+            fused_gpu = _fuse_acc_spec_np(acc_spec_gpu)
+            k_end_f_gpu = int(fused_gpu["k_end_f"])
+            we_fused_gpu = (
+                torch.from_numpy(fused_gpu["we_f_np"].astype(np.float32)).to(device=device)
+                if fused_gpu["we_f_np"] is not None
+                else None
+            )
+            pos_idx_kef_gpu = (
+                torch.arange(k_end_f_gpu, device=device, dtype=torch.long)
+                if (we_fused_gpu is not None and k_end_f_gpu > 0)
+                else None
+            )
+            wc_fused_gpu = (
+                torch.from_numpy(fused_gpu["wc_f_np"].astype(np.float32)).to(device=device)
+                if fused_gpu["wc_f_np"] is not None
+                else None
+            )
+            wc_fused_max_gpu = float(fused_gpu["wc_fused_max"])
+            fl_fg = fused_gpu["fl_f_np"]
+            dn_fg = fused_gpu["dn_f_np"]
+            ik4_fg = fused_gpu["ik4_f_np"]
+            hp_fg = fused_gpu["hp_f_np"]
+            fl_fused_gpu = torch.from_numpy(fl_fg.astype(np.float32)).to(device=device) if fl_fg is not None else None
+            dn_fused_gpu = torch.from_numpy(dn_fg.astype(np.float32)).to(device=device) if dn_fg is not None else None
+            ik4_fused_gpu = torch.from_numpy(ik4_fg.astype(np.float32)).to(device=device) if ik4_fg is not None else None
+            hp_fused_gpu = torch.from_numpy(hp_fg.astype(np.float32)).to(device=device) if hp_fg is not None else None
+            d_log_shift_gpu = float(fused_gpu["d_log_shift"])
+            has_flank_f_gpu = (
+                (fl_fused_gpu is not None)
+                or (dn_fused_gpu is not None)
+                or (ik4_fused_gpu is not None)
+                or (hp_fused_gpu is not None)
+            )
+            kv_p_cap = min(acc_spec_gpu.k_valid, rl)
+            fl_ik4_cap_p = _viterbi_max_delta_flank_ik4_np(
+                fl_fg[:kv_p_cap] if fl_fg is not None else None,
+                dn_fg[: max(0, kv_p_cap - 1)] if dn_fg is not None else None,
+                ik4_fg if (ik4_fg is not None and min(50, kv_p_cap) >= k_end_gpu + 4) else None,
+                k_end=k_end_gpu,
+            )
+            if k_end_gpu == 0:
+                if fl_fg is not None and fl_fg.shape[0] > 0:
+                    fl_ik4_cap_p += max(0.0, float(fl_fg[0].max()))
+                if ik4_fg is not None and min(50, kv_p_cap) >= 4:
+                    fl_ik4_cap_p += max(0.0, float(ik4_fg.max()))
+            hp_cap_p = (
+                max(0.0, float(hp_fg[0]), float(hp_fg[0] + hp_fg[1]))
+                if hp_fg is not None
+                else 0.0
+            )
+            m_tail_max_gpu = float(math.exp(fl_ik4_cap_p + hp_cap_p - d_log_shift_gpu) * 1.0005)
+
+        # Opt 1: Exact tilted k_end-mer Markov-1 unmapped proposal precomputation (once per sample)
+        q_unmap_cdf_gpu = None
+        w_comp_max_u = 1.0
+        m_tail_u = 1.0
+        denom_u = 1.0
+        kv_u = rl
+        if acc_spec_gpu is not None and unmapped_rate > 0.0 and acc_spec_gpu.w_end is not None and k_end_gpu > 0:
+            pi_exact = np.diff(np.concatenate([[0.0], _HUMAN_PI_CDF_NP.astype(np.float64)]))
+            T_exact = np.diff(np.concatenate([np.zeros((4, 1)), _HUMAN_COND_CDF_NP.astype(np.float64)], axis=1), axis=1)
+            ke_u_idx = np.arange(4 ** k_end_gpu, dtype=np.int64)
+            b_u_cols = [(ke_u_idx >> (2 * (k_end_gpu - 1 - j))) & 3 for j in range(k_end_gpu)]
+            p_unmap_k = pi_exact[b_u_cols[0]].copy()
+            for j in range(1, k_end_gpu):
+                p_unmap_k *= T_exact[b_u_cols[j - 1], b_u_cols[j]]
+            q_w = p_unmap_k * acc_spec_gpu.w_end.astype(np.float64)
+            q_sum = float(q_w.sum())
+            if q_sum <= 0.0:
+                raise RuntimeError(
+                    "Tilted Markov-1 unmapped proposal has zero total weight; refusing to emit unscored unmapped reads."
+                )
+            q_cdf_np = np.cumsum(q_w / q_sum)
+            q_cdf_np[-1] = 1.0
+            q_unmap_cdf_gpu = torch.from_numpy(q_cdf_np.astype(np.float64)).to(device=device)
+            w_comp_max_u = float(acc_spec_gpu.w_comp.max()) if w_comp_gpu is not None else 1.0
+            kv_u = min(rl, acc_spec_gpu.k_valid)
+            if acc_spec_gpu.has_flank:
+                fl_u = acc_spec_gpu.flank_log_weights[:kv_u] if acc_spec_gpu.flank_log_weights is not None else None
+                dn_u = acc_spec_gpu.flank_dinuc_log_weights[: max(0, kv_u - 1)] if acc_spec_gpu.flank_dinuc_log_weights is not None else None
+                ik4_u = (
+                    acc_spec_gpu.interior_kmer4_log_weights
+                    if (acc_spec_gpu.interior_kmer4_log_weights is not None and min(50, kv_u) >= k_end_gpu + 4)
+                    else None
+                )
+                fl_ik4_cap_u = _viterbi_max_delta_flank_ik4_np(fl_u, dn_u, ik4_u, k_end=k_end_gpu)
+                hp_u = acc_spec_gpu.hp_log_weights
+                hp_cap_u = (
+                    max(0.0, float(hp_u[0]), float(hp_u[0] + hp_u[1]))
+                    if (hp_u is not None and len(hp_u) >= 2)
+                    else 0.0
+                )
+                m_tail_u = math.exp(fl_ik4_cap_u + hp_cap_u) * 1.0005
+            else:
+                m_tail_u = 1.0
+            denom_u = w_comp_max_u * m_tail_u
+
+        # Opt 2: Precompute exact tight early poly-G local-support bound ONCE outside chunk loop
+        polyg_early_w_max_gpu: Optional[float] = None
+        if acc_spec_gpu is not None and polyg_early_rate > 0.0:
+            polyg_early_w_max_gpu = _compute_polyg_early_w_max(
+                rl, len(_normalize_polyg_early_probs(polyg_early_probs)), acc_spec_gpu, polyg_early_mode
+            )
+
+        # Opt 3: Hoist error context tensors outside chunk loop
+        _ecr_raw = getattr(p, "err_ctx_rate", None)
+        _epr_raw = getattr(p, "err_pos_rate", None)
+        _ecdf_raw = getattr(p, "err_ctx_sub_cdf", None)
+        use_ctx_err_gpu = (
+            _ecr_raw is not None
+            and len(_ecr_raw) == 64
+            and _ecdf_raw is not None
+            and getattr(_ecdf_raw, "shape", None) == (64, 4)
+        )
+        err_ctx_rate_t = (
+            torch.from_numpy(np.asarray(_ecr_raw, dtype=np.float32)).to(device=device)
+            if use_ctx_err_gpu
+            else None
+        )
+        err_ctx_cdf_t = (
+            torch.from_numpy(np.asarray(_ecdf_raw, dtype=np.float32)).to(device=device)
+            if use_ctx_err_gpu
+            else None
+        )
+        err_pos_rate_t = (
+            torch.from_numpy(np.asarray(_epr_raw[:rl], dtype=np.float32)).to(device=device)
+            if (_epr_raw is not None and len(_epr_raw) >= rl)
+            else None
+        )
 
         # Precompute exact per-row max M_row for GPU pools when flank is active and sat_div == 0
         def _prep_pool_rowmax_gpu(pool_np, w_np, rate: float, div_r: float, tag: str):
@@ -4758,6 +5509,259 @@ class FastCfDNAEngine:
             if ft_raw is not None:
                 ft_raw.write(b"read_id\tchrom\tpos0\tlength\tstrand\tcontributor\n")
 
+            def _sample_pool_rm_se_gpu(k_r: int, pool_gpu, rm_gpu, cdf_rm_gpu, label: str):
+                if k_r <= 0:
+                    return torch.empty((0, rl), device=device, dtype=torch.uint8)
+                n_rep, l_rep = pool_gpu.shape
+                batch_p = min(1_000_000, max(131_072, k_r * 25))
+                if max_loops_cfg_gpu is not None:
+                    max_lp = max(1, int(max_loops_cfg_gpu))
+                else:
+                    max_lp = max(800, int(math.ceil(k_r / max(batch_p * 0.0005, 1.0))))
+                if cdf_rm_gpu is None:
+                    raise RuntimeError(
+                        f"GPU pool {label!r} rejection sampling exhausted loop budget (0/{max_lp} loops): "
+                        "all rows have zero acceptance weight. Refusing to emit unscored pool reads."
+                    )
+                from .end_model import eval_flank_logw_torch
+
+                max_off_se = max(1, l_rep - rl + 1)
+                k_valid_p = min(acc_spec_gpu.k_valid, rl)
+                acc_r1_t = []
+                have_p = 0
+                loops_p = 0
+                while have_p < k_r and loops_p < max_lp:
+                    loops_p += 1
+                    p_idx = torch.searchsorted(
+                        cdf_rm_gpu, torch.rand(batch_p, device=device, generator=gen, dtype=torch.float64), right=True
+                    ).clamp(max=n_rep - 1)
+                    st_r = torch.rand(batch_p, device=device, generator=gen) < 0.5
+                    off_r = torch.randint(0, max_off_se, (batch_p,), device=device, generator=gen)
+                    end_r = off_r + rl - 1
+                    scale_p = 1.0 / rm_gpu[p_idx].clamp(min=1e-30)
+                    u_p = torch.rand(batch_p, device=device, generator=gen)
+                    w_end_p = None
+                    if we_fused_gpu is not None and pos_idx_kef_gpu is not None:
+                        l_k = pool_gpu[p_idx.unsqueeze(1), off_r.unsqueeze(1) + pos_idx_kef_gpu.unsqueeze(0)]
+                        r_k = comp_lut[pool_gpu[p_idx.unsqueeze(1), end_r.unsqueeze(1) - pos_idx_kef_gpu.unsqueeze(0)].long()]
+                        b_k = torch.where(st_r.unsqueeze(1), l_k, r_k)
+                        no_ne = (b_k < 4).all(dim=1)
+                        if not no_ne.any():
+                            continue
+                        p_idx, st_r, off_r, end_r, scale_p, u_p, b_k = (
+                            p_idx[no_ne], st_r[no_ne], off_r[no_ne], end_r[no_ne], scale_p[no_ne], u_p[no_ne], b_k[no_ne]
+                        )
+                        w_end_p = we_fused_gpu[_encode_endk_torch(b_k, k_end_f_gpu)]
+                        k1_p = u_p < (scale_p * w_end_p * (wc_fused_max_gpu * m_tail_max_gpu))
+                        if not k1_p.any():
+                            continue
+                        p_idx, st_r, off_r, end_r, scale_p, u_p, w_end_p = (
+                            p_idx[k1_p], st_r[k1_p], off_r[k1_p], end_r[k1_p], scale_p[k1_p], u_p[k1_p], w_end_p[k1_p]
+                        )
+                    left_s = pool_gpu[p_idx.unsqueeze(1), off_r.unsqueeze(1) + r_idx.unsqueeze(0)]
+                    right_s = comp_lut[pool_gpu[p_idx.unsqueeze(1), end_r.unsqueeze(1) - r_idx.unsqueeze(0)].long()]
+                    r1_s = torch.where(st_r.unsqueeze(1), left_s, right_s)
+                    ok_acgt = (r1_s[:, :k_valid_p] < 4).all(dim=1)
+                    if not ok_acgt.any():
+                        continue
+                    r1_s, scale_p, u_p = r1_s[ok_acgt], scale_p[ok_acgt], u_p[ok_acgt]
+                    w_ec_p = w_end_p[ok_acgt] if w_end_p is not None else torch.ones(r1_s.shape[0], device=device, dtype=torch.float32)
+                    if wc_fused_gpu is not None:
+                        gb_p, cb_p = _comp_bin_torch(r1_s, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
+                        w_ec_p = w_ec_p * wc_fused_gpu[gb_p, cb_p]
+                    if has_flank_f_gpu:
+                        k2_p = u_p < (scale_p * w_ec_p * m_tail_max_gpu)
+                        if not k2_p.any():
+                            continue
+                        r1_s, scale_p, u_p, w_ec_p = r1_s[k2_p], scale_p[k2_p], u_p[k2_p], w_ec_p[k2_p]
+                        fl_g = fl_fused_gpu[:k_valid_p] if fl_fused_gpu is not None else None
+                        fd_g = dn_fused_gpu[: max(0, k_valid_p - 1)] if dn_fused_gpu is not None else None
+                        w_tail_p = torch.exp(
+                            eval_flank_logw_torch(
+                                r1_s[:, :k_valid_p], fl_g, fd_g, k_end=k_end_gpu,
+                                interior_kmer4_t=ik4_fused_gpu, hp_log_t=hp_fused_gpu,
+                            )
+                            - d_log_shift_gpu
+                        )
+                        m_acc = u_p < (scale_p * w_ec_p * w_tail_p)
+                    else:
+                        m_acc = u_p < (scale_p * w_ec_p * math.exp(-d_log_shift_gpu))
+                    if not m_acc.any():
+                        continue
+                    r1_acc = r1_s[m_acc]
+                    acc_r1_t.append(r1_acc)
+                    have_p += int(r1_acc.shape[0])
+                if have_p < k_r:
+                    raise RuntimeError(
+                        f"GPU pool {label!r} rejection sampling exhausted loop budget ({loops_p}/{max_lp} loops): "
+                        f"accepted {have_p:,}/{k_r:,}. Refusing to emit unscored pool reads."
+                    )
+                return torch.cat(acc_r1_t, dim=0)[:k_r]
+
+            def _sample_unmapped_gpu(k_u: int):
+                nonlocal n_unscored_gpu
+                if k_u <= 0:
+                    return torch.empty((0, rl), device=device, dtype=torch.uint8)
+                if acc_spec_gpu is None:
+                    n_unscored_gpu += k_u
+                    return _rand_human_dinuc_gpu(
+                        k_u, rl, device, gen, cond_cdf_t=dinuc_cdf_gpu, cond4_cdf_t=dinuc4_cdf_gpu
+                    )
+                batch_u = min(600_000, max(131_072, k_u * 40))
+                if max_loops_cfg_gpu is not None:
+                    max_lu = max(1, int(max_loops_cfg_gpu))
+                else:
+                    max_lu = max(800, int(math.ceil(k_u / max(batch_u * 0.0005, 1.0))))
+                acc_u = []
+                have_u = 0
+                loops_u = 0
+                while have_u < k_u and loops_u < max_lu:
+                    loops_u += 1
+                    if q_unmap_cdf_gpu is not None:
+                        ke = torch.searchsorted(
+                            q_unmap_cdf_gpu,
+                            torch.rand(batch_u, device=device, generator=gen, dtype=torch.float64),
+                            right=True,
+                        ).clamp(max=len(q_unmap_cdf_gpu) - 1)
+                        pref = torch.empty((batch_u, k_end_gpu), device=device, dtype=torch.uint8)
+                        for j in range(k_end_gpu):
+                            pref[:, j] = ((ke >> (2 * (k_end_gpu - 1 - j))) & 3).to(torch.uint8)
+                        tail = _rand_human_dinuc_continue_gpu(
+                            pref[:, -1], rl - k_end_gpu, device, gen,
+                            cond_cdf_t=dinuc_cdf_gpu, cond4_cdf_t=dinuc4_cdf_gpu,
+                        )
+                        cand = torch.cat([pref, tail], dim=1)
+                        if (w_comp_gpu is not None) or acc_spec_gpu.has_flank:
+                            u_acc = torch.rand(cand.shape[0], device=device, generator=gen)
+                            if w_comp_gpu is not None:
+                                gb, cb = _comp_bin_torch(
+                                    cand, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max
+                                )
+                                w_c = w_comp_gpu[gb, cb]
+                                k1 = u_acc < (w_c / w_comp_max_u)
+                                if not k1.any():
+                                    continue
+                                cand, u_acc, w_c = cand[k1], u_acc[k1], w_c[k1]
+                            else:
+                                w_c = torch.ones(cand.shape[0], device=device, dtype=torch.float32)
+                            if acc_spec_gpu.has_flank and cand.shape[0] > 0:
+                                from .end_model import eval_flank_logw_torch
+
+                                fl_g = flank_log_gpu[:kv_u] if flank_log_gpu is not None else None
+                                fd_g = flank_dn_gpu[: max(0, kv_u - 1)] if flank_dn_gpu is not None else None
+                                w_tail = torch.exp(
+                                    eval_flank_logw_torch(
+                                        cand[:, :kv_u], fl_g, fd_g, k_end=k_end_gpu,
+                                        interior_kmer4_t=ik4_gpu, hp_log_t=hp_gpu,
+                                    )
+                                )
+                                m2 = u_acc < ((w_c * w_tail) / denom_u)
+                                if not m2.any():
+                                    continue
+                                cand = cand[m2]
+                    elif p1_lut_gpu is not None and k_end_gpu > 0:
+                        pref = _rand_human_dinuc_gpu(
+                            batch_u, k_end_gpu, device, gen, cond_cdf_t=dinuc_cdf_gpu, cond4_cdf_t=dinuc4_cdf_gpu
+                        )
+                        ke = _encode_endk_torch(pref, k_end_gpu)
+                        m1 = torch.rand(batch_u, device=device, generator=gen) < p1_lut_gpu[ke]
+                        if not m1.any():
+                            continue
+                        pref_s, ke_s = pref[m1], ke[m1]
+                        tail = _rand_human_dinuc_continue_gpu(
+                            pref_s[:, -1], rl - k_end_gpu, device, gen,
+                            cond_cdf_t=dinuc_cdf_gpu, cond4_cdf_t=dinuc4_cdf_gpu,
+                        )
+                        cand = torch.cat([pref_s, tail], dim=1)
+                        if comp_scale_gpu is not None and (w_comp_gpu is not None or acc_spec_gpu.has_flank):
+                            w_tail = torch.ones(cand.shape[0], device=device, dtype=torch.float32)
+                            if w_comp_gpu is not None:
+                                gb, cb = _comp_bin_torch(cand, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
+                                w_tail = w_tail * w_comp_gpu[gb, cb]
+                            if acc_spec_gpu.has_flank:
+                                from .end_model import eval_flank_logw_torch
+                                kv_u_fb = min(rl, acc_spec_gpu.k_valid)
+                                fl_g = flank_log_gpu[:kv_u_fb] if flank_log_gpu is not None else None
+                                fd_g = flank_dn_gpu[: max(0, kv_u_fb - 1)] if flank_dn_gpu is not None else None
+                                w_tail = w_tail * torch.exp(
+                                    eval_flank_logw_torch(
+                                        cand[:, :kv_u_fb], fl_g, fd_g, k_end=k_end_gpu,
+                                        interior_kmer4_t=ik4_gpu, hp_log_t=hp_gpu,
+                                    )
+                                )
+                            m2 = torch.rand(cand.shape[0], device=device, generator=gen) < (w_tail * comp_scale_gpu[ke_s])
+                            if not m2.any():
+                                continue
+                            cand = cand[m2]
+                    else:
+                        cand = _rand_human_dinuc_gpu(
+                            batch_u, rl, device, gen, cond_cdf_t=dinuc_cdf_gpu, cond4_cdf_t=dinuc4_cdf_gpu
+                        )
+                        if acc_spec_gpu.has_flank:
+                            from .end_model import eval_flank_logw_torch
+                            kv_u_fb = min(rl, acc_spec_gpu.k_valid)
+                            fl_g = flank_log_gpu[:kv_u_fb] if flank_log_gpu is not None else None
+                            fd_g = flank_dn_gpu[: max(0, kv_u_fb - 1)] if flank_dn_gpu is not None else None
+                            w_tot = torch.exp(
+                                eval_flank_logw_torch(
+                                    cand[:, :kv_u_fb], fl_g, fd_g, k_end=k_end_gpu,
+                                    interior_kmer4_t=ik4_gpu, hp_log_t=hp_gpu,
+                                )
+                            )
+                            if w_comp_gpu is not None:
+                                gb, cb = _comp_bin_torch(cand, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
+                                w_tot = w_tot * w_comp_gpu[gb, cb]
+                            m2 = torch.rand(cand.shape[0], device=device, generator=gen) < (w_tot / float(acc_spec_gpu.w_max_true))
+                        else:
+                            assert w_comp_norm_gpu is not None
+                            gb, cb = _comp_bin_torch(cand, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
+                            m2 = torch.rand(cand.shape[0], device=device, generator=gen) < w_comp_norm_gpu[gb, cb]
+                        if not m2.any():
+                            continue
+                        cand = cand[m2]
+                    acc_u.append(cand)
+                    have_u += int(cand.shape[0])
+                if have_u < k_u:
+                    raise RuntimeError(
+                        f"GPU unmapped rejection sampling exhausted loop budget ({loops_u}/{max_lu} loops): "
+                        f"accepted {have_u:,}/{k_u:,}. Refusing to emit unscored unmapped reads."
+                    )
+                return torch.cat(acc_u, dim=0)[:k_u]
+
+            use_prebatch_rep = (
+                (not paired) and (acc_spec_gpu is not None) and (rep_pool_gpu is not None) and (rep_rate > 0.0) and (rep_rm_gpu is not None)
+            )
+            use_prebatch_lmq = (
+                (not paired) and (acc_spec_gpu is not None) and (low_mapq_pool_gpu is not None) and (low_mapq_rate > 0.0) and (lmq_rm_gpu is not None)
+            )
+            rep_mask_all = rep_r1_all = lmq_mask_all = lmq_r1_all = None
+            rep_off = lmq_off = 0
+            if use_prebatch_rep or (use_prebatch_lmq and (not paired) and rep_pool_gpu is not None and rep_rate > 0.0):
+                rep_mask_all = torch.rand(n_fragments, device=device, generator=gen) < rep_rate
+                if use_prebatch_rep:
+                    k_rep_tot = int(rep_mask_all.sum().item())
+                    rep_r1_all = _sample_pool_rm_se_gpu(
+                        k_rep_tot, rep_pool_gpu, rep_rm_gpu, rep_cdf_rm_gpu, "repeat_pool"
+                    )
+            if use_prebatch_lmq:
+                lmq_mask_all = torch.rand(n_fragments, device=device, generator=gen) < low_mapq_rate
+                if rep_mask_all is not None:
+                    lmq_mask_all = lmq_mask_all & (~rep_mask_all)
+                k_lmq_tot = int(lmq_mask_all.sum().item())
+                lmq_r1_all = _sample_pool_rm_se_gpu(
+                    k_lmq_tot, low_mapq_pool_gpu, lmq_rm_gpu, lmq_cdf_rm_gpu, "low_mapq_pool"
+                )
+
+            unmap_mask_all = unmap_r1_all = unmap_r2_all = None
+            u_off = 0
+            if unmapped_rate > 0.0:
+                unmap_mask_all = torch.rand(n_fragments, device=device, generator=gen) < unmapped_rate
+                k_u_tot = int(unmap_mask_all.sum().item())
+                if k_u_tot > 0:
+                    unmap_r1_all = _sample_unmapped_gpu(k_u_tot)
+                    if paired:
+                        unmap_r2_all = _sample_unmapped_gpu(k_u_tot)
+
             for start in range(0, n_fragments, chunk_size):
                 end = min(n_fragments, start + chunk_size)
                 n = end - start
@@ -4767,72 +5771,106 @@ class FastCfDNAEngine:
                 cid = cid_all[start:end]
                 sb = sb_all[start:end]
 
-                l_pos = (gp.unsqueeze(1) + r_idx.unsqueeze(0)).clamp(0, self.genome.total_length - 1)
-                r_pos = ((gp + fl - 1).unsqueeze(1) - r_idx.unsqueeze(0)).clamp(0, self.genome.total_length - 1)
-                left = self._genome_gpu[l_pos].clone()
-                right = comp_lut[self._genome_gpu[r_pos].long()].clone()
-
-                # Deterministic pre-acceptance diploid/triploid/UPD germline haplotypes per contributor on GPU
-                for c_idx, c in enumerate(contribs):
-                    mask = cid == c_idx
-                    if not mask.any():
-                        continue
-                    idx_t = torch.nonzero(mask, as_tuple=False).squeeze(1)
-                    copies_c = hap_copies_gpu[c_idx]
-                    n_cp = len(copies_c)
-                    if n_cp > 0 and any(int(sp.numel()) > 0 for sp, _ in copies_c):
-                        copy_ids = (sb[idx_t] & 3) % n_cp
-                        gp_sub = gp[idx_t]
-                        rp_sub = (gp_sub + fl[idx_t] - 1).clamp(0, self.genome.total_length - 1)
-                        for ci_k, (sp_t, sa_t) in enumerate(copies_c):
-                            if int(sp_t.numel()) == 0:
-                                continue
-                            mc = copy_ids == ci_k
-                            if not mc.any():
-                                continue
-                            mi = idx_t[mc]
-                            l_part = left[mi]
-                            r_part = right[mi]
-                            apply_copy_snps_window_torch(
-                                l_part, gp[mi], torch.ones(mi.numel(), device=device, dtype=torch.bool), sp_t, sa_t
-                            )
-                            apply_copy_snps_window_torch(
-                                r_part, rp_sub[mc], torch.zeros(mi.numel(), device=device, dtype=torch.bool), sp_t, sa_t
-                            )
-                            left[mi] = l_part
-                            right[mi] = r_part
-
-                # Sparse molecular alterations (SNV/indel/repeat/inversion) — only hits overlapping reads!
-                if has_special:
-                    l_np = left.cpu().numpy()
-                    r_np = right.cpu().numpy()
-                    gp_np = gp.cpu().numpy()
-                    fl_np = fl.cpu().numpy()
-                    sb_np = sb.cpu().numpy()
-                    cid_np = cid.cpu().numpy()
+                if (not paired) and (not has_special):
+                    p5_r1 = torch.where(st, gp, (gp + fl - 1).clamp(0, self.genome.total_length - 1))
+                    step_r1 = torch.where(st, 1, -1)
+                    r1_pos = (p5_r1.unsqueeze(1) + step_r1.unsqueeze(1) * r_idx.unsqueeze(0)).clamp(
+                        0, self.genome.total_length - 1
+                    )
+                    raw_r1 = self._genome_gpu[r1_pos]
+                    r1 = torch.where(st.unsqueeze(1), raw_r1, comp_lut[raw_r1.long()]).clone()
                     for c_idx, c in enumerate(contribs):
-                        if not (c.mutations or c.repeats or c.inversions):
+                        mask = cid == c_idx
+                        if not mask.any():
                             continue
-                        sub = np.nonzero(cid_np == c_idx)[0]
-                        if len(sub) == 0:
+                        idx_t = torch.nonzero(mask, as_tuple=False).squeeze(1)
+                        copies_c = hap_copies_gpu[c_idx]
+                        n_cp = len(copies_c)
+                        if n_cp > 0 and any(int(sp.numel()) > 0 for sp, _ in copies_c):
+                            copy_ids = (sb[idx_t] & 3) % n_cp
+                            for ci_k, (sp_t, sa_t) in enumerate(copies_c):
+                                if int(sp_t.numel()) == 0:
+                                    continue
+                                mc = copy_ids == ci_k
+                                if not mc.any():
+                                    continue
+                                mi = idx_t[mc]
+                                r1_part = r1[mi]
+                                apply_copy_snps_window_torch(r1_part, p5_r1[mi], st[mi], sp_t, sa_t)
+                                r1[mi] = r1_part
+                    beyond = r_idx.unsqueeze(0) >= fl.unsqueeze(1)
+                    if beyond.any():
+                        ad_i = (r_idx.unsqueeze(0) - fl.unsqueeze(1)).clamp(0, rl - 1)
+                        ad_seq = torch.where(st.unsqueeze(1), adapter1[ad_i], adapter2[ad_i])
+                        r1 = torch.where(beyond, ad_seq, r1)
+                    r2 = None
+                else:
+                    l_pos = (gp.unsqueeze(1) + r_idx.unsqueeze(0)).clamp(0, self.genome.total_length - 1)
+                    r_pos = ((gp + fl - 1).unsqueeze(1) - r_idx.unsqueeze(0)).clamp(0, self.genome.total_length - 1)
+                    left = self._genome_gpu[l_pos].clone()
+                    right = comp_lut[self._genome_gpu[r_pos].long()].clone()
+
+                    # Deterministic pre-acceptance diploid/triploid/UPD germline haplotypes per contributor on GPU
+                    for c_idx, c in enumerate(contribs):
+                        mask = cid == c_idx
+                        if not mask.any():
                             continue
-                        ls, rs = apply_condition_alterations_np(
-                            l_np[sub], r_np[sub], gp_np[sub], fl_np[sub], sb_np[sub],
-                            c, self.genome, rl, rng_alt,
-                        )
-                        l_np[sub], r_np[sub] = ls, rs
-                    left = torch.from_numpy(l_np).to(device)
-                    right = torch.from_numpy(r_np).to(device)
+                        idx_t = torch.nonzero(mask, as_tuple=False).squeeze(1)
+                        copies_c = hap_copies_gpu[c_idx]
+                        n_cp = len(copies_c)
+                        if n_cp > 0 and any(int(sp.numel()) > 0 for sp, _ in copies_c):
+                            copy_ids = (sb[idx_t] & 3) % n_cp
+                            gp_sub = gp[idx_t]
+                            rp_sub = (gp_sub + fl[idx_t] - 1).clamp(0, self.genome.total_length - 1)
+                            for ci_k, (sp_t, sa_t) in enumerate(copies_c):
+                                if int(sp_t.numel()) == 0:
+                                    continue
+                                mc = copy_ids == ci_k
+                                if not mc.any():
+                                    continue
+                                mi = idx_t[mc]
+                                l_part = left[mi]
+                                r_part = right[mi]
+                                apply_copy_snps_window_torch(
+                                    l_part, gp[mi], torch.ones(mi.numel(), device=device, dtype=torch.bool), sp_t, sa_t
+                                )
+                                apply_copy_snps_window_torch(
+                                    r_part, rp_sub[mc], torch.zeros(mi.numel(), device=device, dtype=torch.bool), sp_t, sa_t
+                                )
+                                left[mi] = l_part
+                                right[mi] = r_part
 
-                # Adapter read-through when frag_len < read_len
-                beyond = r_idx.unsqueeze(0) >= fl.unsqueeze(1)
-                if beyond.any():
-                    ad_i = (r_idx.unsqueeze(0) - fl.unsqueeze(1)).clamp(0, rl - 1)
-                    left = torch.where(beyond, adapter1[ad_i], left)
-                    right = torch.where(beyond, adapter2[ad_i], right)
+                    # Sparse molecular alterations (SNV/indel/repeat/inversion) — only hits overlapping reads!
+                    if has_special:
+                        l_np = left.cpu().numpy()
+                        r_np = right.cpu().numpy()
+                        gp_np = gp.cpu().numpy()
+                        fl_np = fl.cpu().numpy()
+                        sb_np = sb.cpu().numpy()
+                        cid_np = cid.cpu().numpy()
+                        for c_idx, c in enumerate(contribs):
+                            if not (c.mutations or c.repeats or c.inversions):
+                                continue
+                            sub = np.nonzero(cid_np == c_idx)[0]
+                            if len(sub) == 0:
+                                continue
+                            ls, rs = apply_condition_alterations_np(
+                                l_np[sub], r_np[sub], gp_np[sub], fl_np[sub], sb_np[sub],
+                                c, self.genome, rl, rng_alt,
+                            )
+                            l_np[sub], r_np[sub] = ls, rs
+                        left = torch.from_numpy(l_np).to(device)
+                        right = torch.from_numpy(r_np).to(device)
 
-                r1 = torch.where(st.unsqueeze(1), left, right)
-                r2 = torch.where(st.unsqueeze(1), right, left) if paired else None
+                    # Adapter read-through when frag_len < read_len
+                    beyond = r_idx.unsqueeze(0) >= fl.unsqueeze(1)
+                    if beyond.any():
+                        ad_i = (r_idx.unsqueeze(0) - fl.unsqueeze(1)).clamp(0, rl - 1)
+                        left = torch.where(beyond, adapter1[ad_i], left)
+                        right = torch.where(beyond, adapter2[ad_i], right)
+
+                    r1 = torch.where(st.unsqueeze(1), left, right)
+                    r2 = torch.where(st.unsqueeze(1), right, left) if paired else None
 
                 # Pericentromeric / KI/GL repeat pool + GRCh38 MAPQ==0 pool injection (under exact acceptance!)
                 def _diverge_tensor_gpu(seq_r, div_rate: float):
@@ -4852,12 +5890,12 @@ class FastCfDNAEngine:
 
                 def _apply_pool_gpu(
                     r1_t, r2_t, pool_gpu, cdf_gpu, rate: float, div_rate: float = 0.0, exclude_mask=None, label: str = "pool",
-                    rm_gpu=None, cdf_rm_gpu=None,
+                    rm_gpu=None, cdf_rm_gpu=None, mask_override=None,
                 ):
                     nonlocal n_unscored_gpu
                     if pool_gpu is None or rate <= 0.0:
                         return r1_t, r2_t, None
-                    mask = torch.rand(n, device=device, generator=gen) < rate
+                    mask = mask_override if mask_override is not None else (torch.rand(n, device=device, generator=gen) < rate)
                     if exclude_mask is not None:
                         mask = mask & (~exclude_mask)
                     if not mask.any():
@@ -4907,6 +5945,11 @@ class FastCfDNAEngine:
                         n_unscored_gpu += k_r
                         return r1_t, r2_t, mask
 
+                    # Exact per-row max proposal on GPU with Stage-1/Stage-2 early-exit & pre-fused scoring
+                    if rm_gpu is not None and r2_t is None and div_rate == 0.0:
+                        r1_t[idx_r] = _sample_pool_rm_se_gpu(k_r, pool_gpu, rm_gpu, cdf_rm_gpu, label)
+                        return r1_t, r2_t, mask
+
                     # Exact GPU rejection loop over pool windows (zero unscored reads!)
                     batch_p = min(500_000, max(32_768, k_r * 20))
                     if max_loops_cfg_gpu is not None:
@@ -4919,94 +5962,6 @@ class FastCfDNAEngine:
                     acc_r1_t, acc_r2_t = [], []
                     have_p = 0
                     loops_p = 0
-
-                    # Exact per-row max proposal on GPU when flank is active and div_rate == 0
-                    if rm_gpu is not None and r2_t is None and div_rate == 0.0:
-                        if cdf_rm_gpu is None:
-                            raise RuntimeError(
-                                f"GPU pool {label!r} rejection sampling exhausted loop budget (0/{max_lp} loops): "
-                                "all rows have zero acceptance weight. Refusing to emit unscored pool reads."
-                            )
-                        from .end_model import eval_flank_logw_torch
-
-                        while have_p < k_r and loops_p < max_lp:
-                            loops_p += 1
-                            p_idx = torch.searchsorted(
-                                cdf_rm_gpu, torch.rand(batch_p, device=device, generator=gen, dtype=torch.float64), right=True
-                            ).clamp(max=n_rep - 1)
-                            st_r = torch.rand(batch_p, device=device, generator=gen) < 0.5
-                            off_r = torch.randint(0, max_off_se, (batch_p,), device=device, generator=gen)
-                            end_r = off_r + rl - 1
-                            left_s = pool_gpu[p_idx.unsqueeze(1), off_r.unsqueeze(1) + r_idx.unsqueeze(0)]
-                            right_s = comp_lut[pool_gpu[p_idx.unsqueeze(1), end_r.unsqueeze(1) - r_idx.unsqueeze(0)].long()]
-                            r1_s = torch.where(st_r.unsqueeze(1), left_s, right_s)
-                            ok_acgt = (r1_s[:, :k_valid_p] < 4).all(dim=1)
-                            if not ok_acgt.any():
-                                continue
-                            r1_s = r1_s[ok_acgt]
-                            p_sub = p_idx[ok_acgt]
-                            w_b = torch.ones(r1_s.shape[0], device=device, dtype=torch.float32)
-                            ke_p = None
-                            if w_end_base_gpu is not None and k_end_gpu > 0:
-                                ke_p = _encode_endk_torch(r1_s[:, :k_end_gpu], k_end_gpu)
-                                w_b = w_b * w_end_base_gpu[ke_p]
-                            gb_p = cb_p = None
-                            if w_comp_base_gpu is not None:
-                                gb_p, cb_p = _comp_bin_torch(r1_s, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
-                                w_b = w_b * w_comp_base_gpu[gb_p, cb_p]
-                            if flank_log_base_gpu is not None or flank_dn_base_gpu is not None or ik4_base_gpu is not None or hp_base_gpu is not None:
-                                fl_g = flank_log_base_gpu[:k_valid_p] if flank_log_base_gpu is not None else None
-                                fd_g = flank_dn_base_gpu[: max(0, k_valid_p - 1)] if flank_dn_base_gpu is not None else None
-                                w_b = w_b * torch.exp(
-                                    eval_flank_logw_torch(
-                                        r1_s[:, :k_valid_p], fl_g, fd_g, k_end=k_end_gpu,
-                                        interior_kmer4_t=ik4_base_gpu, hp_log_t=hp_base_gpu,
-                                    )
-                                )
-                            p_acc = w_b / rm_gpu[p_sub].clamp(min=1e-30)
-                            if r_end7_gpu is not None and k_end_gpu == 7:
-                                if ke_p is None:
-                                    ke_p = _encode_endk_torch(r1_s[:, :7], 7)
-                                p_acc = p_acc * r_end7_gpu[ke_p]
-                            elif r_end4_gpu is not None:
-                                xi4 = r1_s[:, :4].to(torch.int64)
-                                k4 = (xi4[:, 0] << 6) | (xi4[:, 1] << 4) | (xi4[:, 2] << 2) | xi4[:, 3]
-                                p_acc = p_acc * r_end4_gpu[k4]
-                            if r_comp_gpu is not None:
-                                if gb_p is None:
-                                    gb_p, cb_p = _comp_bin_torch(r1_s, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
-                                p_acc = p_acc * r_comp_gpu[gb_p, cb_p]
-                            if d_fl_gpu is not None or d_dn_gpu is not None:
-                                df_g = d_fl_gpu[:k_valid_p] if d_fl_gpu is not None else None
-                                dd_g = d_dn_gpu[: max(0, k_valid_p - 1)] if d_dn_gpu is not None else None
-                                p_acc = p_acc * torch.exp(
-                                    eval_flank_logw_torch(r1_s[:, :k_valid_p], df_g, dd_g, k_end=k_end_gpu) - d_fl_max_gpu
-                                )
-                            if d_ik4_gpu is not None:
-                                from .end_model import eval_kmer4_logw_torch
-
-                                p_acc = p_acc * torch.exp(
-                                    eval_kmer4_logw_torch(r1_s[:, :k_valid_p], d_ik4_gpu, k_end=k_end_gpu) - d_ik4_max_gpu
-                                )
-                            if d_hp_gpu is not None:
-                                from .end_model import eval_hp_logw_torch
-
-                                p_acc = p_acc * torch.exp(
-                                    eval_hp_logw_torch(r1_s[:, :k_valid_p], d_hp_gpu) - d_hp_max_gpu
-                                )
-                            m_acc = torch.rand(r1_s.shape[0], device=device, generator=gen) < p_acc
-                            if not m_acc.any():
-                                continue
-                            r1_acc = r1_s[m_acc]
-                            acc_r1_t.append(r1_acc)
-                            have_p += int(r1_acc.shape[0])
-                        if have_p < k_r:
-                            raise RuntimeError(
-                                f"GPU pool {label!r} rejection sampling exhausted loop budget ({loops_p}/{max_lp} loops): "
-                                f"accepted {have_p:,}/{k_r:,}. Refusing to emit unscored pool reads."
-                            )
-                        r1_t[idx_r] = torch.cat(acc_r1_t, dim=0)[:k_r]
-                        return r1_t, r2_t, mask
 
                     while have_p < k_r and loops_p < max_lp:
                         loops_p += 1
@@ -5130,14 +6085,31 @@ class FastCfDNAEngine:
                         r2_t[idx_r] = torch.cat(acc_r2_t, dim=0)[:k_r]
                     return r1_t, r2_t, mask
 
-                r1, r2, rep_m = _apply_pool_gpu(
-                    r1, r2, rep_pool_gpu, rep_cdf_gpu, rep_rate, div_rate=sat_div_rate, label="repeat_pool",
-                    rm_gpu=rep_rm_gpu, cdf_rm_gpu=rep_cdf_rm_gpu,
-                )
-                r1, r2, _ = _apply_pool_gpu(
-                    r1, r2, low_mapq_pool_gpu, low_mapq_cdf_gpu, low_mapq_rate, div_rate=0.0, exclude_mask=rep_m, label="low_mapq_pool",
-                    rm_gpu=lmq_rm_gpu, cdf_rm_gpu=lmq_cdf_rm_gpu,
-                )
+                if rep_r1_all is not None and rep_mask_all is not None:
+                    rep_m = rep_mask_all[start:end]
+                    if rep_m.any():
+                        idx_r = torch.nonzero(rep_m, as_tuple=False).squeeze(1)
+                        k_rep_chunk = int(idx_r.numel())
+                        r1[idx_r] = rep_r1_all[rep_off : rep_off + k_rep_chunk]
+                        rep_off += k_rep_chunk
+                else:
+                    r1, r2, rep_m = _apply_pool_gpu(
+                        r1, r2, rep_pool_gpu, rep_cdf_gpu, rep_rate, div_rate=sat_div_rate, label="repeat_pool",
+                        rm_gpu=rep_rm_gpu, cdf_rm_gpu=rep_cdf_rm_gpu,
+                        mask_override=(rep_mask_all[start:end] if rep_mask_all is not None else None),
+                    )
+                if lmq_r1_all is not None and lmq_mask_all is not None:
+                    lmq_m = lmq_mask_all[start:end]
+                    if lmq_m.any():
+                        idx_l = torch.nonzero(lmq_m, as_tuple=False).squeeze(1)
+                        k_lmq_chunk = int(idx_l.numel())
+                        r1[idx_l] = lmq_r1_all[lmq_off : lmq_off + k_lmq_chunk]
+                        lmq_off += k_lmq_chunk
+                else:
+                    r1, r2, _ = _apply_pool_gpu(
+                        r1, r2, low_mapq_pool_gpu, low_mapq_cdf_gpu, low_mapq_rate, div_rate=0.0, exclude_mask=rep_m, label="low_mapq_pool",
+                        rm_gpu=lmq_rm_gpu, cdf_rm_gpu=lmq_cdf_rm_gpu,
+                    )
 
                 # Vectorized GPU 1-2bp indels (interior [7, rl-4) to preserve full 5' 7-mer 0..6)
                 def apply_indels_gpu(seq):
@@ -5190,7 +6162,9 @@ class FastCfDNAEngine:
                     sc_lens = torch.randint(5, max_len, (k_sc,), device=device, generator=gen)
                     starts = rl - sc_lens
                     sc_sub_mask = r_idx.unsqueeze(0) >= starts.unsqueeze(1)
-                    rep_b = _rand_human_dinuc_gpu(k_sc, rl, device, gen, cond_cdf_t=dinuc_cdf_gpu)
+                    rep_b = _rand_human_dinuc_gpu(
+                        k_sc, rl, device, gen, cond_cdf_t=dinuc_cdf_gpu, cond4_cdf_t=dinuc4_cdf_gpu
+                    )
                     seq[idx_sc] = torch.where(sc_sub_mask, rep_b, seq[idx_sc])
                     sc_mask = torch.zeros((n, rl), device=device, dtype=torch.bool)
                     sc_mask[idx_sc] = sc_sub_mask
@@ -5267,7 +6241,9 @@ class FastCfDNAEngine:
                         k_ep = int(idx_ep.numel())
                         rng_ep = np.random.default_rng(seed + start + 61337)
                         ep_seqs, ep_s, ep_unsc = _sample_polyg_early_np(
-                            k_ep, rl, polyg_early_probs, acc_spec_gpu, rng_ep, max_loops_cfg=max_loops_cfg_gpu, mode=polyg_early_mode
+                            k_ep, rl, polyg_early_probs, acc_spec_gpu, rng_ep,
+                            max_loops_cfg=max_loops_cfg_gpu, mode=polyg_early_mode,
+                            w_max_local=polyg_early_w_max_gpu,
                         )
                         n_unscored_gpu += int(ep_unsc)
                         ep_t = torch.from_numpy(ep_seqs).to(device=device, dtype=torch.uint8)
@@ -5283,117 +6259,16 @@ class FastCfDNAEngine:
                                 pg2_mask = torch.zeros((n, rl), device=device, dtype=torch.bool)
                             pg2_mask[idx_ep] = ep_sub_m
 
-                def _sample_unmapped_gpu(k_u: int):
-                    nonlocal n_unscored_gpu
-                    if acc_spec_gpu is None:
-                        n_unscored_gpu += k_u
-                        return _rand_human_dinuc_gpu(k_u, rl, device, gen, cond_cdf_t=dinuc_cdf_gpu)
-                    batch_u = min(500_000, max(32_768, k_u * 20))
-                    if max_loops_cfg_gpu is not None:
-                        max_lu = max(1, int(max_loops_cfg_gpu))
-                    else:
-                        max_lu = max(800, int(math.ceil(k_u / max(batch_u * 0.0005, 1.0))))
-                    acc_u = []
-                    have_u = 0
-                    loops_u = 0
-                    while have_u < k_u and loops_u < max_lu:
-                        loops_u += 1
-                        if p1_lut_gpu is not None and k_end_gpu > 0:
-                            pref = _rand_human_dinuc_gpu(batch_u, k_end_gpu, device, gen, cond_cdf_t=dinuc_cdf_gpu)
-                            ke = _encode_endk_torch(pref, k_end_gpu)
-                            m1 = torch.rand(batch_u, device=device, generator=gen) < p1_lut_gpu[ke]
-                            if not m1.any():
-                                continue
-                            pref_s, ke_s = pref[m1], ke[m1]
-                            tail = _rand_human_dinuc_continue_gpu(pref_s[:, -1], rl - k_end_gpu, device, gen, cond_cdf_t=dinuc_cdf_gpu)
-                            cand = torch.cat([pref_s, tail], dim=1)
-                            if comp_scale_gpu is not None and (w_comp_gpu is not None or acc_spec_gpu.has_flank):
-                                w_tail = torch.ones(cand.shape[0], device=device, dtype=torch.float32)
-                                if w_comp_gpu is not None:
-                                    gb, cb = _comp_bin_torch(cand, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
-                                    w_tail = w_tail * w_comp_gpu[gb, cb]
-                                if acc_spec_gpu.has_flank:
-                                    from .end_model import eval_flank_logw_torch
-                                    kv_u = min(rl, acc_spec_gpu.k_valid)
-                                    fl_g = flank_log_gpu[:kv_u] if flank_log_gpu is not None else None
-                                    fd_g = flank_dn_gpu[: max(0, kv_u - 1)] if flank_dn_gpu is not None else None
-                                    w_tail = w_tail * torch.exp(
-                                        eval_flank_logw_torch(
-                                            cand[:, :kv_u], fl_g, fd_g, k_end=k_end_gpu,
-                                            interior_kmer4_t=ik4_gpu, hp_log_t=hp_gpu,
-                                        )
-                                    )
-                                m2 = torch.rand(cand.shape[0], device=device, generator=gen) < (w_tail * comp_scale_gpu[ke_s])
-                                if not m2.any():
-                                    continue
-                                cand = cand[m2]
-                        else:
-                            cand = _rand_human_dinuc_gpu(batch_u, rl, device, gen, cond_cdf_t=dinuc_cdf_gpu)
-                            if acc_spec_gpu.has_flank:
-                                from .end_model import eval_flank_logw_torch
-                                kv_u = min(rl, acc_spec_gpu.k_valid)
-                                fl_g = flank_log_gpu[:kv_u] if flank_log_gpu is not None else None
-                                fd_g = flank_dn_gpu[: max(0, kv_u - 1)] if flank_dn_gpu is not None else None
-                                w_tot = torch.exp(
-                                    eval_flank_logw_torch(
-                                        cand[:, :kv_u], fl_g, fd_g, k_end=k_end_gpu,
-                                        interior_kmer4_t=ik4_gpu, hp_log_t=hp_gpu,
-                                    )
-                                )
-                                if w_comp_gpu is not None:
-                                    gb, cb = _comp_bin_torch(cand, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
-                                    w_tot = w_tot * w_comp_gpu[gb, cb]
-                                m2 = torch.rand(cand.shape[0], device=device, generator=gen) < (w_tot / float(acc_spec_gpu.w_max_true))
-                            else:
-                                assert w_comp_norm_gpu is not None
-                                gb, cb = _comp_bin_torch(cand, acc_spec_gpu.gc_min, acc_spec_gpu.gc_max, acc_spec_gpu.cpg_max)
-                                m2 = torch.rand(cand.shape[0], device=device, generator=gen) < w_comp_norm_gpu[gb, cb]
-                            if not m2.any():
-                                continue
-                            cand = cand[m2]
-                        acc_u.append(cand)
-                        have_u += int(cand.shape[0])
-                    if have_u < k_u:
-                        raise RuntimeError(
-                            f"GPU unmapped rejection sampling exhausted loop budget ({loops_u}/{max_lu} loops): "
-                            f"accepted {have_u:,}/{k_u:,}. Refusing to emit unscored unmapped reads."
-                        )
-                    return torch.cat(acc_u, dim=0)[:k_u]
-
                 unmap_m = None
-                if unmapped_rate > 0.0:
-                    unmap_m = torch.rand(n, device=device, generator=gen) < unmapped_rate
+                if unmap_mask_all is not None:
+                    unmap_m = unmap_mask_all[start:end]
                     if unmap_m.any():
                         idx_u = torch.nonzero(unmap_m, as_tuple=False).squeeze(1)
-                        k_u = int(idx_u.numel())
-                        r1[idx_u] = _sample_unmapped_gpu(k_u)
-                        if r2 is not None:
-                            r2[idx_u] = _sample_unmapped_gpu(k_u)
-
-                _ecr_raw = getattr(p, "err_ctx_rate", None)
-                _epr_raw = getattr(p, "err_pos_rate", None)
-                _ecdf_raw = getattr(p, "err_ctx_sub_cdf", None)
-                use_ctx_err_gpu = (
-                    _ecr_raw is not None
-                    and len(_ecr_raw) == 64
-                    and _ecdf_raw is not None
-                    and getattr(_ecdf_raw, "shape", None) == (64, 4)
-                )
-                err_ctx_rate_t = (
-                    torch.from_numpy(np.asarray(_ecr_raw, dtype=np.float32)).to(device=device)
-                    if use_ctx_err_gpu
-                    else None
-                )
-                err_ctx_cdf_t = (
-                    torch.from_numpy(np.asarray(_ecdf_raw, dtype=np.float32)).to(device=device)
-                    if use_ctx_err_gpu
-                    else None
-                )
-                err_pos_rate_t = (
-                    torch.from_numpy(np.asarray(_epr_raw[:rl], dtype=np.float32)).to(device=device)
-                    if (_epr_raw is not None and len(_epr_raw) >= rl)
-                    else None
-                )
+                        k_u_chunk = int(idx_u.numel())
+                        r1[idx_u] = unmap_r1_all[u_off : u_off + k_u_chunk]
+                        if r2 is not None and unmap_r2_all is not None:
+                            r2[idx_u] = unmap_r2_all[u_off : u_off + k_u_chunk]
+                        u_off += k_u_chunk
 
                 def synth_q_err_gpu(seq, q_mean, err_mult, sc_mask=None, pg_mask=None):
                     low_c = torch.rand(n, 1, device=device, generator=gen) < 0.12

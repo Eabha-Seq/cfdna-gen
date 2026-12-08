@@ -586,6 +586,9 @@ def test_stratum1_4reg_bound_soundness_and_b0_b64_parity() -> None:
     c0 = eng0._allocate_counts(n_reads, contribs0)
     c64 = eng64._allocate_counts(n_reads, contribs64)
 
+    # Use the same seed for B=0 and B=64 so both draw the identical SampleHaplotypeTable on this
+    # 120 kb synthetic genome (matching test_non_isolated_dense_snp_bound_soundness); B=0 and B=64
+    # execute distinct proposal algorithms and RNG streams, so read draws remain independent.
     out0 = eng0._run_cuda_fastq(
         n_reads, contribs0, c0, d0, p0.theta.copy(), 0.0, hooks, seed=3532,
         r1_path=None, r2_path=None, truth_path=None, chunk_size=50_000,
@@ -593,7 +596,7 @@ def test_stratum1_4reg_bound_soundness_and_b0_b64_parity() -> None:
         collect_features=True, collect_k=50, collect_max_reads=n_reads, phys_tilts=pt_par,
     )
     out64 = eng64._run_cuda_fastq(
-        n_reads, contribs64, c64, d64, p64.theta.copy(), 0.0, hooks, seed=3533,
+        n_reads, contribs64, c64, d64, p64.theta.copy(), 0.0, hooks, seed=3532,
         r1_path=None, r2_path=None, truth_path=None, chunk_size=50_000,
         compress=False, qc_latents=pt_par["qc_latents"],
         collect_features=True, collect_k=50, collect_max_reads=n_reads, phys_tilts=pt_par,
@@ -608,7 +611,7 @@ def test_stratum1_4reg_bound_soundness_and_b0_b64_parity() -> None:
 
     assert rms_e4 < 1.35 and max_e4 < 4.0, f"B0/B64 end4: rms={rms_e4:.3f}, max={max_e4:.3f}"
     assert rms_pb < 1.35 and max_pb < 4.0, f"B0/B64 pb: rms={rms_pb:.3f}, max={max_pb:.3f}"
-    assert rms_gc < 1.50 and max_gc < 4.0, f"B0/B64 gc: rms={rms_gc:.3f}, max={max_gc:.3f}"
+    assert rms_gc < 1.35 and max_gc < 4.0, f"B0/B64 gc: rms={rms_gc:.3f}, max={max_gc:.3f}"
     assert rms_k4 < 1.35 and max_k4 < 4.0, f"B0/B64 k4: rms={rms_k4:.3f}, max={max_k4:.3f}"
     assert max_hp < 3.5, f"B0/B64 hp: rms={rms_hp:.3f}, max={max_hp:.3f}"
 

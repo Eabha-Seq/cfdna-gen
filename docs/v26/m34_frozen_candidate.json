@@ -1,0 +1,134 @@
+{
+  "candidate_id": "v26_m34_frozen_exp8",
+  "selected_candidate": "M3.3_exp8",
+  "source_commit": "dd5c6c7",
+  "calibration_split": "CAL_30",
+  "frozen_profile_prefix": "/mnt/cc/v2_real_validation/v26_cal/profiles/cal_nextseq30_v26_m34_frozen",
+  "source_profile_prefix": "/mnt/cc/v2_real_validation/v26_cal/profiles/cal_nextseq30_v26_m33_exp8_full30",
+  "profile_sha256": {
+    "json": "2aba755feb82da25381e70be190c5fdb23c416306f60cdf4ec38cf0ac8da8c2e",
+    "npz": "1a2e935ef09dbe7f00da475fffe0d0ff69663ce10a5a2c2c372130219b047bd9"
+  },
+  "base_config": {
+    "comp_gc_min": 0,
+    "comp_gc_max": 47,
+    "comp_cpg_max": 6,
+    "cgi_depletion_ref": 0.007058,
+    "cgi_depletion_clip": [
+      0.3,
+      1.0
+    ],
+    "repeat_pool_per_class": 4000,
+    "repeat_pool_rate_clip": [
+      0.002,
+      0.12
+    ],
+    "low_mapq_pool_size": 8192,
+    "pileup_rate_scale": 0.35,
+    "polyg_mode": "tail",
+    "polyg_early_mode": "scatter",
+    "polyg_early_update": "additive_gc48_50",
+    "polyg_early_gc48_init_weight": 0.7,
+    "polyg_rel_cv_blend": [
+      0.5,
+      0.5
+    ],
+    "proposal_block_size": 250,
+    "pass_iters": [
+      130,
+      120,
+      110
+    ],
+    "closed_loop_passes": 2,
+    "closed_loop_probe_reads": 16000000,
+    "closed_loop_step_damping": [
+      0.85,
+      0.78
+    ],
+    "pseudocount": 2.0,
+    "flank_l2": 0.0001,
+    "flank_damping": 0.4,
+    "kmer4_l2": 3e-05,
+    "kmer4_damping": 0.7,
+    "kmer4_max_abs": 0.028,
+    "interior_kmer4_ortho_dim": 5,
+    "fit_hp_log_weights": true,
+    "hp8_log_weight_clip": [
+      -0.35,
+      0.35
+    ],
+    "hp12_log_weight_clip": [
+      -0.45,
+      0.45
+    ],
+    "dup_sd_scale": 0.72
+  },
+  "latent_kwargs": {
+    "k_factors": null,
+    "shrinkage": null,
+    "k_grid": [
+      6,
+      7,
+      8
+    ],
+    "alpha_grid": [
+      0.05,
+      0.1,
+      0.2,
+      0.35,
+      0.5
+    ],
+    "noise_var_frac": 0.05,
+    "dispersion_scale": 0.98,
+    "qc_resid_names": [
+      "polyg_early_rate",
+      "dup_mean",
+      "repeat_pool_rate",
+      "unmapped_rate",
+      "low_mapq_rate",
+      "pileup_rate"
+    ],
+    "proportional_ridge": true,
+    "end4_ridge_floor": 2.5e-05,
+    "fit_kmer4_latents": true,
+    "kmer4_ridge_rel": 1.0,
+    "kmer4_ridge_floor": 0.03,
+    "fit_hp_latents": true,
+    "fit_comp_interaction": true,
+    "use_end_log_score": true,
+    "nonlinear_eta_iters": 0,
+    "fit_seq_resid": true,
+    "seq_resid_scale": 0.75,
+    "interior_resid_scale": 0.35,
+    "fit_sat_resid": true,
+    "fit_gmm_components": 2,
+    "gmm_covariance_type": "tied",
+    "gmm_reg_covar": 0.05,
+    "gmm_min_weight": 0.04,
+    "n_jensen_pairs": 512,
+    "n_jensen_iters": 24,
+    "n_jensen_reads": 400000
+  },
+  "smoke_check_100k_gpu0": {
+    "device": "cuda:0",
+    "fetal_sex": "F",
+    "fetal_fraction": 0.1,
+    "n_fragments": 100000,
+    "compress": false,
+    "latOFF": {
+      "seed": 34001,
+      "enable_latents": false,
+      "r1_sha256": "03b2e296cdee10dfba6b3c3e19c78458d0ac48b8c2b5f1bf2f617c5278074cb3",
+      "unscored": 0,
+      "repeatable": true
+    },
+    "latON": {
+      "seed": 34002,
+      "enable_latents": true,
+      "r1_sha256": "a0adda98dceeddcfafff3236117fc92c227043c26282923b57999165b0b496eb",
+      "unscored": 0,
+      "repeatable": true
+    }
+  },
+  "m4_readiness_notes": "M3.4 candidate freeze complete for Exp 8 (CAL_30 only). M4 has NOT started; DEV_V26, EVAL_V26, EVAL_97, and EVAL_100 were never touched or accessed."
+}

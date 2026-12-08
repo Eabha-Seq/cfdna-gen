@@ -18,6 +18,10 @@ Provides:
 from ._version import __version__
 from .calibrate import (
     CHM13_SATELLITE_CLASSES,
+    V26_M34_FROZEN_BASE_CONFIG,
+    V26_M34_FROZEN_CANDIDATE_ID,
+    V26_M34_FROZEN_LATENT_KWARGS,
+    V26_M34_FROZEN_SOURCE_COMMIT,
     ProfileCalibrator,
     assert_zero_leakage,
     build_biophysical_cov_basis,
@@ -36,6 +40,7 @@ from .calibrate import (
     fit_physical_latent_model,
     fit_pileup_hotspots,
     fit_qc_latents,
+    get_v26_m34_frozen_config,
     load_ucsc_cpg_islands,
     log_calibration_inputs,
     select_physical_latent_hyperparams_cv,
@@ -185,6 +190,11 @@ __all__ = [
     "calibrate_post_alignment_theta",
     "log_calibration_inputs",
     "assert_zero_leakage",
+    "V26_M34_FROZEN_CANDIDATE_ID",
+    "V26_M34_FROZEN_SOURCE_COMMIT",
+    "V26_M34_FROZEN_BASE_CONFIG",
+    "V26_M34_FROZEN_LATENT_KWARGS",
+    "get_v26_m34_frozen_config",
     # Main API & Legacy AR Compatibility
     "CfDNAGenerator",
     "CfDNACausalLM",

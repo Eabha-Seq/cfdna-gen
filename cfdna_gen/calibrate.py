@@ -4105,3 +4105,98 @@ def assert_zero_leakage(
 
     if overlaps:
         raise AssertionError(f"Data leakage detected between calibration and evaluation files: {overlaps}")
+
+
+# ---------------------------------------------------------------------------
+# v2.6 M3.4 Frozen Candidate Preset (Exp 8, strictly CAL_30)
+# ---------------------------------------------------------------------------
+
+V26_M34_FROZEN_CANDIDATE_ID: str = "v26_m34_frozen_exp8"
+V26_M34_FROZEN_SOURCE_COMMIT: str = "dd5c6c7"
+
+# Exact Pass 1/2/3 base calibration hyperparameters from M3.3/M3.4 Exp 8
+# (see `/mnt/cc/v2_real_validation/v26_cal/m34/wave2_resplit_exp8.py`).
+V26_M34_FROZEN_BASE_CONFIG: Dict[str, Any] = {
+    "comp_gc_min": 0,
+    "comp_gc_max": 47,
+    "comp_cpg_max": 6,
+    "cgi_depletion_ref": 0.007058,
+    "cgi_depletion_clip": (0.30, 1.0),
+    "repeat_pool_per_class": 4000,
+    "repeat_pool_rate_clip": (0.002, 0.12),
+    "low_mapq_pool_size": 8192,
+    "pileup_rate_scale": 0.35,
+    "polyg_mode": "tail",
+    "polyg_early_mode": "scatter",
+    "polyg_early_update": "additive_gc48_50",
+    "polyg_early_gc48_init_weight": 0.70,
+    "polyg_rel_cv_blend": (0.5, 0.5),
+    "proposal_block_size": 250,
+    "pass_iters": (130, 120, 110),
+    "closed_loop_passes": 2,
+    "closed_loop_probe_reads": 16_000_000,
+    "closed_loop_step_damping": (0.85, 0.78),
+    "pseudocount": 2.0,
+    "flank_l2": 1e-4,
+    "flank_damping": 0.4,
+    "kmer4_l2": 3e-5,
+    "kmer4_damping": 0.70,
+    "kmer4_max_abs": 0.028,
+    "interior_kmer4_ortho_dim": 5,
+    "fit_hp_log_weights": True,
+    "hp8_log_weight_clip": (-0.35, 0.35),
+    "hp12_log_weight_clip": (-0.45, 0.45),
+    "dup_sd_scale": 0.72,
+}
+
+# Exact Step-6 `fit_physical_latent_model` keyword arguments for Exp 8.
+V26_M34_FROZEN_LATENT_KWARGS: Dict[str, Any] = {
+    "k_factors": None,
+    "shrinkage": None,
+    "k_grid": (6, 7, 8),
+    "alpha_grid": (0.05, 0.10, 0.20, 0.35, 0.50),
+    "noise_var_frac": 0.05,
+    "dispersion_scale": 0.98,
+    "qc_resid_names": (
+        "polyg_early_rate",
+        "dup_mean",
+        "repeat_pool_rate",
+        "unmapped_rate",
+        "low_mapq_rate",
+        "pileup_rate",
+    ),
+    "proportional_ridge": True,
+    "end4_ridge_floor": 2.5e-5,
+    "fit_kmer4_latents": True,
+    "kmer4_ridge_rel": 1.0,
+    "kmer4_ridge_floor": 0.03,
+    "fit_hp_latents": True,
+    "fit_comp_interaction": True,
+    "use_end_log_score": True,
+    "nonlinear_eta_iters": 0,
+    "fit_seq_resid": True,
+    "seq_resid_scale": 0.75,
+    "interior_resid_scale": 0.35,
+    "fit_sat_resid": True,
+    "fit_gmm_components": 2,
+    "gmm_covariance_type": "tied",
+    "gmm_reg_covar": 0.05,
+    "gmm_min_weight": 0.04,
+    "n_jensen_pairs": 512,
+    "n_jensen_iters": 24,
+    "n_jensen_reads": 400_000,
+}
+
+
+def get_v26_m34_frozen_config() -> Dict[str, Any]:
+    """Return a deep copy of the frozen M3.4 Exp 8 candidate preset for M4."""
+    import copy
+
+    return copy.deepcopy(
+        {
+            "candidate_id": V26_M34_FROZEN_CANDIDATE_ID,
+            "source_commit": V26_M34_FROZEN_SOURCE_COMMIT,
+            "base_config": V26_M34_FROZEN_BASE_CONFIG,
+            "latent_kwargs": V26_M34_FROZEN_LATENT_KWARGS,
+        }
+    )

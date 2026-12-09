@@ -1,38 +1,38 @@
-# `cfdna-gen` `v2.6` Pre-Registration (**DRAFT — NOT LOCKED; PENDING KYLE APPROVAL**)
+# `cfdna-gen` `v2.6` Pre-Registration (**DRAFT — READY FOR KYLE TO LOCK**)
 
 > [!CAUTION]
-> **DRAFT — NOT LOCKED; PENDING KYLE APPROVAL.**
-> This document is a pre-unseal **DRAFT** updated with the `n = 90` (`CAL_90 = CAL_30 + DEV_V26`) empirical real-vs-real baseline ([`m5_real_vs_real_baseline.json`](file:///mnt/cc/v2_real_validation/v26_cal/m5/m5_real_vs_real_baseline.json)) and `M5` development diagnostics.
-> **`EVAL_V26` (`n = 100`) remains LOCKED and SEALED (`0/100` files on disk).** **`unused_reserve` (`RESERVE_25`, `n = 25`) remains UNSCORED (`13/25` BAMs and `13/25` WX files remain staged on disk from the aborted pre-15:06 run, untouched since `2026-12-08 15:04 UTC`; `0/25` aggregated or scored) and strictly scoring-only once Kyle approves a frozen M5 candidate.** Zero further `EVAL_V26` or `RESERVE_25` downloads, alignments, feature extractions, or inspections are authorized until Kyle approves and locks the final `PREREGISTRATION_V26.md` in git.
+> **DRAFT — READY FOR KYLE TO LOCK (NOT YET LOCKED).**
+> This document incorporates Kyle's five pre-registration decisions (`2026-12-09T08:26Z`, set prior to any `RESERVE_25` scoring), the frozen M5 candidate manifest ([`m5_frozen_candidate.json`](m5_frozen_candidate.json), local commit `142bbe3`), and the `n = 90` (`CAL_90 = CAL_30 + DEV_V26`) empirical real-vs-real baseline ([`m5_real_vs_real_baseline.json`](file:///mnt/cc/v2_real_validation/v26_cal/m5/m5_real_vs_real_baseline.json)).
+> **`EVAL_V26` (`n = 100`) remains LOCKED and SEALED (`0/100` files on disk).** Zero `EVAL_V26` downloads, alignments, feature extractions, or inspections are authorized until Kyle explicitly locks the final `PREREGISTRATION_V26.md` in git. **`unused_reserve` (`RESERVE_25`, `n = 25`) is strictly scoring-only, once, against the frozen candidate and the bars below.**
 
 ---
 
 ## 1. Governance, Licensing & Single-Shot `EVAL_V26` Seal
 
 - **Locked Split Stub & Integrity:** Split assignment is governed by [`PREREGISTRATION_V26.md`](PREREGISTRATION_V26.md) and [`v26_split_manifest.json`](v26_split_manifest.json) (`sha256: e82ce2e8bcbf5946bcffb852577a1a70b4202a6dbf757963a16ebb1786d949c0`, `seed = 2600` over `185` eligible `≥ 8M` NextSeq 500 SE75 runs disjoint from `docs/v25/selected_170.json`): `EVAL_V26` (`100`), `DEV_V26` (`60`), `unused_reserve` (`25`).
-- **Authorized Fitting Data (`CAL_90`):** Per Kyle's 8 Dec 2026 decision, M5 calibration may fit on **`CAL_90 = CAL_30 (30) + DEV_V26 (60)`** (`n = 90`: `46 F, 44 M`, `6` Cluster-0 samples).
-- **Reserve & Single-Shot `EVAL_V26` Rules:**
-  - `unused_reserve` (`RESERVE_25`, `n = 25`) is strictly **scoring-only, once**, AFTER Kyle explicitly approves freezing the M5 candidate. Zero tuning on `RESERVE_25`.
-  - Once unsealed under a locked `PREREGISTRATION_V26`, **`EVAL_V26` (`n = 100`) permits at most ONE (1) pre-registered promotion attempt**. Any rerun, post-hoc threshold change, or model edit after unsealing `EVAL_V26` MUST be labelled **`POST_HOC`** and **cannot count as a pre-registered pass**.
+- **Authorized Fitting Data (`CAL_90`):** Per Kyle's 8 Dec 2026 decision, M5 calibration fitted on **`CAL_90 = CAL_30 (30) + DEV_V26 (60)`** (`n = 90`: `46 F, 44 M`, `6` Cluster-0 samples).
+- **Reserve & Single-Shot `EVAL_V26` Rules (Decision 5):**
+  - `unused_reserve` (`RESERVE_25`, `n = 25`) is scored **first**, strictly **scoring-only, once**, against the frozen M5 candidate (`142bbe3`) and the pre-specified bars below. Zero tuning, refits, or result-driven reruns on `RESERVE_25`.
+  - **`EVAL_V26` (`n = 100`) stays sealed (`0/100` on disk) until Kyle explicitly locks `PREREGISTRATION_V26.md`.** Once unsealed under a locked `PREREGISTRATION_V26`, `EVAL_V26` permits at most **ONE (1)** pre-registered promotion attempt. Any rerun, post-hoc threshold change, or model edit after unsealing `EVAL_V26` MUST be labelled **`POST_HOC`** and **cannot count as a pre-registered pass**.
 - **Prior & Untouched Cohorts:**
   - `v2.5` `EVAL_97` / `EVAL_100` is **SPENT** (`0/8` bars, `2026-12-06T22:56Z`).
-  - `unused_reserve` (`n = 25`), `EVAL_V26` (`n = 100`), and **Tartu EGA (`85 bp ~0.32×`)** remain **untouched**.
+  - `EVAL_V26` (`n = 100`, `0/100` on disk) and **Tartu EGA (`85 bp ~0.32×`)** remain untouched.
 - **Single-Run Gate-of-Record Rule:** Every throughput and acceptance gate of record (`Fresh 30` + `Repro 30` = `60` seeds) MUST come from **one single uninterrupted, uncontended GPU 0 run of all seeds** — never spliced per-GPU or per-seed reruns.
 - **`PRJNA400134` Licensing & Label Boundaries:** Flagged explicitly as **internal / research-only pending commercial license review** — nothing from `PRJNA400134` is externally citable or cleared for public claims. `PRJNA400134` has **zero clinical outcome labels, zero fetal fraction measurements, and zero clinical fetal sex labels**; no new clinical claims may be invented from this evaluation.
 
 ---
 
-## 2. Candidate Under Test & Freeze Status
+## 2. Candidate Under Test & Freeze Status (Decision 1 — FROZEN)
 
 | Artifact / Component | Exact Identifier / Specification | Verified Hash / Status |
 |---|---|---|
-| **M5 Candidate Status** | **NOT YET FROZEN** — active M5 heavy-tail latent development on `CAL_90` (`feat/v26-calibration`) | Pending Kyle freeze approval after closing the `~0.77` OOF RF heavy-tail gap and passing an unspliced 60-seed gate of record |
-| **Latest Exploratory Checkpoint (`5C`)** | `cal_nextseq90_v26_m5_exp5c_full90` (`K=16, GMM-2, t_df=6.0, r_clip=5.25, ortho_kmer4_basis=True`, 2-pass GC-decoupled recentering) | `.json`: `4cbb6370…ea44f`<br>`.npz`: `0454b7c0…92f89`<br>Unspliced 60-seed gate of record (`d3b2c261…292`): Fresh30 `30/30 >= 1.0M` & `30/30 >= 2.0%`; All60 **`58/60 >= 1.0M` (`FAIL <59`)**, `57/60 >= 2.0%`, `0` unscored |
+| **Frozen M5 Candidate (`Exp 6B r0`)** | `cal_nextseq90_v26_m5_exp6b_r0_frozen` (`cal_nextseq90_v26_m5_exp6b_full90`: `K=16`, `ica_1d_gmm2`, `ica_gmm_min_weight=0.030`, `ica_coord_clip=4.50`, `r_clip=4.95`, `kmer4_ridge_rel=0.85`, `kmer4_ridge_floor=0.030`, `ortho_kmer4_basis=True`, 3-pass `n_pairs=64` GC-decoupled recentering, fitted on `CAL_90` only) | **FROZEN** (`chmod 444`)<br>Manifest: [`docs/v26/m5_frozen_candidate.json`](m5_frozen_candidate.json) (`sha256: 85aaa145e690…6a556c7`, commit `142bbe3`, code commit `6975536`)<br>`.json`: `d19b226cbe793ecf70c458b0b8de8ce950f0efc6fd47018ce7b058e1d1268b22`<br>`.npz`: `c9bbbad4557224edfcfdfd9b5bf05dc2a84b999c8f4b6b86489e54c09027081d` |
+| **Unspliced 60-Seed GPU 0 Gate of Record** | [`m5_exp6b_60seed_gate_of_record.json`](file:///mnt/cc/v2_real_validation/v26_cal/m5/m5_exp6b_60seed_gate_of_record.json) (single uninterrupted uncontended GPU 0 run, `chunk_size=100,000`, `2M` reads/seed) | `sha256: 9e8caa5c26d023ca14103d22bc7dcdcef40ccc0a53bab6702aac532df85b6300`<br>Throughput: Fresh30 **`30/30 >= 1.0M`** (`min 1.170M, med 1.462M`), All60 **`60/60 >= 1.0M`** (`min 1.071M, med 1.484M`)<br>Acceptance: `base 13.23%`, `p05 2.49%`, `med 4.80%`, All60 **`58/60 >= 2.0%`** (`35023: 1.72%`, `27018: 1.46%`); **`0` unscored** |
 | **Prior Frozen Comparator (`M3.4/M3.5`)** | `v26_m34_frozen_exp8` (`cal_nextseq30_v26_m34_frozen`, fitted on `CAL_30` only, engine `fd00366`) | `.json`: `2aba755f…8c2e`<br>`.npz`: `1a2e935e…7bd9` |
 | **BAM Feature Extractor** | **Bit-exact untruncated ceil-stride `500k` (`feat862_gw`)**: iterate all primary reads (`not (is_secondary or is_supplementary)`) with `stride = max(1, (total_approx + 499_999) // 500_000)` (`total_approx = max(1, mapped + unmapped)`), RC-orient reverse-mapped reads, keep first `500_000` clean (`all(a50 < 4)`), call `compute_feature_vector(x_arr, k=50)` | Verified `max_abs_diff = 0.0` on `SRR5975046` (`cal30_features_full_gw.npz[0]`) |
 | **Banned Extractor** | Legacy `step6` floor-stride (`feat862_step6_legacy`) | **Explicitly banned**: injects `-5.16%` fake `CG` shift & `+0.165/+0.230` fake `full862` AUC |
 
-*(Final frozen M5 commit hash, `.json`/`.npz` SHA-256s, and unspliced 60-seed gate-of-record SHA-256 will be filled in here upon Kyle's freeze sign-off prior to unsealing `RESERVE_25` or `EVAL_V26`.)*
+*(Superseded exploratory checkpoint: `Exp 5C` failed the unspliced 60-seed throughput gate at `58/60` and left `CAL_90` OOF RF at `0.774`; replaced by frozen `Exp 6B r0` above.)*
 
 ---
 
@@ -40,9 +40,9 @@
 
 Upon unsealing `RESERVE_25` (`n = 25`) or `EVAL_V26` (`n = 100`), apply the exact `v2.5` / `DEV_V26`-identical technical QC and blind non-WisecondorX aneuploidy screen specified in [`PREREGISTRATION_V26.md`](PREREGISTRATION_V26.md):
 
-1. **Technical WGS QC:** Align with `bwa-mem2.avx2` against GRCh38 primary assembly (`read_len = 75 bp`), require BAM `> 100 MB` and `WisecondorX convert --binsize 5000` `wx_auto ≥ 4,000,000` (`--yfrac 0.000509` for fetal sex inference).
+1. **Technical WGS QC:** Align with `bwa-mem2.avx2` against GRCh38 primary assembly (`read_len = 75 bp`), require `samtools quickcheck` PASS, BAM `> 100 MB`, and `WisecondorX convert --binsize 5000` `wx_auto ≥ 4,000,000` (`--yfrac 0.000509` for fetal sex inference).
 2. **Blind `100 kb` Non-WisecondorX Aneuploidy Screen:** `MAPQ ≥ 20` primary start-deduplicated counts in `100 kb` GRCh38 bins (`non_n ≥ 0.90`, `0.30 ≤ GC ≤ 0.62`, median `≥ 50`), degree-3 polynomial GC fit across autosomes excluding `chr13/18/21`, robust MAD Z-scores on `{chr13, chr18, chr21, chrX}` (`chrX` stratified by inferred fetal sex at `y_frac < 0.000509`).
-3. **Dual Reporting (`clean` + `all`):** Primary screen-negative cutoff `|Z_rob| ≥ 4.0` (with `|Z_rob| ≥ 3.5` sensitivity check). For reference, `DEV_V26` flagged `2/60` (`3.3%`: `SRR5975249`, `SRR5975399`) and `v2.5` flagged `3/170` (`1.76%`). **Both filtered (`clean`) and unfiltered (`all`) cohorts MUST be reported side-by-side.**
+3. **Dual Reporting (`clean` + `all`):** Primary screen-negative cutoff `|Z_rob| ≥ 4.0` (with `|Z_rob| ≥ 3.5` sensitivity check). For reference, `DEV_V26` flagged `2/60` (`3.3%`: `SRR5975249`, `SRR5975399`) and `v2.5` flagged `3/170` (`1.76%`). **Zero quiet exclusions: every flagged sample and exclusion reason must be documented before scoring, and both filtered (`clean`) and unfiltered (`all`) cohorts MUST be reported side-by-side.**
 
 ---
 
@@ -77,57 +77,51 @@ Every comparator is scored identically with untruncated `feat862_gw`, 5-fold sex
 
 ## 5. Locked Multi-Draw Analysis Plan (`R = 5 × N_syn = 200` = `1,000` Samples = `2.0B` Reads)
 
-- **Synthetic Generation:** `R = 5` independent draws of `N_syn = 200` samples (`1,000` total, `2,000,000` fragments/sample, `chunk_size = 200,000`, `collect_k = 50`, `collect_max_reads = 500,000`, `fetal_fraction = 0.10`, alternating sex `i % 2 == 0 -> 'F' else 'M'` giving `100 F + 100 M` per draw) using fixed disjoint seed ranges locked at sign-off, plus `200` `latOFF` samples.
+- **Synthetic Generation:** `R = 5` independent draws of `N_syn = 200` samples (`1,000` total, `2,000,000` fragments/sample, `chunk_size = 200,000`, `collect_k = 50`, `collect_max_reads = 500,000`, `fetal_fraction = 0.10`, alternating sex `i % 2 == 0 -> 'F' else 'M'` giving `100 F + 100 M` per draw) using fixed disjoint seed ranges locked in [`docs/v26/m5_frozen_candidate.json`](m5_frozen_candidate.json) (`RESERVE_25`: `latON` `210000..210199` through `214000..214199`, `latOFF` `219000..219199`; `EVAL_V26` seeds to be locked at final sign-off), plus `200` `latOFF` samples.
 - **Classifiers & Stratified CV:** Exact 5-fold `StratifiedKFold(n_splits=5, shuffle=True)` stratified on `(y_real * 2 + is_male)` with `StandardScaler + LogisticRegression(C=0.1, max_iter=2000)` and `RandomForestClassifier(n_estimators=200, max_depth=6)` across all 6 blocks (`end4` 256, `posbase` 200, `gc_hist` 51, `kmer4` 256, `end_dinuc` 96, `full862` 862) plus scalars (`CG` from `kmer4` `dinuc16`, `dup32`, `hp8`, `hp12`, `gc_48..50`, `ed_p0_CG`).
 - **Patient-Cluster Bootstrap & Permutations:** `B = 2,000` cluster-bootstrap replicates resampling the `N_real` real patients and per-draw `200` synthetic samples independently (preserving real-patient degrees of freedom across the `5` draws) for 95% CIs, plus 500-permutation exact `p`-values (`p_perm = (1 + count >= obs) / 501`).
 - **Secondary Matched-Power Diagnostic:** On `EVAL_V26`, score `20` random sex-stratified `30 vs 100` subsets (`15F+15M` vs `50F+50M`) to place `CAL_30 → DEV_V26 → EVAL_V26` on a single matched-power axis.
 
 ---
 
-## 6. Proposed Real-vs-Real Anchored Decision Tiers & Pass/Fail Bars (**DRAFT — NO THRESHOLD LOOSENED**)
+## 6. Pre-Registered Decision Tiers & Pass/Fail Bars (**READY FOR KYLE TO LOCK**)
 
-### 6.1 Proposed Real-vs-Real Anchored Decision Tiers (Anchored Strictly to Empirical Section 4 Real-vs-Real Null & MDE)
-Every `full862` and per-block AUC MUST be reported alongside: (a) the matched-`n` empirical real-vs-real null upper bound `AUC_rr_p95(n)`, (b) the 80%-power `MDE_80(n)`, (c) excess AUC above the real-vs-real median `ΔAUC_rr = AUC_syn - 0.50`, and (d) standardized distance `z_rr = (AUC_syn - 0.50) / SE_cv(n)`.
+### 6.1 Real-vs-Real Anchored AUC Decision Tiers (Decision 2 — Option R2 + Pre-Registered `NEAR MISS` Band)
+Every `full862` and per-block AUC MUST be reported alongside: (a) the matched-`n` empirical real-vs-real null upper bound `AUC_rr_p95(n)` (`0.577` LR / `0.573` RF at `100v200`; `0.634 / 0.627` at `25v200`), (b) the 80%-power `MDE_80(n)` (`0.617–0.631 / 0.610–0.625` at `100v200`; `0.702–0.728 / 0.691–0.716` at `25v200`), (c) excess AUC above the real-vs-real median `ΔAUC_rr = AUC_syn - 0.50`, and (d) standardized distance `z_rr = (AUC_syn - 0.50) / SE_cv(n)`.
 
-| Tier | Condition (Matched-`n` Empirical Real-vs-Real Anchor) | Required Label & Interpretation Rule |
+| Tier | Condition (Both `EVAL_V26` and `RESERVE_25`) | Required Label & Interpretation Rule |
 |---|---|---|
-| **Tier 1: Indistinguishable from Real-vs-Real within Power** | 5-draw mean `AUC_syn ≤ AUC_rr_p95(n)` (`0.577` LR / `0.573` RF at `100v200`; `0.634 / 0.627` at `25v200`), 95% cluster CI includes `0.50`, **AND** `p_perm ≥ 0.05` | Label **`INDISTINGUISHABLE WITHIN POWER`** — ALWAYS paired with `MDE_80(n)` (`0.617–0.631` LR / `0.610–0.625` RF at `100v200`; `0.702–0.728` / `0.691–0.716` at `25v200`). |
-| **Tier 2: Real-vs-Real Anchored Equivalence Pass (`PASS-BAR`)** | Detectable above `AUC_rr_p95(n)` (`p_perm < 0.05` or CI excludes `0.50`), **AND** 5-draw mean `≤ AUC_bar(n)` where **`AUC_bar(n) = min(0.75, MDE_80_2s(n) + Δ_eq)`** *(see Kyle choice of `Δ_eq` below; strictly `≤ 0.75`, never loosened!)* | Label **`PASS-BAR`** alongside `ΔAUC_rr` and `z_rr`. **Never describe as "indistinguishable".** |
-| **Tier 3: `FAIL`** | 5-draw mean `> AUC_bar(n)` (or `> 0.75` legacy ceiling) | Label **`FAIL`**. |
-| **Boundary Tagging** | 95% patient-cluster CI straddles `AUC_bar(n)` | Append **`BORDERLINE PASS`** (mean `≤ bar`, `CI_hi > bar`) or **`BORDERLINE FAIL`** (mean `> bar`, `CI_lo ≤ bar`). |
+| **Tier 1: Indistinguishable from Real-vs-Real within Power** | 5-draw mean `AUC_syn ≤ AUC_rr_p95(n)` (`0.577` LR / `0.573` RF at `100v200`; `0.634 / 0.627` at `25v200`), 95% cluster CI includes `0.50`, **AND** `p_perm ≥ 0.05` | Label **`INDISTINGUISHABLE WITHIN POWER`** — ALWAYS paired with `MDE_80(n)`. Counts as a **PASS**. |
+| **Tier 2: Equivalence Pass (`PASS-BAR`)** | Detectable above `AUC_rr_p95(n)` (`p_perm < 0.05` or CI excludes `0.50`), **AND** 5-draw mean **`≤ 0.750`** | Label **`PASS-BAR`** alongside `ΔAUC_rr` and `z_rr`. **Never describe as "indistinguishable".** Counts as a **PASS**. |
+| **Near Miss Band (`NEAR MISS`)** | 5-draw mean **`0.750 < AUC_syn ≤ 0.800`** | Label **`"near miss, not a pass"`** with the exact gap above `0.750` stated (`Δ = AUC_syn - 0.750`). **Does NOT count as a pass.** |
+| **Fail (`FAIL`)** | 5-draw mean **`> 0.800`** | Label **`FAIL`**. |
+| **Boundary Tagging** | 95% patient-cluster CI straddles `0.750` | Append **`BORDERLINE PASS`** (mean `≤ 0.750`, `CI_hi > 0.750`) or **`BORDERLINE NEAR MISS`** (mean `> 0.750`, `CI_lo ≤ 0.750`). |
 
-> **Proposed `Δ_eq` Options for Kyle to Lock (both strictly `≤ 0.75`!):**
-> - **Option R1 (Tight MDE-anchored, `Δ_eq = 0.10` above 2-sided `MDE_80`):**
->   - `EVAL_V26 (100v200)`: **`LR ≤ 0.731`** (`0.631 + 0.10`) and **`RF ≤ 0.725`** (`0.625 + 0.10`) — strictly tighter than legacy `0.75`!
->   - `RESERVE_25 (25v200)`: **`LR ≤ 0.750`** (`min(0.75, 0.728 + 0.10)`) and **`RF ≤ 0.750`** (`min(0.75, 0.716 + 0.10)`).
-> - **Option R2 (Legacy ceiling + real-vs-real Tier 1 reporting, `Δ_eq = 0.125` capped at `0.75`):**
->   - Both `EVAL_V26` and `RESERVE_25`: **`LR ≤ 0.750`** and **`RF ≤ 0.750`**, explicitly anchored to `AUC_rr_p95` (`0.577 / 0.573` at `100v200`; `0.634 / 0.627` at `25v200`) and `MDE_80` (`0.631 / 0.625` at `100v200`; `0.728 / 0.716` at `25v200`) for Tier 1 vs Tier 2 classification.
->
-> *(Methodological context note — NOT used to loosen any bar: finite-`N_cal = 90` diagnostic simulations in `m5_real_vs_real_baseline.json` show that estimating an 862-dim mean from `n = 90` real samples introduces sampling drift between `CAL_90` and an independent `n = 100` cohort. That context informs interpretation of borderline LR/CG drift on `EVAL_V26`, but does NOT raise the pre-registered bar above `0.75`.)*
+*(Methodological context note — NOT used to loosen any bar: finite-`N_cal = 90` diagnostic simulations in `m5_real_vs_real_baseline.json` show that estimating an 862-dim mean from `n = 90` real samples introduces sampling drift between `CAL_90` and an independent `n = 100` cohort. That context informs interpretation of borderline LR/CG drift on `EVAL_V26`, but does NOT raise the pass ceiling above `0.750`.)*
 
-### 6.2 Full Gate Summary Table (Unloosened Legacy Bars Preserved Verbatim Alongside Anchored Proposal)
+### 6.2 Full Pre-Registered Bar Summary Table (Decisions 1–5 Incorporated)
 
-| Metric / Gate | Legacy Unloosened `v2.6` Bar | Proposed Empirical Real-vs-Real Anchored Bar (DRAFT) | Latest `5C` Exploratory Status (`CAL_90`, NOT Frozen) |
+| Metric / Gate | Pre-Registered Bar (Ready for Kyle to Lock) | Strict / Reference Metric Always Reported Alongside | Frozen `Exp 6B r0` (`142bbe3`) Pre-Reserve `CAL_90` Status |
 |---|---|---|---|
-| `full862` OOF **LR** AUC | **`≤ 0.75`** | **Tier 1 `≤ 0.577` (`100v200`) / `≤ 0.634` (`25v200`)**; **Tier 2 `≤ 0.731` (R1) or `≤ 0.750` (R2)** (strictly `≤ 0.75`) | `CAL_90` `90v200` OOF: `0.721` (`10-seed 0.705 ± .028`); `30v100`: `0.536` |
-| `full862` OOF **RF** AUC | **`≤ 0.75`** | **Tier 1 `≤ 0.573` (`100v200`) / `≤ 0.627` (`25v200`)**; **Tier 2 `≤ 0.725` (R1) or `≤ 0.750` (R2)** (strictly `≤ 0.75`) | `CAL_90` `90v200` OOF: **`0.774` (`10-seed 0.752 ± .020`) — ACTIVE TARGET**; `30v100`: `0.595` |
-| `CG` relative excess (`\|rel\|`) | **`< 0.5%`** | Keep **`< 0.5%`** on internal `CAL_90` OOF; Kyle to lock `< 0.5%` vs real-SE `≤ 1.5%` (`2.25 SE`) on `EVAL_V26` | `full90`: `-0.020%`; pooled-1000 OOF: `-0.304%` |
-| Median `SD_ratio` (`full862`) | **`[0.75, 1.35]`** | **`[0.75, 1.35]`** (unchanged) | Pooled-1000 OOF: `1.016` (`p10–p90 [0.919, 1.132]`) |
-| Throughput (`latON`, RTX 5090, single uninterrupted run) | **`≥ 1.0M r/s` on `≥ 29/30` fresh seeds** | **`≥ 1.0M r/s` on `≥ 29/30` fresh AND `≥ 59/60` all-60** in ONE uninterrupted uncontended run | `5C` unspliced gate of record: Fresh30 `30/30` (`min 1.034M, med 1.270M`); All60 **`58/60` (`FAIL <59`)** (`27006: 0.871M, 27011: 0.985M`) |
-| Acceptance rate (`2M` reads, single uninterrupted run) | **`≥ 2.0%`** (per-seed vs cohort) | Kyle to lock strict `100%` per-seed vs cohort (`base ≥ 2%, p05 ≥ 2%, ≥ 95% of 60 ≥ 2%`) | `5C` unspliced gate of record: Fresh30 `30/30 ≥ 2.09%`; All60 `57/60` (`p05 2.08%`, `med 5.03%`; `27006: 1.39%, 27011: 1.60%, 27024: 1.72%`) |
-| Unscored reads | **`0`** | **`0`** (unchanged) | `0` everywhere |
-| Unit / Parity Test Suite | `100%` pass, no loosened thresholds | `100%` pass (`pytest -q`, CPU+CUDA) | `184/184` passed |
-| Improvement over `v2.5` & `Exp 8` | Strict superiority | Strict superiority on `full862` AUC, `Glass \|Δ\|`, `SD_ratio`, and `CG` | Confirmed on `CAL_90` |
+| `full862` OOF **LR** AUC | **`PASS ≤ 0.750`** (`EVAL_V26` & `RESERVE_25`); `NEAR MISS` `(0.750, 0.800]` ("near miss, not a pass"); `FAIL > 0.800` | Real-vs-real Tier 1 anchor `null_p95 = 0.577` (`100v200`) / `0.634` (`25v200`) & `MDE_80` (`0.631` / `0.728`) | `CAL_90` `90v200` OOF: **`0.6061 [0.539, 0.671]`** (`10-seed 0.618 ± 0.017`); `30v100`: `0.514` (**PASS**) |
+| `full862` OOF **RF** AUC | **`PASS ≤ 0.750`** (`EVAL_V26` & `RESERVE_25`); `NEAR MISS` `(0.750, 0.800]` ("near miss, not a pass"); `FAIL > 0.800` | Real-vs-real Tier 1 anchor `null_p95 = 0.573` (`100v200`) / `0.627` (`25v200`) & `MDE_80` (`0.625` / `0.716`) | `CAL_90` `90v200` OOF: **`0.6875 [0.619, 0.753]`** (`10-seed 0.678 ± 0.014`, avg-prob CI `[.630, .738]`); `30v100`: `0.560` (**PASS**) |
+| `CG` relative excess (`\|rel\|`) *(Decision 4A)* | **`≤ 1.5%`** on `EVAL_V26`; **`≤ 2.1%`** on `RESERVE_25`; **`< 0.5%`** on internal `CAL_90` | **Always report strict `< 0.5%` result alongside** (plus real-to-real cohort `CG` shift and `SE`) | `CAL_90` pooled-1000 OOF: **`+0.0859%`**; frozen `5×200` vs `CAL_90`: **`-0.0747%`** (**PASS `< 0.5%`**) |
+| Median `SD_ratio` (`full862`) | **`[0.75, 1.35]`** | Per-block median `(p10, p90)` | `CAL_90` pooled-1000 OOF: **`0.993`** `(0.903, 1.095)` (**PASS**) |
+| Throughput (`latON`, RTX 5090, single uninterrupted run) | **`≥ 1.0M r/s` on `≥ 29/30` fresh AND `≥ 59/60` all-60** | Min / p05 / median `M r/s` | Unspliced 60-seed GPU 0 gate (`9e8caa5c`): Fresh30 **`30/30`**, All60 **`60/60`** (`min 1.071M, med 1.484M`) (**PASS**) |
+| Acceptance rate (`2M` reads, single uninterrupted run) *(Decision 3A)* | **Cohort bar: `base ≥ 2.0%`, `p05 ≥ 2.0%`, `median ≥ 2.0%`, AND `≥ 57/60` (`≥ 95%`) of 60 seeds `≥ 2.0%`** | Per-seed min & any seed `< 2.0%` disclosed explicitly | Unspliced 60-seed GPU 0 gate (`9e8caa5c`): `base 13.23%`, `p05 2.49%`, `med 4.80%`, All60 **`58/60 ≥ 2.0%`** (`35023: 1.72%`, `27018: 1.46%`) (**PASS**) |
+| Unscored reads | **`0`** | Total unscored across gate + eval cohorts | **`0`** across all `120M` gate + `2.4B` OOF reads (**PASS**) |
+| Unit / Parity Test Suite | **`100%` pass (`pytest -q`, CPU+CUDA), zero loosened thresholds** | Full test count & wall time | **`186/186` passed in `244.63s`** (`0` failed, `0` skipped) (**PASS**) |
+| Improvement over `v2.5` & `Exp 8` | Strict superiority | `full862` AUC, `Glass \|Δ\|`, `SD_ratio`, and `CG` | Confirmed on `CAL_90` (**PASS**) |
 
 ---
 
-## 7. Required Sign-Off Checklist for Kyle (Before Locking & Before Any Freeze / `RESERVE_25` / `EVAL_V26` Unseal)
+## 7. Kyle's Pre-Registration Decisions & Final Lock Gate
 
-1. **Decision 1 — Candidate Freeze Approval:** Approve freezing the final M5 candidate ONLY after (a) closing the heavy-tail RF gap on `CAL_90` OOF (`<= 0.75`) and (b) passing ONE uninterrupted, uncontended 60-seed GPU 0 gate of record (`>= 29/30` fresh and `>= 59/60` all-60 at `>= 1.0M r/s`, `0` unscored, `100%` pytest).
-2. **Decision 2 — Real-vs-Real Anchored AUC Bar (`Option R1` vs `Option R2`):** Lock **Option R1** (`min(0.75, MDE_80_2s + 0.10)` → `≤ 0.731` LR / `≤ 0.725` RF on `EVAL_V26`, `≤ 0.75` on `RESERVE_25`) OR **Option R2** (`≤ 0.750` ceiling on both, with empirical `null_p95` and `MDE_80` defining Tier 1 vs Tier 2). Neither option loosens `0.75`.
-3. **Decision 3 — Acceptance Bar Definition (Single Uninterrupted Run):** Lock **(A) Cohort/percentile bar** (`base ≥ 2.0%`, `p05 ≥ 2.0%`, `median ≥ 2.0%`, `≥ 95%` (`≥ 57/60`) of 60 seeds `≥ 2.0%`) OR **(B) Strict `100%` (`60/60`) per-seed `≥ 2.0%`**.
-4. **Decision 4 — Independent-Cohort `CG` Bar:** Keep `< 0.5%` on internal `CAL_90` OOF, and lock either **(A) Real-SE calibrated** `≤ 1.5%` on `EVAL_V26` (`2.25 × 0.666%`, `< 2.5%` oracle false-fail) and `≤ 2.1%` on `RESERVE_25` (`2.0 × 1.036%`), OR **(B) Strict `< 0.5%`** on independent cohorts acknowledging the `45.3%` (`EVAL_V26`) / `62.9%` (`RESERVE_25`) oracle sampling failure rate.
-5. **Decision 5 — `RESERVE_25` Then `EVAL_V26` Unseal Sequence:** Authorize single-shot `RESERVE_25` scoring first under the frozen M5 candidate; keep `EVAL_V26` sealed until Kyle reviews `RESERVE_25` results and explicitly locks `PREREGISTRATION_V26.md`.
+1. **Decision 1 — Candidate Freeze (DONE):** Frozen `Exp 6B r0` (`cal_nextseq90_v26_m5_exp6b_r0_frozen`, manifest [`docs/v26/m5_frozen_candidate.json`](m5_frozen_candidate.json), commit `142bbe3`, code commit `6975536`).
+2. **Decision 2 — AUC Bar (DECIDED: Option R2 + `NEAR MISS` Band):** `PASS ≤ 0.750` on `full862` LR and RF for both `EVAL_V26` and `RESERVE_25` (with empirical real-vs-real `null_p95` and `MDE_80` defining Tier 1 "indistinguishable within power"); pre-registered `NEAR MISS` band `(0.750, 0.800]` reported as `"near miss, not a pass"` with exact gap; `FAIL > 0.800`.
+3. **Decision 3 — Acceptance Bar (DECIDED: Option A):** Single uninterrupted 60-seed run cohort bar: `base ≥ 2.0%`, `p05 ≥ 2.0%`, `median ≥ 2.0%`, and `≥ 57/60` seeds at `≥ 2.0%`.
+4. **Decision 4 — `CG` Bar (DECIDED: Option A):** `CG |rel| ≤ 1.5%` on `EVAL_V26` and `≤ 2.1%` on `RESERVE_25`, always reporting the strict `< 0.5%` result alongside; keep strict `< 0.5%` on internal `CAL_90`.
+5. **Decision 5 — Unseal Sequence (DECIDED):** `RESERVE_25` is scored first against the frozen candidate and bars above; **`EVAL_V26` stays sealed (`0/100` on disk) until Kyle explicitly locks `PREREGISTRATION_V26.md` in git.**
 
 ---
-*FOOTER: **DRAFT — NOT LOCKED; PENDING KYLE APPROVAL.** `RESERVE_25` (`0/25` on disk) and `EVAL_V26` (`0/100` on disk) remain untouched until Kyle signs off.*
+*FOOTER: **DRAFT — READY FOR KYLE TO LOCK (NOT YET LOCKED).** `EVAL_V26` (`0/100` on disk) remains sealed until Kyle explicitly locks `PREREGISTRATION_V26.md`.*

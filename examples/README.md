@@ -1,12 +1,12 @@
-# cfDNA-Gen Examples
+# cfDNA-Gen examples
 
-This directory contains example scripts demonstrating how to use cfDNA-Gen.
+These scripts use the default v2.6 engine (`FastCfDNAEngine` and `FragmentomicsProfile.v26_default()`). The first run downloads the GRCh38 primary assembly into the local cache. They do not call `CfDNACausalLM`. Pass a synthetic genome only when you explicitly want an offline smoke run.
 
 ## Examples
 
 ### basic_generation.py
 
-The simplest example showing how to generate cfDNA sequences with default parameters.
+Generate a few fragments with a fixed insert length.
 
 ```bash
 python basic_generation.py
@@ -14,7 +14,7 @@ python basic_generation.py
 
 ### variable_lengths.py
 
-Demonstrates generating sequences with a realistic bimodal fragment length distribution, mimicking real cfDNA data with both fetal and maternal fragments.
+Draw insert lengths from the profile length ladder at a chosen fetal fraction.
 
 ```bash
 python variable_lengths.py
@@ -22,23 +22,21 @@ python variable_lengths.py
 
 ### batch_generation.py
 
-Shows how to efficiently generate large numbers of sequences using batching, with performance metrics and FASTQ output.
+Write a small FASTQ with `generate_fastq` and print the wall time of that run.
 
 ```bash
 python batch_generation.py
 ```
 
-## Running Examples
+## Running examples
 
-1. First, install cfDNA-Gen with hub support:
-   ```bash
-   pip install cfdna-gen[hub]
-   ```
+From the repository root, after `pip install -e .`:
 
-2. Run any example:
-   ```bash
-   cd examples
-   python basic_generation.py
-   ```
+```bash
+cd examples
+python basic_generation.py
+```
 
-The first run will download the pretrained model from HuggingFace (~500MB).
+## Legacy (deprecated)
+
+The old examples called `CfDNAGenerator.from_pretrained("EabhaSeq/cfdna-gen")`, which loads the autoregressive transformer and emits `DeprecationWarning`. That call is documented in the README legacy section. It is not what these scripts run.

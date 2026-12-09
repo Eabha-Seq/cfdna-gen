@@ -287,7 +287,7 @@ class PackedGenome:
         kmer4_prior: Optional[np.ndarray] = None,
     ) -> "PackedGenome":
         """
-        Synthesize a realistic multi-chromosome human-composition genome (CpG-depleted
+        Synthesize a multi-chromosome human-composition genome (CpG-depleted
         3rd-order Markov + 64 kb GC isochores + Alu/LINE poly-A/T homopolymers)
         for zero-download standalone euploid generation, testing, and benchmarking.
         """

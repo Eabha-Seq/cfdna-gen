@@ -1,19 +1,22 @@
 """
-cfDNA-Gen v2: Ultra-Fast, 99%+ Faithful Cell-Free DNA Fragmentomics Generator.
+cfDNA-Gen: cell-free DNA fragmentomics generator.
 
-Provides:
-  - `FastCfDNAEngine`: 100x-576x faster 2-stage cascaded nucleosome & cleavage
-    physics engine (CUDA GPU & Multi-Core CPU), procedural zero-patient-data
-    diploid/triploid/UPD haplotypes, and coupled sequencer Q/error physics.
-  - `PackedGenome`: Flat mmap uint8 human genome loader & synthetic human genome builder.
-  - `FragmentomicsProfile`: Commercially clean biophysical default profile + compact `.npz/.json` I/O.
-  - `ConditionHooks`: Exact base-pair dosage, multi-contributor plasma mixing, SNV/indel,
-    repeat expansion, inversion, UPD, and epigenetic hook protocol for downstream tools.
-  - `ProfileCalibrator` & `evaluate_realism`: 862-feature fragmentomics evaluation +
-    Exact Newton-Raphson & Fisher-Rao cohort calibration.
-  - Backward-compatible `CfDNAGenerator` (with `CfDNAGenerator.fast()`), `CfDNACausalLM`,
-    `CfDNAConfig`, and token utilities.
+The default path is `FastCfDNAEngine` with `FragmentomicsProfile.v26_default()`
+and the Ensembl GRCh38 primary assembly (chromosomes 1 to 22, X, and Y).
+That engine draws fragment proposals from that reference and keeps or rejects
+them against the profile weights. It does not call the autoregressive
+transformer. `--reference synthetic` is an explicit offline smoke genome.
+
+Also provides:
+  - `PackedGenome`: flat mmap uint8 genome loader and synthetic human genome builder.
+  - `FragmentomicsProfile`: v2.6 default profile, legacy platform presets, and `.npz` I/O.
+  - `ConditionHooks`: dosage, mixture, variant, and epigenetic hooks. 107 configured conditions.
+  - `ProfileCalibrator`: fragmentomics evaluation and cohort calibration utilities.
+  - Legacy `CfDNAGenerator.from_pretrained`, `CfDNACausalLM`, and `CfDNAConfig`
+    (deprecated; they emit DeprecationWarning).
 """
+
+import warnings
 
 from ._version import __version__
 from .calibrate import (
@@ -218,3 +221,5 @@ __all__ = [
     # Version
     "__version__",
 ]
+
+warnings.filterwarnings("default", category=DeprecationWarning, module=r"cfdna_gen")

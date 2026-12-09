@@ -1,65 +1,32 @@
 #!/usr/bin/env python3
-"""
-Large-scale batch generation example.
+"""Write a small FASTQ with the default v2.6 engine and print the wall time.
 
-This script demonstrates how to generate large numbers of sequences
-efficiently using batching and shows performance metrics.
+The constructor loads the cached GRCh38 primary assembly and downloads it on the first run.
 """
 
+import tempfile
 import time
-import numpy as np
-from cfdna_gen import CfDNAGenerator
+from pathlib import Path
+
+from cfdna_gen import FastCfDNAEngine
 
 
 def main():
-    print("Loading model...")
-    generator = CfDNAGenerator.from_pretrained("eabhaseq/cfdna-gen")
-
-    # Generate different batch sizes
-    for n_sequences in [100, 1000, 10000]:
-        print(f"\n{'='*60}")
-        print(f"Generating {n_sequences:,} sequences...")
-
-        start_time = time.time()
-        sequences = generator.generate(
-            n_sequences=n_sequences,
-            fragment_lengths=165,
-            target_gc=0.42,
-            target_ff=0.10,
-            batch_size=256,
-            show_progress=True,
+    engine = FastCfDNAEngine(backend="cpu")
+    print(f"profile={engine.profile.name} platform={engine.profile.platform}")
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "batch"
+        t0 = time.perf_counter()
+        result = engine.generate_fastq(
+            n_fragments=200,
+            output_dir=out,
+            sample_id="batch",
+            seed=3,
+            write_truth=False,
         )
-        elapsed = time.time() - start_time
-
-        # Calculate statistics
-        lengths = [len(s) for s in sequences]
-        gc_contents = [(s.count('G') + s.count('C')) / len(s) for s in sequences]
-
-        print(f"\nResults:")
-        print(f"  Time: {elapsed:.2f}s ({n_sequences/elapsed:.0f} seq/s)")
-        print(f"  Length: mean={np.mean(lengths):.1f}, std={np.std(lengths):.1f}")
-        print(f"  GC: mean={np.mean(gc_contents):.3f}, std={np.std(gc_contents):.3f}")
-
-    # Generate to FASTQ file
-    print(f"\n{'='*60}")
-    print("Generating FASTQ file...")
-
-    start_time = time.time()
-    n_written = generator.generate_fastq(
-        n_sequences=10000,
-        fragment_lengths=165,
-        output_path="/tmp/synthetic_cfdna.fastq.gz",
-        target_gc=0.42,
-        target_ff=0.10,
-        batch_size=256,
-        show_progress=True,
-    )
-    elapsed = time.time() - start_time
-
-    print(f"\nFASTQ generation:")
-    print(f"  Sequences: {n_written:,}")
-    print(f"  Time: {elapsed:.2f}s")
-    print(f"  Output: /tmp/synthetic_cfdna.fastq.gz")
+        elapsed = time.perf_counter() - t0
+        print(f"fragments={result.n_fragments} seconds={elapsed:.2f}")
+        print(f"r1={result.r1_path.name}")
 
 
 if __name__ == "__main__":

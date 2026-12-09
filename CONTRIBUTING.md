@@ -18,6 +18,8 @@ Thank you for your interest in contributing to cfDNA-Gen! This document provides
    pip install -e ".[dev]"
    ```
 
+   The default generator is `FastCfDNAEngine` with `FragmentomicsProfile.v26_default()`. Legacy transformer entry points emit `DeprecationWarning`.
+
 4. Create a new branch for your feature:
    ```bash
    git checkout -b feature/your-feature-name

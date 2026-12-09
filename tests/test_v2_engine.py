@@ -202,7 +202,7 @@ class TestFastEngineAndPhysics:
         assert 0.45 < vaf < 0.75, f"Expected carrier+hom fetal VAF ~0.60, got {vaf:.3f}"
 
     def test_generator_fast_factory(self):
-        gen = CfDNAGenerator.fast(backend="cpu")
+        gen = CfDNAGenerator.fast(backend="cpu", reference="synthetic")
         seqs = gen.generate(n_sequences=50, fragment_lengths=165, target_gc=0.42, target_ff=0.10)
         assert len(seqs) == 50
         assert all(len(s) == 165 and set(s).issubset({"A", "C", "G", "T"}) for s in seqs)

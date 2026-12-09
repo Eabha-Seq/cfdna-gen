@@ -1,19 +1,23 @@
 """
-FastCfDNAEngine: Ultra-Fast (100x-576x), 99%+ Faithful Euploid & Condition-Hooked cfDNA Engine.
+FastCfDNAEngine: v2.6 cell-free DNA fragmentomics engine.
 
 Unified mathematical model with two execution backends:
-  - CUDA GPU (PyTorch): ~300k-500k+ frag/s end-to-end PE 2x150 FASTQ.GZ (~52s for 16M, <$0.01)
-  - Multi-Core CPU (NumPy): ~200k-290k frag/s end-to-end PE 2x150 FASTQ.GZ (~55-75s for 16M, ~$0.002)
+  - CUDA GPU (PyTorch)
+  - Multi-Core CPU (NumPy)
+
+This engine does not call the autoregressive transformer. It draws fragment
+proposals from the packed reference genome and keeps or rejects them against
+the fragmentomics profile weights.
 
 Algorithmic pillars:
   1. 2-Stage Cascaded Exact Rejection Sampling:
-       Stage 1: 4-byte end4 LUT (DNASE1L3/DFFB cut-site filter, ~2ms/1M)
+       Stage 1: 4-byte end4 LUT (DNASE1L3/DFFB cut-site filter)
        Stage 2: Full-read 50bp nucleosome energy (end_dinuc + 0..49 posbase with
                 10.4 bp histone rotational wrapping + full GC + internal kmer4 + homopolymers)
-     100% mathematically exact (zero approximation bias).
+     Mathematically exact relative to those weights (zero approximation bias).
   2. Exact Base-Pair Piecewise Dosage across N plasma contributors (Mother, Fetus,
      Mosaic, Oncology ctDNA, Vanished Twin) + PAR1/PAR2 + aligner-survival calibration +
-     realistic female chrY cross-mapping floor.
+     female chrY cross-mapping floor.
   3. Procedural Zero-Patient-Data Diploid/Triploid/UPD Haplotypes (O(1) deterministic
      coordinate hash -> shared R1/R2 alleles, Ti/Tv ~2.1, Mendelian inheritance).
   4. Coupled Sequencer Physics (AR(1) correlated R1/R2 Phred Q + strictly Q-coupled
@@ -2446,8 +2450,12 @@ class FastCfDNAEngine:
         backend: str = "auto",
         device: Optional[str] = None,
     ):
-        self.genome = genome if genome is not None else PackedGenome.synthetic_human(total_bp=8_000_000, seed=12345)
-        self.profile = profile if profile is not None else FragmentomicsProfile.default_biophysical()
+        if genome is None:
+            from .reference import resolve_reference
+
+            genome = resolve_reference(None)
+        self.genome = genome
+        self.profile = profile if profile is not None else FragmentomicsProfile.v26_default()
 
         if backend == "auto":
             use_cuda = _HAS_TORCH and torch.cuda.is_available() and (device is None or "cuda" in str(device))
@@ -6924,7 +6932,13 @@ class FastCfDNAEngine:
         target_ff: Optional[float] = 0.10,
         seed: int = 42,
     ) -> List[str]:
-        """Fast drop-in sequence list generator (1000x faster than legacy 132M AR model)."""
+        """Return fragment sequences from this engine.
+
+        ``target_ff`` is the fetal mixture weight. ``fragment_lengths`` fixes
+        insert lengths when given. ``target_gc`` is accepted so older call
+        sites still run; this method does not apply it. The autoregressive
+        transformer is not called.
+        """
         ff = 0.10 if target_ff is None else float(target_ff)
         hooks = ConditionHooks.euploid(fetal_fraction=ff)
         res = self.generate_fragments(

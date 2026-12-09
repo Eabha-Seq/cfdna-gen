@@ -20,7 +20,7 @@ The default generator is `FastCfDNAEngine` with `FragmentomicsProfile.v26_defaul
 
 That engine does not call the autoregressive transformer. It draws fragment proposals from a packed reference genome and keeps or rejects them against the fragmentomics profile weights.
 
-With no reference file, the reference is a synthetic human-composition genome built in process. A GRCh38 FASTA (or a packed `.npy`) can be passed in. The internal v2.6 research runs sampled GRCh38 that way. This package does not download GRCh38 and does not ship the cohort-fitted weight file from those runs.
+With no reference argument, the engine loads the Ensembl release 116 GRCh38 primary assembly (chromosomes 1 to 22, X, and Y), downloading it once into a local cache and checking sha256. `--reference synthetic` is an explicit offline smoke genome and is not human reference sequence. This package does not ship the cohort-fitted weight file from the internal research runs.
 
 The shipped v2.6 profile is the NextSeq 75 single-end biophysical parameter set plus the frozen v2.6 structural settings. The cohort fit used PRJNA400134, which is research-only while its licence for commercial use is reviewed. Pass your own `.npz` profile if you have one. Sampling still uses the weights on the active profile.
 

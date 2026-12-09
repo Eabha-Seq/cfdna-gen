@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Draw cfDNA insert lengths from the v2.6 profile length ladder."""
+"""Draw cfDNA insert lengths from the v2.6 profile length ladder.
+
+The constructor loads the cached GRCh38 primary assembly and downloads it on the first run.
+"""
 
 import numpy as np
 

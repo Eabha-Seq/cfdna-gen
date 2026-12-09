@@ -1,10 +1,11 @@
 """
 cfDNA-Gen: cell-free DNA fragmentomics generator.
 
-The default path is `FastCfDNAEngine` with `FragmentomicsProfile.v26_default()`.
-That engine draws fragment proposals from a packed reference and keeps or
-rejects them against the profile weights. It does not call the autoregressive
-transformer.
+The default path is `FastCfDNAEngine` with `FragmentomicsProfile.v26_default()`
+and the Ensembl GRCh38 primary assembly (chromosomes 1 to 22, X, and Y).
+That engine draws fragment proposals from that reference and keeps or rejects
+them against the profile weights. It does not call the autoregressive
+transformer. `--reference synthetic` is an explicit offline smoke genome.
 
 Also provides:
   - `PackedGenome`: flat mmap uint8 genome loader and synthetic human genome builder.

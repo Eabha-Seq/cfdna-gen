@@ -1,6 +1,9 @@
 """Default CLI and API path is the v2.6 engine. Legacy routes warn."""
 
+import importlib.metadata
 import json
+import subprocess
+import sys
 import warnings
 from pathlib import Path
 
@@ -8,13 +11,22 @@ from cfdna_gen import FastCfDNAEngine, __version__
 from cfdna_gen.calibrate import V26_M34_FROZEN_BASE_CONFIG
 from cfdna_gen.cli import main
 from cfdna_gen.generate import CfDNAGenerator
+from cfdna_gen.genome import PackedGenome
 from cfdna_gen.model import CfDNACausalLM, CfDNAConfig
 from cfdna_gen.profile import FragmentomicsProfile
 
 
-def test_package_version_is_2_6_or_newer():
-    parts = tuple(int(x) for x in __version__.split("."))
-    assert parts >= (2, 6, 0)
+def test_package_version_is_2_6_0():
+    assert __version__ == "2.6.0"
+    assert importlib.metadata.version("cfdna-gen") == "2.6.0"
+    proc = subprocess.run(
+        [sys.executable, "-m", "cfdna_gen.cli", "--version"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == "cfdna-gen 2.6.0"
 
 
 def test_default_engine_profile_matches_frozen_structural_preset(monkeypatch):
@@ -26,7 +38,10 @@ def test_default_engine_profile_matches_frozen_structural_preset(monkeypatch):
     monkeypatch.setattr(model_mod.CfDNACausalLM, "from_pretrained", _boom)
     monkeypatch.setattr(model_mod.CfDNACausalLM, "forward", _boom)
 
-    engine = FastCfDNAEngine(backend="cpu")
+    engine = FastCfDNAEngine(
+        genome=PackedGenome.synthetic_human(total_bp=300_000, seed=3),
+        backend="cpu",
+    )
     cfg = V26_M34_FROZEN_BASE_CONFIG
     assert engine.profile.name == "v26_default"
     assert engine.profile.platform == "nextseq_se75"
@@ -44,8 +59,18 @@ def test_default_engine_profile_matches_frozen_structural_preset(monkeypatch):
     assert all(len(seq) == 90 and set(seq) <= set("ACGT") for seq in sequences)
 
 
-def test_generator_without_arguments_uses_v26_engine():
+def test_generator_without_arguments_uses_v26_engine(monkeypatch):
+    genome = PackedGenome.synthetic_human(total_bp=200_000, seed=4)
+    calls = []
+
+    def fake(spec=None):
+        calls.append(spec)
+        return genome
+
+    monkeypatch.setattr("cfdna_gen.reference.resolve_reference", fake)
     generator = CfDNAGenerator()
+    assert calls == [None]
+    assert generator.engine.genome is genome
     assert generator.model is None
     assert generator.engine is not None
     assert generator.engine.profile.name == "v26_default"
@@ -55,7 +80,19 @@ def test_cli_generate_uses_v26_and_does_not_warn(tmp_path: Path, capsys):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         code = main(
-            ["generate", "-n", "12", "-o", str(tmp_path), "--sample-id", "demo", "--backend", "cpu"]
+            [
+                "generate",
+                "-n",
+                "12",
+                "-o",
+                str(tmp_path),
+                "--sample-id",
+                "demo",
+                "--backend",
+                "cpu",
+                "--reference",
+                "synthetic",
+            ]
         )
     assert code == 0
     assert not [item for item in caught if issubclass(item.category, DeprecationWarning)]
@@ -85,6 +122,8 @@ def test_cli_platform_flag_warns(tmp_path: Path):
                 "cpu",
                 "--platform",
                 "hiseq_se50",
+                "--reference",
+                "synthetic",
             ]
         )
     assert code == 0
@@ -101,7 +140,7 @@ def test_legacy_python_routes_warn(tmp_path: Path):
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        CfDNAGenerator.fast(backend="cpu", platform="novaseq_pe150")
+        CfDNAGenerator.fast(backend="cpu", platform="novaseq_pe150", reference="synthetic")
     assert any("platform" in str(item.message) for item in caught if issubclass(item.category, DeprecationWarning))
 
     config = CfDNAConfig(

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Write a small FASTQ with the default v2.6 engine and print the wall time."""
+"""Write a small FASTQ with the default v2.6 engine and print the wall time.
+
+The constructor loads the cached GRCh38 primary assembly and downloads it on the first run.
+"""
 
 import tempfile
 import time

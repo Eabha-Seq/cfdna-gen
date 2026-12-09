@@ -2450,7 +2450,11 @@ class FastCfDNAEngine:
         backend: str = "auto",
         device: Optional[str] = None,
     ):
-        self.genome = genome if genome is not None else PackedGenome.synthetic_human(total_bp=8_000_000, seed=12345)
+        if genome is None:
+            from .reference import resolve_reference
+
+            genome = resolve_reference(None)
+        self.genome = genome
         self.profile = profile if profile is not None else FragmentomicsProfile.v26_default()
 
         if backend == "auto":

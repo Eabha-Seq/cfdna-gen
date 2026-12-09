@@ -10,15 +10,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import warnings
 from pathlib import Path
 
+from ._version import __version__
 from .align import plan_alignment, reads_to_align
 from .bin_counts import bin_truth_file, load_survival_mask, save_bin_counts
 from .engine import FastCfDNAEngine
-from .genome import PackedGenome
 from .hooks import ConditionHooks
 from .profile import FragmentomicsProfile
+from .reference import ReferenceUnavailableError, resolve_reference
 
 
 def _default_profile(platform: str | None, profile_path: Path | None) -> FragmentomicsProfile:
@@ -48,13 +50,23 @@ def main(argv=None) -> int:
             "It does not call the autoregressive transformer."
         ),
     )
+    parser.add_argument("--version", action="version", version=f"cfdna-gen {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_gen = sub.add_parser("generate", help="Generate paired-end or single-end euploid cfDNA FASTQ.GZ.")
     p_gen.add_argument("-n", "--fragments", type=int, default=100_000, help="Number of cfDNA fragments")
     p_gen.add_argument("-o", "--out", type=Path, required=True, help="Output directory")
     p_gen.add_argument("--sample-id", type=str, default="euploid", help="Sample ID prefix")
-    p_gen.add_argument("--reference", type=Path, default=None, help="GRCh38 FASTA or .cfdna.npy/.fragsim.npy")
+    p_gen.add_argument(
+        "--reference",
+        default=None,
+        help=(
+            "Reference to sample. Default: cached Ensembl GRCh38 primary assembly "
+            "(downloaded and sha256-checked on first use). "
+            "'synthetic' is an explicit offline smoke genome, not human reference sequence. "
+            "Any other value is a local FASTA or packed .npy."
+        ),
+    )
     p_gen.add_argument(
         "--profile",
         type=Path,
@@ -111,6 +123,11 @@ def main(argv=None) -> int:
 
     p_bench = sub.add_parser("benchmark", help="Benchmark throughput on local CPU/GPU hardware.")
     p_bench.add_argument("-n", "--fragments", type=int, default=200_000)
+    p_bench.add_argument(
+        "--reference",
+        default=None,
+        help="Same as generate --reference. Default is GRCh38. 'synthetic' is the offline smoke genome.",
+    )
     p_bench.add_argument("--backend", type=str, default="auto", choices=["auto", "cuda", "cpu"])
     p_bench.add_argument(
         "--platform",
@@ -129,7 +146,11 @@ def main(argv=None) -> int:
         bin_sizes = args.bin_sizes or [1_000_000, 100_000]
         if args.survival_mask is not None and len(bin_sizes) != 1:
             parser.error("--survival-mask applies to a single --bin-size")
-        genome = PackedGenome.open(args.reference) if args.reference else PackedGenome.synthetic_human()
+        try:
+            genome = resolve_reference(args.reference)
+        except ReferenceUnavailableError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
         profile = _default_profile(args.platform, args.profile)
         engine = FastCfDNAEngine(genome=genome, profile=profile, backend=args.backend)
         hooks = ConditionHooks.euploid(fetal_fraction=args.ff, fetal_sex=args.fetal_sex)
@@ -217,7 +238,11 @@ def main(argv=None) -> int:
     if args.cmd == "benchmark":
         import tempfile
 
-        genome = PackedGenome.synthetic_human(total_bp=16_000_000, seed=12345)
+        try:
+            genome = resolve_reference(args.reference)
+        except ReferenceUnavailableError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
         profile = _default_profile(args.platform, None)
         engine = FastCfDNAEngine(genome=genome, profile=profile, backend=args.backend)
         with tempfile.TemporaryDirectory() as td:
@@ -229,7 +254,7 @@ def main(argv=None) -> int:
                 write_truth=False,
             )
         print(
-            f"[{res.backend.upper()}] {res.n_fragments:,} {args.platform} fragments in "
+            f"[{res.backend.upper()}] {res.n_fragments:,} {profile.name} fragments in "
             f"{res.wall_seconds:.2f}s -> {res.fragments_per_sec:,.0f} frag/s "
             f"(16M est: {16e6 / res.fragments_per_sec:.1f}s)"
         )

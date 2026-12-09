@@ -8,7 +8,9 @@ The default path is the v2.6 engine, `FastCfDNAEngine`, with the shipped profile
 
 `FastCfDNAEngine` does not call the autoregressive transformer (`CfDNACausalLM`). It draws fragment start sites from a packed reference genome and keeps or rejects each proposal against the fragmentomics profile weights (end motif, composition, flank, and the other tables stored on the profile).
 
-If you do not pass a reference, the engine builds a synthetic human-composition genome (`PackedGenome.synthetic_human`). Pass `--reference` with a GRCh38 FASTA, or a packed `.npy`, to sample from that reference. The internal v2.6 research runs used GRCh38 this way. A fresh install does not download GRCh38.
+By default the reference is GRCh38. The first run downloads the Ensembl release 116 primary assembly FASTA, checks its sha256, and packs chromosomes 1 to 22, X, and Y into `~/.cache/cfdna-gen/grch38/`. Later runs reuse that cache. Mitochondrial and unplaced sequences in the same FASTA are not packed. The download does not fall back to a synthetic genome. If it cannot be fetched or the checksum does not match, the command stops and prints the URL, the sha256, and how to point at a local file.
+
+Set `CFDNA_REFERENCE` to a local FASTA or packed `.npy`, or set `"reference"` in `~/.config/cfdna-gen/config.json` (`CFDNA_GEN_CONFIG` overrides that path). `CFDNA_REFERENCE_CACHE` overrides the cache directory. `--reference synthetic` is an explicit offline smoke genome. It is not human reference sequence and it is not the default.
 
 The shipped profile is the NextSeq 75 single-end biophysical parameter set plus the frozen v2.6 structural settings (composition window, poly-G mode, proposal block size). It does not include the cohort-fitted weight file from the internal research run. That fit used public SRA project PRJNA400134, which is research-only while its licence for commercial use is reviewed, and the weight file is not part of this package. Pass `--profile` to load your own `.npz` profile. Sampling still accepts or rejects proposals against the weights on the profile you pass.
 
@@ -30,12 +32,20 @@ The `hub` extra is only for the deprecated transformer checkpoint download.
 cfdna-gen generate -n 1000 -o ./quickstart_out --sample-id demo
 ```
 
-The printed JSON sets `engine` to `FastCfDNAEngine`, `profile_name` to `v26_default`, and `uses_transformer` to false. `genome_source` names the synthetic genome unless you passed `--reference`.
+The first command downloads GRCh38 if it is not cached. The printed JSON sets `engine` to `FastCfDNAEngine`, `profile_name` to `v26_default`, and `uses_transformer` to false. `genome_source` names the GRCh38 primary assembly.
+
+Offline smoke run, not human reference sequence:
+
+```bash
+cfdna-gen generate -n 1000 -o ./quickstart_out --sample-id demo --reference synthetic
+```
+
+`cfdna-gen --version` prints `cfdna-gen 2.6.0`.
 
 ```python
 from cfdna_gen import FastCfDNAEngine
 
-engine = FastCfDNAEngine(backend="cpu")
+engine = FastCfDNAEngine(backend="cpu")  # loads cached GRCh38 primary assembly
 sequences = engine.generate_sequences(
     n_sequences=8,
     fragment_lengths=120,

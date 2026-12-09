@@ -1,6 +1,6 @@
 # cfDNA-Gen examples
 
-These scripts use the default v2.6 engine (`FastCfDNAEngine` and `FragmentomicsProfile.v26_default()`). They do not download a transformer checkpoint and they do not call `CfDNACausalLM`.
+These scripts use the default v2.6 engine (`FastCfDNAEngine` and `FragmentomicsProfile.v26_default()`). The first run downloads the GRCh38 primary assembly into the local cache. They do not call `CfDNACausalLM`. Pass a synthetic genome only when you explicitly want an offline smoke run.
 
 ## Examples
 

@@ -106,13 +106,15 @@ class CfDNAGenerator:
         Build a generator on ``FastCfDNAEngine``.
 
         The default profile is ``FragmentomicsProfile.v26_default()``.
+        The default reference is the GRCh38 primary assembly.
+        ``reference='synthetic'`` is the explicit offline smoke genome.
         ``platform`` selects the legacy uncalibrated preset and warns.
         """
         from .engine import FastCfDNAEngine
-        from .genome import PackedGenome
         from .profile import FragmentomicsProfile
+        from .reference import resolve_reference
 
-        genome = PackedGenome.open(reference) if reference is not None else PackedGenome.synthetic_human()
+        genome = resolve_reference(reference)
         if isinstance(profile, FragmentomicsProfile):
             prof = profile
         elif profile is not None:

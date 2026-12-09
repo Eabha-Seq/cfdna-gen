@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Generate a few cfDNA fragments with the default v2.6 engine."""
+"""Generate a few cfDNA fragments with the default v2.6 engine.
+
+The constructor loads the cached GRCh38 primary assembly and downloads it on the first run.
+"""
 
 from cfdna_gen import FastCfDNAEngine
 

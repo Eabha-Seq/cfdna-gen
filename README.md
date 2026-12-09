@@ -184,6 +184,8 @@ model = CfDNACausalLM.from_pretrained("./path/to/model")
 
 ## Validation Results
 
+> **Note:** The validation documents under `docs/` from v2.3 onwards are internal research records, not product or clinical claims. See [docs/RESEARCH_RESULTS_NOTICE.md](docs/RESEARCH_RESULTS_NOTICE.md).
+
 The v15 model achieves:
 
 | Metric | Score |

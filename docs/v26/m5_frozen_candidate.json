@@ -1,0 +1,267 @@
+{
+  "schema_version": "v26_m5_freeze_manifest_v1",
+  "status": "FROZEN_FOR_RESERVE_25_CHECK",
+  "frozen_utc": "2026-12-09T08:20:24Z",
+  "candidate_id": "cal_nextseq90_v26_m5_exp6b_r0_frozen",
+  "experiment_lineage": "M5-Exp 6B refit r0 (cal_nextseq90_v26_m5_exp6b_full90, fitted on CAL_90 only, n_pairs=64 recenter kept as-is)",
+  "governance": {
+    "branch": "feat/v26-calibration",
+    "code_commit_sha": "697553696e5f33ec1dc7a2e190cf128e1d2a3e5c",
+    "code_tree_sha": "52738079787ce3d898d8fc26397a390cf8a71b71",
+    "pushed": false,
+    "preregistration_draft_locked": false,
+    "preregistration_open_decisions_untouched": [
+      3,
+      4
+    ],
+    "split_manifest_path": "docs/v26/v26_split_manifest.json",
+    "split_manifest_sha256": "e82ce2e8bcbf5946bcffb852577a1a70b4202a6dbf757963a16ebb1786d949c0",
+    "eval_v26_status": "SEALED (0/100 on disk)",
+    "reserve_25_rule": "SCORING_ONLY_ONCE_NO_TUNING_NO_REFIT_NO_SPLICING",
+    "no_candidate_changes_after_freeze": true
+  },
+  "frozen_profile_artifacts": {
+    "json": {
+      "frozen_readonly_path": "/mnt/cc/v2_real_validation/v26_cal/m5/frozen/cal_nextseq90_v26_m5_exp6b_r0_frozen.json",
+      "source_path": "/mnt/cc/v2_real_validation/v26_cal/m5/profiles/cal_nextseq90_v26_m5_exp6b_full90.json",
+      "sha256": "d19b226cbe793ecf70c458b0b8de8ce950f0efc6fd47018ce7b058e1d1268b22",
+      "bytes": 2901
+    },
+    "npz": {
+      "frozen_readonly_path": "/mnt/cc/v2_real_validation/v26_cal/m5/frozen/cal_nextseq90_v26_m5_exp6b_r0_frozen.npz",
+      "source_path": "/mnt/cc/v2_real_validation/v26_cal/m5/profiles/cal_nextseq90_v26_m5_exp6b_full90.npz",
+      "sha256": "c9bbbad4557224edfcfdfd9b5bf05dc2a84b999c8f4b6b86489e54c09027081d",
+      "bytes": 2933039
+    }
+  },
+  "code_file_sha256": {
+    "cfdna_gen/__init__.py": "5fd3a383eeb83195c77913c7f796172ee19faeb4647629765a2e37187b9c6327",
+    "cfdna_gen/_version.py": "4978cbfaafc274332e94b0358531c98f0f8e0d7ce84d2bcc8e1e02c83f777f97",
+    "cfdna_gen/align.py": "e1a5274b1d366a49b59ad42570969196ce2215b5aa5b6eeb011d532af3bada63",
+    "cfdna_gen/bin_counts.py": "8a497d280b8e87f07e271265155b45731104f30c55bad5582a9a260277d27d6a",
+    "cfdna_gen/calibrate.py": "effabcc00259efe8dfb704330f189e1cba619cc8f9cb5b2a35015722953b0586",
+    "cfdna_gen/cli.py": "e50cd9fd8a477a177200a39d8cd95b053e8fb8771cb64fddf25c8439698fac4d",
+    "cfdna_gen/end_model.py": "4e20a76e423162536e1ee508e7e0cd295010698e922c9df84bfad82b41fc5716",
+    "cfdna_gen/engine.py": "e723c5e34b2afed779d54608e7fa61009352ba1ec4545ec9ed26b345eee265c9",
+    "cfdna_gen/fast_bins.py": "ad46c67e9159935c73af506b839e50142afa541850643e04917aea2b53c036e7",
+    "cfdna_gen/fast_features.py": "166843b4a937651744a0d993f29f1aaef9f993c76702a3fd63c5743a4706793e",
+    "cfdna_gen/generate.py": "50502bfde3d0caa2cf1051f5159052f88f0afd0c3f26ca7fa72a7179c9aa7f85",
+    "cfdna_gen/genome.py": "2ff49d65e7fa1ff2d852dba4657e0a801df24173a7842dc93d7e0bf61bab9617",
+    "cfdna_gen/haplotypes.py": "d394f868c447dda26d53f2fa25407800ef040b6142d4c74834bb6a35c0c71e37",
+    "cfdna_gen/harness.py": "75c16792db8f736aaaad4ac23c3f5c424bb9447834b13d681027eab55900ed57",
+    "cfdna_gen/hooks.py": "9dd2db136b988eadb24f307db3a64c46aee393e754f7b5f882d2e6f8e09eab18",
+    "cfdna_gen/metrics.py": "605cc9f3cd75a3777f5519bb99c6af17ab8d4f7dbf40e7240af99ac2d4779743",
+    "cfdna_gen/model.py": "99d4b9beb0eb5c9abfdfe871f78b9be0a85015f7e9fb36c9d9e724e567e2cbee",
+    "cfdna_gen/null_fixture.py": "22a1c975d126ffde903e46129f1e1796d731cac42ce55adf24ba20e9236f067e",
+    "cfdna_gen/pairing.py": "2c4c8dec81ec8e4db672bdce9523ac96bd90638617fe22b4596101c41dea3fe0",
+    "cfdna_gen/profile.py": "432f656c4ce93d4df44214d47f8d36df78708817279e7664b1155016b79ebade",
+    "cfdna_gen/sample_ids.py": "68be121c332c9f4afbb695faae5491c64615baadc0756070dc584e628c1c43c0",
+    "cfdna_gen/tokens.py": "71abc7f7f954d9e085ee63d20c1cc3eb9f96e894ad060e84f0f0aa6511197a39",
+    "cfdna_gen/validate_fast_path.py": "5246feab85940b8320e3bf2defb45bd27581b091bb5b0d26a265395828ec3d0a",
+    "tests/test_m5_exact_improvements.py": "7ae00dc013c658e85e4f5ba6f54dc5d7d88d8df7edd6082c12e887cf26ebc01f"
+  },
+  "fit_hyperparameters": {
+    "calibration_cohort": "CAL_90 (CAL_30 + DEV_V26, n=90: 46F, 44M)",
+    "fit_seed": 26940,
+    "recenter_seed": 37000,
+    "k_factors": 16,
+    "shrinkage": 0.03,
+    "latent_prior": "ica_1d_gmm2",
+    "ica_gmm_min_weight": 0.03,
+    "ica_gmm_reg_covar": 0.02,
+    "ica_coord_clip": 4.5,
+    "r_clip": 4.95,
+    "noise_var_frac": 0.05,
+    "dispersion_scale": 1.0,
+    "proportional_ridge": true,
+    "end4_ridge_floor": 2.5e-05,
+    "fit_kmer4_latents": true,
+    "kmer4_ridge_rel": 0.85,
+    "kmer4_ridge_floor": 0.03,
+    "kmer4_resid_cap": 0.0028,
+    "ortho_kmer4_basis": true,
+    "extra_flank_pos_indicators": [
+      9,
+      10,
+      11
+    ],
+    "recenter_n_iters": 3,
+    "recenter_n_pairs": 64
+  },
+  "bars_unchanged": {
+    "full862_oof_lr_max": 0.75,
+    "full862_oof_rf_max": 0.75,
+    "cg_rel_excess_abs_pct_lt": 0.5,
+    "throughput_ge_1mrps_min_seeds_of_60": 59,
+    "throughput_ge_1mrps_min_fresh_of_30": 29,
+    "acceptance_ge_2pct_min_seeds_of_60": 58,
+    "unscored_reads_max": 0,
+    "median_sd_ratio_full862_range": [
+      0.75,
+      1.35
+    ],
+    "pytest_pass_required": "100% (186/186, zero loosened thresholds)"
+  },
+  "real_vs_real_anchor_cal90": {
+    "artifact_path": "/mnt/cc/v2_real_validation/v26_cal/m5/m5_real_vs_real_baseline.json",
+    "artifact_sha256": "75f2191626a651dd2c15f9326abf62eb4fbee52f2ccc49a492005bf64f4e9832",
+    "cal30_vs_dev60_full862": {
+      "lr": 0.4914,
+      "lr_p_perm": 0.533,
+      "rf": 0.4016,
+      "rf_p_perm": 0.898
+    },
+    "kappa_cv_inflation": {
+      "lr": 1.3231,
+      "rf": 1.2542
+    },
+    "reserve25_25v200": {
+      "se_hm_at_050": 0.0614,
+      "se_cv": {
+        "lr": 0.0812,
+        "rf": 0.077
+      },
+      "empirical_null_p95": {
+        "lr": 0.634,
+        "rf": 0.627
+      },
+      "mde_80_1sided": {
+        "lr": 0.702,
+        "rf": 0.691
+      },
+      "mde_80_2sided": {
+        "lr": 0.728,
+        "rf": 0.716
+      },
+      "cg_two_sample_se_pct_90v25": 1.036
+    },
+    "eval100_100v200": {
+      "se_cv": {
+        "lr": 0.0469,
+        "rf": 0.0444
+      },
+      "empirical_null_p95": {
+        "lr": 0.577,
+        "rf": 0.573
+      },
+      "mde_80_1sided": {
+        "lr": 0.617,
+        "rf": 0.61
+      },
+      "mde_80_2sided": {
+        "lr": 0.631,
+        "rf": 0.625
+      },
+      "cg_two_sample_se_pct_90v100": 0.666
+    }
+  },
+  "pre_freeze_verified_evidence": {
+    "gate_of_record_60seed": {
+      "path": "/mnt/cc/v2_real_validation/v26_cal/m5/m5_exp6b_60seed_gate_of_record.json",
+      "sha256": "9e8caa5c26d023ca14103d22bc7dcdcef40ccc0a53bab6702aac532df85b6300",
+      "single_uninterrupted_run": true,
+      "device": "cuda:0 (uncontended, chunk_size=100000)",
+      "fresh30_ge_1mrps": "30/30 (min 1.1699M, med 1.4618M)",
+      "repro30_ge_1mrps": "30/30 (min 1.0711M, med 1.5304M)",
+      "all60_ge_1mrps": "60/60 (min 1.0711M, med 1.4844M)",
+      "all60_ge_2pct_acc": "58/60 (min 1.4634%, med 4.7979%; dips: 35023=1.7235%@1.17M, 27018=1.4634%@1.07M)",
+      "total_unscored_reads": 0
+    },
+    "cal90_5fold_oof": {
+      "path": "/mnt/cc/v2_real_validation/v26_cal/m5/m5_exp6b_results.json",
+      "sha256": "38406ca0b7ec5408187feac934d710679c66e923165089820077bea1d6934184",
+      "full862_oof_lr": {
+        "auc": 0.6061,
+        "ci95": [
+          0.5386,
+          0.6705
+        ]
+      },
+      "full862_oof_rf": {
+        "auc": 0.6875,
+        "ci95": [
+          0.6192,
+          0.7525
+        ]
+      },
+      "full862_10seed_lr": {
+        "mean": 0.618,
+        "sd": 0.0171
+      },
+      "full862_10seed_rf": {
+        "mean": 0.6779,
+        "sd": 0.014
+      },
+      "full862_10seed_avgprob_rf": {
+        "auc": 0.6842,
+        "ci95": [
+          0.6298,
+          0.7378
+        ]
+      },
+      "pooled1000_cg_rel_excess_pct": 0.0859,
+      "pooled1000_full862_sd_ratio_med": 0.993,
+      "pooled1000_full862_glass_med_max": [
+        0.0165,
+        0.0913
+      ],
+      "non_memorisation_dnn_ratio_16d_med": 1.0401
+    },
+    "stability_verdict_doc": {
+      "path": "/mnt/cc/v2_real_validation/v26_cal/m5/m5_exp6b_stability_verdict.md",
+      "sha256": "799c4c0b5e9c50b0df0b9a59a8e624495891d4161e0f11a57def09cab5c8df0f",
+      "refit_vs_refit_rf_med_10pairs": 0.5282,
+      "same_profile_null_rf": 0.529,
+      "refit_uncontended_fresh30_pass_5refits": "150/150 >= 1.0M r/s, 149/150 >= 2.0% acc, 0 unscored"
+    },
+    "pytest_full_suite": "186 passed in 244.63s (0 failed, 0 skipped)"
+  },
+  "reserve25_pre_specified_scoring_protocol": {
+    "n_draws": 5,
+    "n_syn_per_draw": 200,
+    "n_fragments_per_sample": 2000000,
+    "chunk_size": 200000,
+    "collect_k": 50,
+    "collect_max_reads": 500000,
+    "fetal_fraction": 0.1,
+    "sex_schedule": "F if i % 2 == 0 else M (100F + 100M per draw)",
+    "laton_draw_seed_ranges": [
+      [
+        210000,
+        210199
+      ],
+      [
+        211000,
+        211199
+      ],
+      [
+        212000,
+        212199
+      ],
+      [
+        213000,
+        213199
+      ],
+      [
+        214000,
+        214199
+      ]
+    ],
+    "latoff_seed_range": [
+      219000,
+      219199
+    ],
+    "cv_protocol": "5-fold StratifiedKFold(n_splits=5, shuffle=True, random_state=26700) stratified on (y_real*2 + is_male)",
+    "classifiers": {
+      "lr": "StandardScaler + LogisticRegression(C=0.1, max_iter=2000)",
+      "rf": "RandomForestClassifier(n_estimators=200, max_depth=6, random_state=26700+draw*100+fold)"
+    },
+    "cluster_bootstrap_replicates": 2000,
+    "permutation_replicates": 500,
+    "pre_scoring_qc_and_screen": {
+      "technical_qc": "samtools quickcheck PASS, BAM > 100 MB, WisecondorX convert --binsize 5000 wx_auto >= 4,000,000, fetal sex y_frac >= 0.000509 -> M",
+      "blind_aneuploidy_screen": "100 kb MAPQ>=20 start-dedup non_n>=0.90 0.30<=GC<=0.62 deg-3 poly GC excluding chr13/18/21, robust MAD |Z_rob| >= 4.0 primary (3.5 sensitivity) on {chr13, chr18, chr21, chrX}",
+      "reporting_policy": "Report ALL sample QC/Z-scores before scoring; zero quiet exclusions; report both clean (screen-negative) and all-25 side-by-side if any sample is flagged."
+    }
+  }
+}

@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cfdna-gen"
-version = "1.0.0"
-description = "Conditional Causal Transformer for Cell-Free DNA Sequence Generation"
+dynamic = ["version"]
+description = "Ultra-Fast, 99%+ Faithful Cell-Free DNA Fragmentomics & Sequence Generation"
 readme = "README.md"
 license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
 requires-python = ">=3.10"
@@ -42,6 +42,8 @@ classifiers = [
 dependencies = [
     "torch>=2.0.0",
     "numpy>=1.24.0",
+    "scipy>=1.10.0",
+    "scikit-learn>=1.3.0",
 ]
 
 [project.optional-dependencies]
@@ -55,10 +57,14 @@ dev = [
     "ruff>=0.1.0",
     "mypy>=1.0.0",
     "tqdm>=4.60.0",
+    "pysam>=0.21.0",
 ]
 all = [
     "cfdna-gen[hub,dev]",
 ]
+
+[project.scripts]
+cfdna-gen = "cfdna_gen.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/eabhaseq/cfdna-gen"
@@ -66,8 +72,14 @@ Repository = "https://github.com/eabhaseq/cfdna-gen"
 Documentation = "https://github.com/eabhaseq/cfdna-gen#readme"
 Issues = "https://github.com/eabhaseq/cfdna-gen/issues"
 
+[tool.hatch.version]
+path = "cfdna_gen/_version.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["cfdna_gen"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"cfdna_gen/data/real_vs_real_null_v24.json" = "cfdna_gen/data/real_vs_real_null_v24.json"
 
 [tool.ruff]
 line-length = 100

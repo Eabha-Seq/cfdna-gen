@@ -1,0 +1,15 @@
+{
+  "role": "frozen_diagnostic_fixture",
+  "selection_score": false,
+  "source": "docs/v24_indistinguishability_report.md tables 3A and 3B, column 500-Split Real-vs-Real Null 95% (LR). Copied, not recomputed.",
+  "bands": {
+    "auto22_wx": [0.125, 0.806],
+    "auto22_m1": [0.118, 0.813],
+    "auto22_m30": [0.132, 0.813],
+    "qc": [0.167, 0.861],
+    "qc_with_depth": [0.167, 0.847],
+    "end4": [0.097, 0.833],
+    "kmer4": [0.125, 0.806],
+    "full862": [0.097, 0.806]
+  }
+}

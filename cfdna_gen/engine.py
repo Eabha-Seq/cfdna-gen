@@ -1416,6 +1416,23 @@ def _sample_accepted_unmapped_np(
     return np.vstack(acc_parts)[:k_u], 0
 
 
+def _resolve_polyg_early_probs(profile: "FragmentomicsProfile", qc: Dict[str, Any]) -> Tuple[str, np.ndarray]:
+    """Resolve effective early poly-G mode and per-sample error/prefix distribution."""
+    mode = str(getattr(profile, "polyg_early_mode", "prefix"))
+    probs = np.asarray(
+        getattr(profile, "polyg_early_start_probs", np.array([0.22, 0.48, 0.10, 0.09, 0.07, 0.04], dtype=np.float64)),
+        dtype=np.float64,
+    )
+    odds_raw = qc.get("polyg_early_g50_odds")
+    if odds_raw is not None and float(odds_raw) > 0.0 and mode == "scatter" and len(probs) >= 2:
+        odds_s = float(odds_raw)
+        p0_s = odds_s / (1.0 + odds_s)
+        probs_rest = np.maximum(probs[1:], 0.0)
+        probs_rest = probs_rest / max(float(probs_rest.sum()), 1e-12)
+        probs = np.concatenate([[p0_s], (1.0 - p0_s) * probs_rest])
+    return mode, probs
+
+
 def _normalize_polyg_early_probs(start_probs: np.ndarray) -> np.ndarray:
     probs = np.asarray(start_probs, dtype=np.float64).reshape(-1)
     if len(probs) == 0 or float(probs.sum()) <= 0.0:
@@ -2448,6 +2465,8 @@ class FastCfDNAEngine:
         self._block_max_gpu_cache: Dict[str, Any] = {}
         self._pool_row_max_cache: Dict[str, Tuple[np.ndarray, Any]] = {}
         self._snp_s1_cache: Dict[Tuple[Any, ...], Tuple[Any, ...]] = {}
+        self._last_plan_stats: Dict[str, Any] = {}
+        self._last_run_plan_stats: List[Dict[str, Any]] = []
         if self.backend == "cuda":
             self.device = torch.device(device if device is not None else "cuda:0")
             # Transfer flat uint8 genome once into GPU VRAM (~3.1 GB for hg38, fits easily on >=8GB GPUs)
@@ -3976,6 +3995,26 @@ class FastCfDNAEngine:
                     tv = tv * eval_cgi_mult_torch(p5_in, cgi_s_t, cgi_e_t, acc_spec.cgi_depletion_weight)
                 return tv
 
+            base_accept_rate = float(bm_diag.get("exact_block_accept_rate", 0.05))
+            total_tilt_bound = float(d_log_shift)
+            if acc_spec.r_end7_lut is not None:
+                re_pos = acc_spec.r_end7_lut[acc_spec.r_end7_lut > 0.0]
+                if len(re_pos) > 0:
+                    total_tilt_bound += max(0.0, -float(np.mean(np.log(np.maximum(re_pos, 1e-12)))))
+            elif acc_spec.r_end4_lut is not None:
+                re_pos = acc_spec.r_end4_lut[acc_spec.r_end4_lut > 0.0]
+                if len(re_pos) > 0:
+                    total_tilt_bound += max(0.0, -float(np.mean(np.log(np.maximum(re_pos, 1e-12)))))
+            if acc_spec.r_comp_lut is not None:
+                rc_pos = acc_spec.r_comp_lut[acc_spec.r_comp_lut > 0.0]
+                if len(rc_pos) > 0:
+                    total_tilt_bound += max(0.0, -float(np.mean(np.log(np.maximum(rc_pos, 1e-12)))))
+            if has_stage2:
+                total_tilt_bound += max(0.0, float(eff_cap))
+            est_acc0 = max(base_accept_rate * math.exp(-min(total_tilt_bound, 20.0)), 1e-4)
+            n_proposed_tot = 0
+            n_loops_tot = 0
+
             for copy_id, ((snp_pos_t, snp_alt_t), n_u_copy) in enumerate(zip(copies_eff, copy_targets)):
                 if n_u_copy <= 0:
                     continue
@@ -4229,11 +4268,21 @@ class FastCfDNAEngine:
                 c_pos_t, c_st_t = [], []
                 c_have = 0
                 c_loops = 0
+                c_prop_tot = 0
                 bm_batch = min(4_000_000, max(524_288, n_u_copy * 16))
                 while c_have < n_u_copy and c_loops < max_loops:
                     c_loops += 1
-                    n_s1 = int(rng_copy.binomial(bm_batch, p_s1)) if p_s1 > 0.0 else 0
-                    n_s0 = bm_batch - n_s1
+                    rem_need = n_u_copy - c_have
+                    if c_have > 0 and c_prop_tot > 0:
+                        obs_acc = max(float(c_have) / float(c_prop_tot), 1e-4)
+                        loop_batch = min(bm_batch, max(65_536, int(math.ceil((rem_need / obs_acc) * 1.12))))
+                    elif c_loops == 1:
+                        loop_batch = min(bm_batch, max(262_144, int(math.ceil((rem_need / max(est_acc0, 0.01)) * 1.15))))
+                    else:
+                        loop_batch = bm_batch
+                    c_prop_tot += loop_batch
+                    n_s1 = int(rng_copy.binomial(loop_batch, p_s1)) if p_s1 > 0.0 else 0
+                    n_s0 = loop_batch - n_s1
                     acc_p5_p, acc_st_p, acc_x50_p = [], [], []
 
                     def _finish_s1_stage23(p5_s, st_s, scale_s, u_s, x_kv_s, w_ec_s):
@@ -4471,9 +4520,19 @@ class FastCfDNAEngine:
                         f"accepted {c_have:,}/{n_u_copy:,} unique fragments for contributor {contributor.name!r}. "
                         "Refusing to fall back to unfiltered proposals."
                     )
+                n_proposed_tot += c_prop_tot
+                n_loops_tot += c_loops
                 acc_pos.append(torch.cat(c_pos_t)[:n_u_copy])
                 acc_st.append(torch.cat(c_st_t)[:n_u_copy])
                 acc_copy.append(torch.full((n_u_copy,), copy_id, device=device, dtype=torch.long))
+            self._last_plan_stats = {
+                "contributor": contributor.name,
+                "n_unique": int(n_unique),
+                "n_proposed": int(n_proposed_tot),
+                "actual_eff_acc": float(n_unique) / float(max(n_proposed_tot, 1)),
+                "est_acc0": float(est_acc0),
+                "n_loops": int(n_loops_tot),
+            }
             have = n_unique
             loops = 0
 
@@ -4913,6 +4972,7 @@ class FastCfDNAEngine:
         workers: Optional[int] = None,
         chunk_size: int = 100_000,
         compress: bool = True,
+        phys_tilts_override: Optional[Dict[str, Any]] = None,
     ) -> GenerationResult:
         """
         Generate a complete euploid or conditioned cfDNA FASTQ.GZ (or uncompressed FASTQ)
@@ -4926,7 +4986,11 @@ class FastCfDNAEngine:
         contribs = self._prepare_maternal_carriers(hooks)
 
         rng = np.random.default_rng(seed)
-        phys_tilts = self.profile.sample_physical_latents(rng, enable_latents=enable_latents)
+        phys_tilts = (
+            phys_tilts_override
+            if phys_tilts_override is not None
+            else self.profile.sample_physical_latents(rng, enable_latents=enable_latents)
+        )
         if phys_tilts is not None:
             theta_sample = self.profile.theta.copy()
             qc_s = phys_tilts["qc_latents"]
@@ -5005,6 +5069,8 @@ class FastCfDNAEngine:
             "dup_mean": float(dup_rate),
             "target_fragments": int(qc_s["target_fragments"]) if qc_s["target_fragments"] is not None else None,
         }
+        if "polyg_early_g50_odds" in qc_s:
+            stats["sampled_qc_latents"]["polyg_early_g50_odds"] = float(qc_s["polyg_early_g50_odds"])
 
         dt = time.perf_counter() - t0
         fps = n_fragments / max(dt, 1e-9)
@@ -5115,6 +5181,7 @@ class FastCfDNAEngine:
         )
 
         pileup_rate = float(qc.get("pileup_rate", getattr(p, "pileup_rate", 0.0)))
+        self._last_run_plan_stats = []
         gp_list, fl_list, st_list, cid_list, sb_list = [], [], [], [], []
         for idx, (c, cnt, d) in enumerate(zip(contribs, counts, dosages)):
             if cnt <= 0:
@@ -5130,6 +5197,8 @@ class FastCfDNAEngine:
                 phys_tilts=phys_tilts,
                 acc_spec=(None if c_has_shift else acc_spec_gpu),
             )
+            if self._last_plan_stats:
+                self._last_run_plan_stats.append(dict(self._last_plan_stats))
             gp_list.append(gp)
             fl_list.append(fl)
             st_list.append(st)
@@ -5171,11 +5240,7 @@ class FastCfDNAEngine:
         polyg_rate = float(qc.get("polyg_rate", getattr(p, "polyg_rate", 0.0)))
         polyg_mode = str(getattr(p, "polyg_mode", "tail"))
         polyg_early_rate = float(qc.get("polyg_early_rate", getattr(p, "polyg_early_rate", 0.0)))
-        polyg_early_mode = str(getattr(p, "polyg_early_mode", "prefix"))
-        polyg_early_probs = np.asarray(
-            getattr(p, "polyg_early_start_probs", np.array([0.22, 0.48, 0.10, 0.09, 0.07, 0.04], dtype=np.float64)),
-            dtype=np.float64,
-        )
+        polyg_early_mode, polyg_early_probs = _resolve_polyg_early_probs(p, qc)
 
         hdr_bytes = p.header_prefix.encode("ascii")
         hlen = len(hdr_bytes)
@@ -6534,11 +6599,8 @@ class FastCfDNAEngine:
             "polyg_rate": float(qc.get("polyg_rate", getattr(p, "polyg_rate", 0.0))),
             "polyg_mode": str(getattr(p, "polyg_mode", "tail")),
             "polyg_early_rate": float(qc.get("polyg_early_rate", getattr(p, "polyg_early_rate", 0.0))),
-            "polyg_early_mode": str(getattr(p, "polyg_early_mode", "prefix")),
-            "polyg_early_start_probs": np.asarray(
-                getattr(p, "polyg_early_start_probs", np.array([0.22, 0.48, 0.10, 0.09, 0.07, 0.04], dtype=np.float64)),
-                dtype=np.float64,
-            ),
+            "polyg_early_mode": _resolve_polyg_early_probs(p, qc)[0],
+            "polyg_early_start_probs": _resolve_polyg_early_probs(p, qc)[1],
             "transition_prob": p.transition_prob,
             "ggc_error_boost": p.ggc_error_boost,
             "err_ctx_rate": getattr(p, "err_ctx_rate", None),
@@ -6677,6 +6739,7 @@ class FastCfDNAEngine:
         seed: int = 42,
         enable_latents: bool = False,
         fragment_lengths: Optional[Union[int, Sequence[int], np.ndarray]] = None,
+        phys_tilts_override: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Generate `n_fragments` in memory (returns full fragment DNA strings, coordinates,
@@ -6689,7 +6752,11 @@ class FastCfDNAEngine:
         contribs = self._prepare_maternal_carriers(hooks)
         counts = self._allocate_counts(n_fragments, contribs)
         rng = np.random.default_rng(seed)
-        phys_tilts = self.profile.sample_physical_latents(rng, enable_latents=enable_latents)
+        phys_tilts = (
+            phys_tilts_override
+            if phys_tilts_override is not None
+            else self.profile.sample_physical_latents(rng, enable_latents=enable_latents)
+        )
         if phys_tilts is not None:
             theta_sample = self.profile.theta.copy()
             dup_rate = float(phys_tilts["qc_latents"]["dup_mean"])
@@ -6876,6 +6943,7 @@ class FastCfDNAEngine:
         k: int = 50,
         sort_by_coord: bool = False,
         compute_strand_split: bool = False,
+        phys_tilts_override: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Dev-only FASTQ-equivalent 862-feature generator (in-memory, zero alignment/disk I/O).
 
@@ -6890,7 +6958,11 @@ class FastCfDNAEngine:
         contribs = self._prepare_maternal_carriers(hooks)
 
         rng = np.random.default_rng(seed)
-        phys_tilts = self.profile.sample_physical_latents(rng, enable_latents=enable_latents)
+        phys_tilts = (
+            phys_tilts_override
+            if phys_tilts_override is not None
+            else self.profile.sample_physical_latents(rng, enable_latents=enable_latents)
+        )
         if phys_tilts is not None:
             theta_sample = self.profile.theta.copy()
             qc_s = phys_tilts["qc_latents"]
@@ -6996,11 +7068,8 @@ class FastCfDNAEngine:
             "polyg_rate": float(qc_s.get("polyg_rate", getattr(p, "polyg_rate", 0.0))),
             "polyg_mode": str(getattr(p, "polyg_mode", "tail")),
             "polyg_early_rate": float(qc_s.get("polyg_early_rate", getattr(p, "polyg_early_rate", 0.0))),
-            "polyg_early_mode": str(getattr(p, "polyg_early_mode", "prefix")),
-            "polyg_early_start_probs": np.asarray(
-                getattr(p, "polyg_early_start_probs", np.array([0.22, 0.48, 0.10, 0.09, 0.07, 0.04], dtype=np.float64)),
-                dtype=np.float64,
-            ),
+            "polyg_early_mode": _resolve_polyg_early_probs(p, qc_s)[0],
+            "polyg_early_start_probs": _resolve_polyg_early_probs(p, qc_s)[1],
             "transition_prob": p.transition_prob,
             "ggc_error_boost": p.ggc_error_boost,
             "err_ctx_rate": getattr(p, "err_ctx_rate", None),

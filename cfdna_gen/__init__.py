@@ -43,6 +43,7 @@ from .calibrate import (
     get_v26_m34_frozen_config,
     load_ucsc_cpg_islands,
     log_calibration_inputs,
+    recenter_physical_latents_full_engine,
     select_physical_latent_hyperparams_cv,
     select_post_pca_rank_cv,
 )

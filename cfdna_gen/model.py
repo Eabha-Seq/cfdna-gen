@@ -1,26 +1,20 @@
 """
-Conditional Causal Transformer for cfDNA sequence generation.
+Legacy autoregressive transformer for cfDNA sequence generation.
 
-A 120M parameter transformer with RoPE, SwiGLU, RMSNorm, and Flash Attention
-for generating realistic cell-free DNA sequences.
+Deprecated. The default generator is ``FastCfDNAEngine`` with
+``FragmentomicsProfile.v26_default()``, which does not call this module.
 
-Architecture:
+Architecture of this legacy model:
     - Token embedding (vocab -> hidden)
     - Continuous embeddings for length, GC, and fetal fraction
     - 14 transformer blocks with RoPE, SwiGLU, RMSNorm
     - Output projection (weight-tied with embeddings)
-
-Example:
-    >>> from cfdna_gen import CfDNACausalLM, CfDNAConfig
-    >>> config = CfDNAConfig()
-    >>> model = CfDNACausalLM(config)
-    >>> # Or load pretrained
-    >>> model = CfDNACausalLM.from_pretrained("eabhaseq/cfdna-gen")
 """
 
 import json
 import math
-from dataclasses import dataclass, asdict
+import warnings
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional, Tuple, Union
 
@@ -28,7 +22,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .tokens import VOCAB_SIZE, TOKEN_BOS, TOKEN_EOS, TOKEN_PAD
+from .tokens import TOKEN_BOS, TOKEN_EOS, TOKEN_PAD, VOCAB_SIZE
 
 __all__ = ["CfDNAConfig", "CfDNACausalLM"]
 
@@ -289,23 +283,11 @@ class FFEmbedding(nn.Module):
 
 class CfDNACausalLM(nn.Module):
     """
-    Conditional Causal Language Model for cfDNA generation.
+    Legacy autoregressive transformer for cell-free DNA sequences.
 
-    A 120M parameter transformer that generates realistic cell-free DNA
-    sequences conditioned on fragment length, GC content, and fetal fraction.
-
-    Architecture:
-        - Token embedding (vocab -> hidden)
-        - Continuous embeddings for length, GC, and fetal fraction
-        - 14 transformer blocks with RoPE, SwiGLU, RMSNorm
-        - Output projection (weight-tied with embeddings)
-
-    Example:
-        >>> from cfdna_gen import CfDNACausalLM, CfDNAConfig
-        >>> config = CfDNAConfig()
-        >>> model = CfDNACausalLM(config)
-        >>> # Or load pretrained
-        >>> model = CfDNACausalLM.from_pretrained("path/to/model")
+    Deprecated. The default path is ``FastCfDNAEngine`` with
+    ``FragmentomicsProfile.v26_default()``, which does not call this class.
+    This model conditions tokens on fragment length, GC content, and fetal fraction.
     """
 
     def __init__(self, config: CfDNAConfig):
@@ -353,25 +335,33 @@ class CfDNACausalLM(nn.Module):
         cls,
         path_or_repo: Union[str, Path],
         device: Optional[str] = None,
+        *,
+        warn: bool = True,
         **kwargs,
     ) -> "CfDNACausalLM":
         """
-        Load a pretrained model from a local path or HuggingFace Hub.
+        Load a legacy transformer checkpoint from a local path or the Hugging Face Hub.
+
+        Deprecated. Use ``FastCfDNAEngine`` with ``FragmentomicsProfile.v26_default()``.
 
         Args:
-            path_or_repo: Local path to model directory, or HuggingFace repo ID
-            device: Device to load model on ('cpu', 'cuda', 'auto')
+            path_or_repo: Local path to a model directory, or a Hugging Face repo id
+            device: Device to load the model on ('cpu', 'cuda', 'auto')
+            warn: Emit DeprecationWarning. Internal callers that already warned pass False.
             **kwargs: Additional arguments passed to config
 
         Returns:
             Loaded CfDNACausalLM model
-
-        Example:
-            >>> # From local path
-            >>> model = CfDNACausalLM.from_pretrained("./models/v15")
-            >>> # From HuggingFace Hub
-            >>> model = CfDNACausalLM.from_pretrained("eabhaseq/cfdna-gen")
         """
+        if warn:
+            warnings.warn(
+                "CfDNACausalLM.from_pretrained is deprecated. "
+                "It loads the legacy autoregressive transformer. "
+                "Use FastCfDNAEngine with FragmentomicsProfile.v26_default(). "
+                "That path does not call the transformer.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         path = Path(path_or_repo)
 
         # Try to load from HuggingFace Hub if not a local path

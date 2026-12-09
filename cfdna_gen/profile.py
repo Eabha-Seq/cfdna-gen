@@ -18,14 +18,17 @@ Stores:
     coupled Q-curves, Q-coupled error rates, Illumina GGC context error boost,
     adapter read-through, 2-color poly-G rate, and neutral instrument headers.
 
-Ships a 100% commercially clean biophysical default profile (`default_biophysical`)
-derived purely from published biophysical constants — ZERO un-cleared patient/SRA data.
+The default profile for the v2.6 engine is `v26_default` (NextSeq 75 biophysical
+parameters plus the frozen v2.6 structural settings). `default_biophysical` remains
+available as a legacy platform preset. Both are built from published biophysical
+constants. The cohort-fitted research weights are not bundled.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -374,9 +377,61 @@ class FragmentomicsProfile:
         platform: str = "novaseq_pe150",
         read_length: Optional[int] = None,
         paired: Optional[bool] = None,
+        *,
+        warn: bool = True,
+    ) -> "FragmentomicsProfile":
+        """Legacy uncalibrated platform preset.
+
+        Deprecated. Use :meth:`v26_default` with :class:`cfdna_gen.engine.FastCfDNAEngine`.
+        """
+        if warn:
+            warnings.warn(
+                "FragmentomicsProfile.default_biophysical is deprecated. "
+                "It builds the legacy uncalibrated platform preset. "
+                "Use FragmentomicsProfile.v26_default() with FastCfDNAEngine.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        return cls._build_biophysical(platform=platform, read_length=read_length, paired=paired)
+
+    @classmethod
+    def v26_default(cls) -> "FragmentomicsProfile":
+        """Profile used by the default v2.6 engine path.
+
+        NextSeq 75 single-end biophysical parameters, plus the frozen v2.6
+        structural settings that are profile fields (composition window,
+        poly-G mode, proposal block size) copied from
+        ``V26_M34_FROZEN_BASE_CONFIG``. Those constants are not refit here.
+
+        This object does not contain the cohort-fitted weight file from the
+        internal v2.6 research run. That file is not shipped: the fit used
+        PRJNA400134, which is research-only. Pass ``FragmentomicsProfile.load``
+        to use your own ``.npz`` profile. Sampling still accepts or rejects
+        proposals against the weights on this profile, and does not call the
+        autoregressive transformer.
+        """
+        from .calibrate import V26_M34_FROZEN_BASE_CONFIG
+
+        cfg = V26_M34_FROZEN_BASE_CONFIG
+        prof = cls._build_biophysical(platform="nextseq_se75")
+        prof.name = "v26_default"
+        prof.comp_gc_min = int(cfg["comp_gc_min"])
+        prof.comp_gc_max = int(cfg["comp_gc_max"])
+        prof.comp_cpg_max = int(cfg["comp_cpg_max"])
+        prof.polyg_mode = str(cfg["polyg_mode"])
+        prof.polyg_early_mode = str(cfg["polyg_early_mode"])
+        prof.proposal_block_size = int(cfg["proposal_block_size"])
+        return prof
+
+    @classmethod
+    def _build_biophysical(
+        cls,
+        platform: str = "novaseq_pe150",
+        read_length: Optional[int] = None,
+        paired: Optional[bool] = None,
     ) -> "FragmentomicsProfile":
         """
-        Build a 100% commercially clean biophysical cfDNA profile for any platform:
+        Build a commercially clean biophysical cfDNA profile for any platform:
           - novaseq_pe150 (Illumina NovaSeq / NextSeq 2x150 PE, default)
           - dnbseq_pe100  (MGI DNBSEQ-T7 2x100 PE)
           - nextseq_se75  (Illumina NextSeq 500 1x75 SE)

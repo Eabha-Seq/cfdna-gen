@@ -50,8 +50,8 @@ def _make_multi_autosome_genome(bins_per_chrom: int = 20, seed: int = 123) -> Pa
     return PackedGenome(codes=codes, names=names, lengths=lengths, offsets=offsets)
 
 
-def test_version_is_250():
-    assert __version__ == "2.5.0"
+def test_version_is_260():
+    assert __version__ == "2.6.0"
 
 
 def test_pillar_a_post_pca_fit_and_block_centered_fine_residuals():

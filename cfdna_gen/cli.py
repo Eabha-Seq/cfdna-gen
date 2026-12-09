@@ -1,11 +1,16 @@
 """
-Command-line interface for cfdna-gen v2 (`cfdna-gen generate`, `cfdna-gen benchmark`).
+Command-line interface for cfdna-gen (`cfdna-gen generate`, `cfdna-gen benchmark`).
+
+The default `generate` and `benchmark` paths construct `FastCfDNAEngine` with
+`FragmentomicsProfile.v26_default()`. That engine does not call the
+autoregressive transformer.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import warnings
 from pathlib import Path
 
 from .align import plan_alignment, reads_to_align
@@ -16,10 +21,32 @@ from .hooks import ConditionHooks
 from .profile import FragmentomicsProfile
 
 
+def _default_profile(platform: str | None, profile_path: Path | None) -> FragmentomicsProfile:
+    """v2.6 profile unless the caller opts into a file or a legacy preset."""
+    if profile_path is not None:
+        return FragmentomicsProfile.load(profile_path)
+    if platform is not None:
+        warnings.warn(
+            "cfdna-gen --platform selects the legacy uncalibrated preset "
+            "(FragmentomicsProfile.default_biophysical). It is deprecated. "
+            "Omit --platform to use FragmentomicsProfile.v26_default() with FastCfDNAEngine, "
+            "or pass --profile to load a fragmentomics profile file.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return FragmentomicsProfile.default_biophysical(platform=platform, warn=False)
+    return FragmentomicsProfile.v26_default()
+
+
 def main(argv=None) -> int:
+    warnings.filterwarnings("default", category=DeprecationWarning, module=r"cfdna_gen")
     parser = argparse.ArgumentParser(
         prog="cfdna-gen",
-        description="Ultra-fast (100x-576x), 99%+ faithful synthetic euploid cfDNA generator.",
+        description=(
+            "Synthetic cell-free DNA fragmentomics generator. "
+            "The default path is the v2.6 engine (FastCfDNAEngine) and its v2.6 profile. "
+            "It does not call the autoregressive transformer."
+        ),
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -28,8 +55,18 @@ def main(argv=None) -> int:
     p_gen.add_argument("-o", "--out", type=Path, required=True, help="Output directory")
     p_gen.add_argument("--sample-id", type=str, default="euploid", help="Sample ID prefix")
     p_gen.add_argument("--reference", type=Path, default=None, help="GRCh38 FASTA or .cfdna.npy/.fragsim.npy")
-    p_gen.add_argument("--profile", type=Path, default=None, help="Optional calibrated v2 .npz profile")
-    p_gen.add_argument("--platform", type=str, default="novaseq_pe150", help="Preset platform")
+    p_gen.add_argument(
+        "--profile",
+        type=Path,
+        default=None,
+        help="Fragmentomics profile .npz. Default: the shipped v2.6 profile.",
+    )
+    p_gen.add_argument(
+        "--platform",
+        type=str,
+        default=None,
+        help="Deprecated. Legacy uncalibrated platform preset (for example novaseq_pe150).",
+    )
     p_gen.add_argument("--ff", type=float, default=0.10, help="Fetal fraction (0.0-0.5)")
     p_gen.add_argument("--fetal-sex", type=str, default="female", choices=["female", "male"])
     p_gen.add_argument("--seed", type=int, default=42)
@@ -75,7 +112,12 @@ def main(argv=None) -> int:
     p_bench = sub.add_parser("benchmark", help="Benchmark throughput on local CPU/GPU hardware.")
     p_bench.add_argument("-n", "--fragments", type=int, default=200_000)
     p_bench.add_argument("--backend", type=str, default="auto", choices=["auto", "cuda", "cpu"])
-    p_bench.add_argument("--platform", type=str, default="novaseq_pe150")
+    p_bench.add_argument(
+        "--platform",
+        type=str,
+        default=None,
+        help="Deprecated. Legacy uncalibrated platform preset.",
+    )
 
     args = parser.parse_args(argv)
 
@@ -88,11 +130,7 @@ def main(argv=None) -> int:
         if args.survival_mask is not None and len(bin_sizes) != 1:
             parser.error("--survival-mask applies to a single --bin-size")
         genome = PackedGenome.open(args.reference) if args.reference else PackedGenome.synthetic_human()
-        profile = (
-            FragmentomicsProfile.load(args.profile)
-            if args.profile
-            else FragmentomicsProfile.default_biophysical(platform=args.platform)
-        )
+        profile = _default_profile(args.platform, args.profile)
         engine = FastCfDNAEngine(genome=genome, profile=profile, backend=args.backend)
         hooks = ConditionHooks.euploid(fetal_fraction=args.ff, fetal_sex=args.fetal_sex)
         res = engine.generate_fastq(
@@ -123,6 +161,10 @@ def main(argv=None) -> int:
             json.dumps(
                 {
                     "sample_id": res.sample_id,
+                    "engine": "FastCfDNAEngine",
+                    "profile_name": profile.name,
+                    "uses_transformer": False,
+                    "genome_source": genome.source,
                     "backend": res.backend,
                     "n_fragments": res.n_fragments,
                     "wall_seconds": round(res.wall_seconds, 3),
@@ -176,7 +218,7 @@ def main(argv=None) -> int:
         import tempfile
 
         genome = PackedGenome.synthetic_human(total_bp=16_000_000, seed=12345)
-        profile = FragmentomicsProfile.default_biophysical(platform=args.platform)
+        profile = _default_profile(args.platform, None)
         engine = FastCfDNAEngine(genome=genome, profile=profile, backend=args.backend)
         with tempfile.TemporaryDirectory() as td:
             res = engine.generate_fastq(

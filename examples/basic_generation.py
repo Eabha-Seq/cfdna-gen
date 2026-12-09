@@ -1,52 +1,20 @@
 #!/usr/bin/env python3
-"""
-Basic cfDNA sequence generation example.
+"""Generate a few cfDNA fragments with the default v2.6 engine."""
 
-This script demonstrates the simplest use case: generating synthetic
-cfDNA sequences with default parameters.
-"""
-
-from cfdna_gen import CfDNAGenerator
+from cfdna_gen import FastCfDNAEngine
 
 
 def main():
-    # Load the pretrained model
-    # First run will download from HuggingFace Hub (~500MB)
-    print("Loading model...")
-    generator = CfDNAGenerator.from_pretrained("eabhaseq/cfdna-gen")
-    print("Model loaded!")
-
-    # Generate 10 sequences with typical cfDNA parameters
-    print("\nGenerating 10 cfDNA sequences...")
-    sequences = generator.generate(
-        n_sequences=10,
-        fragment_lengths=165,  # Typical cfDNA fragment length
-        target_gc=0.42,        # Typical cfDNA GC content
-        target_ff=0.10,        # 10% fetal fraction
+    engine = FastCfDNAEngine(backend="cpu")
+    print(f"profile={engine.profile.name} platform={engine.profile.platform}")
+    sequences = engine.generate_sequences(
+        n_sequences=8,
+        fragment_lengths=120,
+        target_ff=0.10,
     )
-
-    # Print the generated sequences
-    print("\nGenerated sequences:")
-    print("-" * 80)
-    for i, seq in enumerate(sequences):
-        gc = (seq.count('G') + seq.count('C')) / len(seq)
-        print(f"Seq {i+1}: len={len(seq):3d}, GC={gc:.2f}")
-        print(f"        {seq[:50]}...")
-    print("-" * 80)
-
-    # Generate with metadata for more details
-    print("\nGenerating with metadata...")
-    results = generator.generate_with_metadata(
-        n_sequences=5,
-        fragment_lengths=167,
-        target_gc=0.42,
-        target_ff=0.08,
-    )
-
-    print("\nResults with metadata:")
-    for r in results:
-        print(f"  Length: {r['length']}, GC: {r['gc_content']:.3f}, "
-              f"Target GC: {r['target_gc']}, Target FF: {r['target_ff']}")
+    for i, seq in enumerate(sequences, start=1):
+        gc = (seq.count("G") + seq.count("C")) / len(seq)
+        print(f"{i}: len={len(seq)} gc={gc:.2f} {seq[:40]}")
 
 
 if __name__ == "__main__":

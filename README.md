@@ -1,243 +1,101 @@
 # cfDNA-Gen
 
-[![PyPI version](https://badge.fury.io/py/cfdna-gen.svg)](https://badge.fury.io/py/cfdna-gen)
-[![License: PolyForm Noncommercial](https://img.shields.io/badge/License-PolyForm%20Noncommercial-red.svg)](https://polyformproject.org/licenses/noncommercial/1.0.0)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+Synthetic cell-free DNA (cfDNA) fragments for research.
 
-**Conditional Causal Transformer for Cell-Free DNA Sequence Generation**
+The default path is the v2.6 engine, `FastCfDNAEngine`, with the shipped profile `FragmentomicsProfile.v26_default()`. Condition hooks carry 107 configured conditions.
 
-Generate realistic synthetic cell-free DNA (cfDNA) sequences for NIPT simulation, benchmark development, and genomics research.
+## What the default path does
 
-## Overview
+`FastCfDNAEngine` does not call the autoregressive transformer (`CfDNACausalLM`). It draws fragment start sites from a packed reference genome and keeps or rejects each proposal against the fragmentomics profile weights (end motif, composition, flank, and the other tables stored on the profile).
 
-cfDNA-Gen is a 120M parameter causal transformer trained on real cell-free DNA data. It generates synthetic cfDNA sequences with controllable properties:
+If you do not pass a reference, the engine builds a synthetic human-composition genome (`PackedGenome.synthetic_human`). Pass `--reference` with a GRCh38 FASTA, or a packed `.npy`, to sample from that reference. The internal v2.6 research runs used GRCh38 this way. A fresh install does not download GRCh38.
 
-- **Fragment length**: Control the length of generated fragments (typically 50-250bp)
-- **GC content**: Target specific GC content (typical cfDNA: ~42%)
-- **Fetal fraction**: Simulate different fetal fractions for NIPT applications (0-40%)
+The shipped profile is the NextSeq 75 single-end biophysical parameter set plus the frozen v2.6 structural settings (composition window, poly-G mode, proposal block size). It does not include the cohort-fitted weight file from the internal research run. That fit used public SRA project PRJNA400134, which is research-only while its licence for commercial use is reviewed, and the weight file is not part of this package. Pass `--profile` to load your own `.npz` profile. Sampling still accepts or rejects proposals against the weights on the profile you pass.
 
-The model captures realistic patterns found in cfDNA including:
-- Bimodal fragment length distribution (fetal ~144bp, maternal ~167bp)
-- Nucleosome-associated 10bp periodicity
-- Position-specific nucleotide preferences
-- Characteristic end motifs
+`generate_sequences(..., target_gc=...)` accepts `target_gc` so older call sites still run. That method does not apply it. Fetal fraction is the mixture weight on the condition hooks.
 
-## Installation
+## Install
+
+From a checkout:
 
 ```bash
-pip install cfdna-gen
-
-# With HuggingFace Hub support (recommended)
-pip install cfdna-gen[hub]
+pip install -e ".[dev]"
 ```
 
-## Quick Start
+The `hub` extra is only for the deprecated transformer checkpoint download.
+
+## Quick start
+
+```bash
+cfdna-gen generate -n 1000 -o ./quickstart_out --sample-id demo
+```
+
+The printed JSON sets `engine` to `FastCfDNAEngine`, `profile_name` to `v26_default`, and `uses_transformer` to false. `genome_source` names the synthetic genome unless you passed `--reference`.
+
+```python
+from cfdna_gen import FastCfDNAEngine
+
+engine = FastCfDNAEngine(backend="cpu")
+sequences = engine.generate_sequences(
+    n_sequences=8,
+    fragment_lengths=120,
+    target_ff=0.10,
+)
+print(engine.profile.name)
+for seq in sequences:
+    print(len(seq), seq[:40])
+```
+
+See [examples/README.md](examples/README.md) for the same path in small scripts.
+
+## Research records
+
+Files under `docs/` from v2.3 onwards are internal research records, not product or clinical claims. See [docs/RESEARCH_RESULTS_NOTICE.md](docs/RESEARCH_RESULTS_NOTICE.md). The v2.6 baseline of record is [docs/v26/EVAL_V26_BASELINE.md](docs/v26/EVAL_V26_BASELINE.md). Its preregistered verdict is FAIL. Do not cite that file as a performance claim.
+
+PRJNA400134 has no clinical outcome labels, no measured fetal fraction, and no clinical fetal sex labels.
+
+The model card for this package is [MODEL_CARD.md](MODEL_CARD.md).
+
+## Legacy (deprecated)
+
+These routes still run. Each emits `DeprecationWarning` and names `FastCfDNAEngine` with `FragmentomicsProfile.v26_default()` as the replacement.
+
+- `CfDNAGenerator.from_pretrained(...)` and `CfDNACausalLM.from_pretrained(...)` load the old autoregressive transformer.
+- `CfDNAGenerator(model=...)` uses that transformer when you already hold a `CfDNACausalLM`.
+- `CfDNAGenerator.fast(platform=...)`, `FragmentomicsProfile.default_biophysical(...)`, and CLI `--platform` select the older uncalibrated platform preset. Omit `--platform` for the v2.6 profile.
 
 ```python
 from cfdna_gen import CfDNAGenerator
 
-# Load pretrained model (downloads automatically from HuggingFace)
-generator = CfDNAGenerator.from_pretrained("eabhaseq/cfdna-gen")
-
-# Generate 100 cfDNA sequences
-sequences = generator.generate(
-    n_sequences=100,
-    fragment_lengths=165,  # Target length in bp
-    target_gc=0.42,        # Target GC content
-    target_ff=0.10,        # Fetal fraction (10%)
-)
-
-for seq in sequences[:5]:
-    print(seq)
+generator = CfDNAGenerator.from_pretrained("EabhaSeq/cfdna-gen")
 ```
-
-## Features
-
-### Basic Generation
-
-```python
-# Generate sequences with specific length
-sequences = generator.generate(
-    n_sequences=100,
-    fragment_lengths=165,
-)
-```
-
-### Variable Lengths
-
-```python
-import numpy as np
-
-# Generate with realistic length distribution
-lengths = np.random.normal(167, 12, size=100).astype(int)
-lengths = np.clip(lengths, 100, 250)
-
-sequences = generator.generate(
-    n_sequences=100,
-    fragment_lengths=lengths,
-)
-```
-
-### With Metadata
-
-```python
-results = generator.generate_with_metadata(
-    n_sequences=100,
-    fragment_lengths=165,
-    target_gc=0.42,
-    target_ff=0.10,
-)
-
-for r in results[:5]:
-    print(f"Length: {r['length']}, GC: {r['gc_content']:.2f}")
-```
-
-### Direct FASTQ Output
-
-```python
-# Generate and write directly to FASTQ
-generator.generate_fastq(
-    n_sequences=10000,
-    fragment_lengths=165,
-    output_path="synthetic_cfdna.fastq.gz",
-    target_gc=0.42,
-    target_ff=0.10,
-)
-```
-
-### Sampling Parameters
-
-```python
-# More diverse sequences (higher temperature)
-sequences = generator.generate(
-    n_sequences=100,
-    fragment_lengths=165,
-    temperature=1.0,    # Default: 0.95
-    top_p=0.98,         # Default: 0.96
-)
-
-# More deterministic sequences (lower temperature)
-sequences = generator.generate(
-    n_sequences=100,
-    fragment_lengths=165,
-    temperature=0.7,
-    top_p=0.90,
-)
-```
-
-### Batch Processing
-
-```python
-# Large-scale generation with progress bar
-sequences = generator.generate(
-    n_sequences=100000,
-    fragment_lengths=167,
-    batch_size=256,
-    show_progress=True,
-)
-```
-
-## Model Architecture
-
-```
-Input (Condition Tokens + Sequence)
-    |
-Token Embedding (64 -> 768)
-    |
-+ Length Embedding (continuous)
-+ GC Embedding (continuous)
-+ FF Embedding (continuous)
-    |
-14 x TransformerBlock (Pre-norm)
-  |-- RMSNorm
-  |-- CausalSelfAttention (12 heads, RoPE, Flash Attention)
-  +-- SwiGLU FFN (768 -> 3072 -> 768)
-    |
-RMSNorm
-    |
-Output Projection (768 -> 64)
-```
-
-**Key features:**
-- **RoPE (Rotary Position Embeddings)**: Better handling of sequence positions
-- **SwiGLU activation**: Improved feed-forward network performance
-- **RMSNorm**: Efficient layer normalization
-- **Flash Attention (SDPA)**: Fast and memory-efficient attention
-
-## Model Variants
-
-| Model | Size | Description |
-|-------|------|-------------|
-| `eabhaseq/cfdna-gen` | ~500MB | Latest, optimized for GC/FF conditioning |
-
-## Local Model Loading
-
-```python
-# Load from local path
-generator = CfDNAGenerator.from_pretrained("./path/to/model")
-
-# Or use the model directly
-from cfdna_gen import CfDNACausalLM
-
-model = CfDNACausalLM.from_pretrained("./path/to/model")
-```
-
-## Validation Results
-
-> **Note:** The validation documents under `docs/` from v2.3 onwards are internal research records, not product or clinical claims. See [docs/RESEARCH_RESULTS_NOTICE.md](docs/RESEARCH_RESULTS_NOTICE.md).
-
-The v15 model achieves:
-
-| Metric | Score |
-|--------|-------|
-| Overall Similarity | 92.9% |
-| Fragment Length Match | 98.4% |
-| GC Content Match | 93.3% |
-| Nucleotide Frequency | 99.0% |
-| Bimodal Peaks Detection | 100% |
-| Nucleosome Periodicity | 100% |
-
-## Use Cases
-
-- **NIPT Simulation**: Generate synthetic samples with known conditions for algorithm development
-- **Benchmarking**: Create standardized test datasets for cfDNA analysis pipelines
-- **Training Data**: Augment real datasets for machine learning applications
-- **Method Development**: Test new analysis methods on controlled synthetic data
 
 ## Requirements
 
-- Python >= 3.10
-- PyTorch >= 2.0.0
-- NumPy >= 1.24.0
-- (Optional) huggingface-hub >= 0.20.0
-- (Optional) safetensors >= 0.4.0
+- Python 3.10 or later
+- PyTorch, NumPy, SciPy, and scikit-learn (installed with the package)
+- Optional: `huggingface-hub` and `safetensors`, for the deprecated transformer only
 
 ## Citation
 
-If you use cfDNA-Gen in your research, please cite:
-
 ```bibtex
 @software{cfdna_gen,
-  title={cfDNA-Gen: Conditional Causal Transformer for cfDNA Sequence Generation},
+  title={cfDNA-Gen: cell-free DNA fragmentomics generator},
   author={Redelinghuys, Kyle},
-  year={2025},
-  url={https://github.com/eabhaseq/cfdna-gen}
+  year={2026},
+  url={https://github.com/Eabha-Seq/cfdna-gen}
 }
 ```
 
-## License
+## Licence
 
 This software is dual-licensed:
 
-- **Free** for academic, research, educational, and personal non-commercial use under the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0).
-- **Commercial use** requires a separate paid license. Contact [kyle@eabhaseq.com](mailto:kyle@eabhaseq.com) for details.
+- Free for academic, research, educational, and personal non-commercial use under the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0).
+- Commercial use requires a separate paid licence. Contact [kyle@eabhaseq.com](mailto:kyle@eabhaseq.com).
 
-See [LICENSE](LICENSE) for full terms.
+See [LICENSE](LICENSE) for the full terms.
 
 ## Contributing
 
-Contributions are welcome! Please feel free to submit a Pull Request. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
-
-## Acknowledgments
-
-This work was developed for advancing non-invasive prenatal testing (NIPT) research and synthetic genomics data generation.
+See [CONTRIBUTING.md](CONTRIBUTING.md).

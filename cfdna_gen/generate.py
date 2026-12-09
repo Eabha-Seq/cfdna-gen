@@ -1,67 +1,58 @@
 """
 High-level API for cfDNA sequence generation.
 
-This module provides a simple interface for generating synthetic cfDNA
-sequences using the pretrained CfDNACausalLM model.
+The default object is a thin wrapper around ``FastCfDNAEngine`` and
+``FragmentomicsProfile.v26_default()``. That path does not call the
+autoregressive transformer.
+
+``CfDNAGenerator.from_pretrained`` and ``CfDNAGenerator(model=...)`` remain
+callable. They load the legacy transformer and emit ``DeprecationWarning``.
 
 Example:
-    >>> from cfdna_gen import CfDNAGenerator
-    >>> generator = CfDNAGenerator.from_pretrained("eabhaseq/cfdna-gen")
-    >>> sequences = generator.generate(
-    ...     n_sequences=100,
-    ...     fragment_lengths=165,
-    ...     target_gc=0.42,
-    ...     target_ff=0.10,
-    ... )
+    >>> from cfdna_gen import FastCfDNAEngine
+    >>> engine = FastCfDNAEngine(backend="cpu")
+    >>> sequences = engine.generate_sequences(n_sequences=8, fragment_lengths=120, target_ff=0.10)
 """
 
+import warnings
 from pathlib import Path
 from typing import List, Optional, Union
 
-import torch
 import numpy as np
+import torch
 
-from .model import CfDNACausalLM, CfDNAConfig
+from .model import CfDNACausalLM
 from .tokens import (
-    get_len_bin_token,
-    get_gc_bin_token,
-    get_ff_bin_token,
-    tokens_to_sequence,
     TOKEN_EOS,
     TOKEN_PAD,
+    get_ff_bin_token,
+    get_gc_bin_token,
+    get_len_bin_token,
+    tokens_to_sequence,
 )
 
 __all__ = ["CfDNAGenerator"]
+
+
+_LEGACY_TRANSFORMER_WARNING = (
+    "This entry point uses the legacy autoregressive transformer (CfDNACausalLM). "
+    "It is deprecated. Use FastCfDNAEngine with FragmentomicsProfile.v26_default(). "
+    "That path samples fragments from the packed reference and accepts or rejects "
+    "them against the profile weights. It does not call the transformer."
+)
 
 
 class CfDNAGenerator:
     """
     High-level API for generating synthetic cfDNA sequences.
 
-    This class provides a simple interface for generating realistic cell-free
-    DNA sequences with controllable properties like fragment length, GC content,
-    and fetal fraction.
+    With no model argument this wraps ``FastCfDNAEngine`` and the v2.6 profile.
+    Passing a ``CfDNACausalLM`` keeps the legacy transformer path and warns.
 
     Attributes:
-        model: The underlying CfDNACausalLM model
-        device: Device the model is running on
-
-    Example:
-        >>> from cfdna_gen import CfDNAGenerator
-        >>>
-        >>> # Load pretrained model
-        >>> generator = CfDNAGenerator.from_pretrained("eabhaseq/cfdna-gen")
-        >>>
-        >>> # Generate sequences
-        >>> sequences = generator.generate(
-        ...     n_sequences=100,
-        ...     fragment_lengths=165,
-        ...     target_gc=0.42,
-        ...     target_ff=0.10,
-        ... )
-        >>>
-        >>> for seq in sequences[:5]:
-        ...     print(seq)
+        model: Legacy CfDNACausalLM, or None on the default engine path
+        device: Device generation runs on
+        engine: FastCfDNAEngine on the default path, else None
     """
 
     def __init__(
@@ -69,16 +60,22 @@ class CfDNAGenerator:
         model: Optional[CfDNACausalLM] = None,
         device: Optional[str] = None,
         engine=None,
+        *,
+        _legacy_warned: bool = False,
     ):
         """
-        Initialize the generator with either a fast v2 `FastCfDNAEngine` (recommended)
-        or a legacy `CfDNACausalLM` model.
+        Initialize the generator.
 
         Args:
-            model: Optional legacy CfDNACausalLM model instance
+            model: Legacy CfDNACausalLM. Deprecated.
             device: Device to run generation on ('cpu', 'cuda', 'auto')
-            engine: Optional FastCfDNAEngine instance (created automatically if both model & engine are None)
+            engine: FastCfDNAEngine. Created with the v2.6 profile when both
+                model and engine are omitted.
+            _legacy_warned: Internal. Skip a second warning when the caller
+                already warned.
         """
+        if model is not None and not _legacy_warned:
+            warnings.warn(_LEGACY_TRANSFORMER_WARNING, DeprecationWarning, stacklevel=2)
         self.engine = engine
         self.model = model
 
@@ -101,13 +98,15 @@ class CfDNAGenerator:
         cls,
         reference: Optional[Union[str, Path]] = None,
         profile: Optional[Union[str, Path]] = None,
-        platform: str = "novaseq_pe150",
+        platform: Optional[str] = None,
         backend: str = "auto",
         device: Optional[str] = None,
     ) -> "CfDNAGenerator":
         """
-        Create the ultra-fast v2 physics-exact cfDNA generator (100x-576x faster than AR,
-        99%+ fragmentomics fidelity, zero 500MB checkpoint download required).
+        Build a generator on ``FastCfDNAEngine``.
+
+        The default profile is ``FragmentomicsProfile.v26_default()``.
+        ``platform`` selects the legacy uncalibrated preset and warns.
         """
         from .engine import FastCfDNAEngine
         from .genome import PackedGenome
@@ -118,8 +117,17 @@ class CfDNAGenerator:
             prof = profile
         elif profile is not None:
             prof = FragmentomicsProfile.load(profile)
+        elif platform is not None:
+            warnings.warn(
+                "CfDNAGenerator.fast(platform=...) selects the legacy uncalibrated preset. "
+                "It is deprecated. Omit platform to use FragmentomicsProfile.v26_default() "
+                "with FastCfDNAEngine.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            prof = FragmentomicsProfile.default_biophysical(platform=platform, warn=False)
         else:
-            prof = FragmentomicsProfile.default_biophysical(platform=platform)
+            prof = FragmentomicsProfile.v26_default()
         eng = FastCfDNAEngine(genome=genome, profile=prof, backend=backend, device=device)
         return cls(model=None, device=device, engine=eng)
 
@@ -130,23 +138,20 @@ class CfDNAGenerator:
         device: Optional[str] = None,
     ) -> "CfDNAGenerator":
         """
-        Load a generator from a pretrained model.
+        Load the legacy autoregressive transformer.
+
+        Deprecated. Use ``FastCfDNAEngine`` with ``FragmentomicsProfile.v26_default()``.
 
         Args:
-            path_or_repo: Local path to model directory, or HuggingFace repo ID
+            path_or_repo: Local path to a model directory, or a Hugging Face repo id
             device: Device to run generation on ('cpu', 'cuda', 'auto')
 
         Returns:
-            CfDNAGenerator instance with loaded model
-
-        Example:
-            >>> # From local path
-            >>> generator = CfDNAGenerator.from_pretrained("./models/v15")
-            >>> # From HuggingFace Hub
-            >>> generator = CfDNAGenerator.from_pretrained("eabhaseq/cfdna-gen")
+            CfDNAGenerator bound to the legacy transformer
         """
-        model = CfDNACausalLM.from_pretrained(path_or_repo, device=device)
-        return cls(model, device=device)
+        warnings.warn(_LEGACY_TRANSFORMER_WARNING, DeprecationWarning, stacklevel=2)
+        model = CfDNACausalLM.from_pretrained(path_or_repo, device=device, warn=False)
+        return cls(model, device=device, _legacy_warned=True)
 
     def generate(
         self,
@@ -166,8 +171,9 @@ class CfDNAGenerator:
             n_sequences: Number of sequences to generate
             fragment_lengths: Target fragment length(s) in base pairs.
                 Can be a single int (same for all), list, or numpy array.
-            target_gc: Target GC content (0.0-1.0). Default is 0.42 (typical cfDNA).
-            target_ff: Target fetal fraction (0.0-0.5). Default is 0.10 (10%).
+            target_gc: GC value. The legacy transformer conditions on it.
+                The v2.6 engine path accepts the argument and does not apply it.
+            target_ff: Fetal fraction mixture weight (0.0-0.5). Default is 0.10.
             temperature: Sampling temperature. Higher = more random. Default 0.95.
             top_p: Nucleus sampling threshold. Default 0.96.
             batch_size: Number of sequences to generate per batch. Default 128.

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "cfdna-gen"
 dynamic = ["version"]
-description = "Ultra-Fast, 99%+ Faithful Cell-Free DNA Fragmentomics & Sequence Generation"
+description = "Cell-free DNA fragmentomics generator. The default path is the v2.6 engine."
 readme = "README.md"
 license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
 requires-python = ">=3.10"

@@ -1,0 +1,41 @@
+name: "Trisomy 16"
+category: "aneuploidy"
+karyotype: "47,XX,+16"
+default_fetal_sex: female
+affected_chromosome: "chr16"
+copy_number: 3
+sex_specific: false
+
+alterations:
+  - type: "chromosome_copy"
+    chromosome: "chr16"
+    copy_number: 3
+
+manifestations:
+  coverage_change: 0.5
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+  fragment_size_mean: 143
+  fragment_size_std: 12
+  gc_content_mean: 0.42
+  gc_content_std: 0.05
+  fetal_fraction_mean: 0.07
+  fetal_fraction_std: 0.04
+
+prevalence:
+  EUR: 0.00001  # 1 in 10000
+  AFR: 0.00001
+  EAS: 0.00001
+  SAS: 0.00001
+  AMR: 0.00001
+
+omim_id: "601162"
+description: "Trisomy 16 - most common trisomy in early pregnancy loss"
+clinical_features:
+  - "Incompatible with life in full trisomy"
+  - "Most common autosomal trisomy in miscarriages"
+  - "Rare in live births"
+
+detection_rate: 0.90
+mosaicism_frequency: 0.30
+validation_study: "Schirmer et al. (2020) DOI 10.1186/s13059-020-01963-3"

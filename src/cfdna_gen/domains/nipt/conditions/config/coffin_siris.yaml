@@ -1,0 +1,45 @@
+name: "Coffin-Siris syndrome"
+category: "monogenic"
+gene: "ARID1B"
+inheritance: "de_novo"
+
+common_variants:
+  - gene: "ARID1B"
+    position: 157150040
+    ref: "G"
+    alt: "A"
+    hgvs_p: "p.Arg1990Ter"
+    consequence: "stop_gained"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "ARID1B"
+      position: 157150040
+      ref: "G"
+      alt: "A"
+      consequence: "stop_gained"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00004
+  AFR: 0.00003
+  EAS: 0.00002
+  SAS: 0.00003
+  AMR: 0.00004
+
+omim_id: "135900"
+description: "Coffin-Siris syndrome - ARID1B de novo mutation"
+clinical_features:
+  - "Intellectual disability"
+  - "Absent or hypoplastic fifth fingernails"
+  - "Coarse facial features"
+  - "Hirsutism"
+
+detection_rate: 0.95
+penetrance: 1.0

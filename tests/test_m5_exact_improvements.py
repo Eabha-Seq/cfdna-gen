@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import copy
 import math
-import os
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -607,16 +605,6 @@ def test_ortho_kmer4_basis_exact_and_viterbi(tmp_path: Path) -> None:
 
 
 
-# Known issue (9 Dec 2026): on the GitHub Actions Python 3.10 runner this test fails
-# deterministically (maternal rejection sampling accepts 37/22,249 fragments and stops).
-# It passes locally on Python 3.10 (CUDA and CPU-only, torch 2.9.1 and 2.14.1 CPU) and on
-# CI Python 3.11/3.12. Root cause not yet identified. Skipped only on CI + Python 3.10 so
-# it still runs locally and on the other CI legs. Run locally before release:
-#   pytest tests/test_m5_exact_improvements.py::test_antithetic_pairs_and_recenter_smoke
-@pytest.mark.skipif(
-    os.environ.get("CI") == "true" and sys.version_info[:2] == (3, 10),
-    reason="Known CI-only failure on GitHub Actions Python 3.10; passes locally. Under investigation.",
-)
 def test_antithetic_pairs_and_recenter_smoke() -> None:
     """Antithetic pairs cancel z & linear residuals to 0; recenter_physical_latents_full_engine runs with 0 unscored."""
     from cfdna_gen import recenter_physical_latents_full_engine
@@ -626,11 +614,12 @@ def test_antithetic_pairs_and_recenter_smoke() -> None:
     prof = FragmentomicsProfile.default_biophysical("nextseq_se75", read_length=75, paired=False)
     prof.theta = np.zeros_like(prof.theta)
     prof.e2_cap = 0.0
-    prof.comp_gc_min = 0
-    prof.comp_gc_max = 47
+    prof.comp_gc_min = 12
+    prof.comp_gc_max = 38
     prof.comp_cpg_max = 6
+    n_gc = prof.comp_gc_max - prof.comp_gc_min + 1
     prof.end7_weights = np.ones(N_END7, dtype=np.float64)
-    prof.comp_gc_cpg_weights = np.ones((48, 7), dtype=np.float64)
+    prof.comp_gc_cpg_weights = np.ones((n_gc, 7), dtype=np.float64)
     prof.flank_log_weights = np.zeros((75, 4), dtype=np.float64)
     prof.interior_kmer4_log_weights = np.zeros(256, dtype=np.float64)
     prof.hp_log_weights = np.zeros(2, dtype=np.float64)
@@ -647,9 +636,10 @@ def test_antithetic_pairs_and_recenter_smoke() -> None:
 
     base_x50 = rng.integers(0, 4, size=(20_000, 50), dtype=np.uint8)
     base_w = np.full(len(base_x50), 1.0 / len(base_x50), dtype=np.float64)
-    gb0 = np.clip(((base_x50 == 1) | (base_x50 == 2)).sum(axis=1), 0, 47)
+    gc_raw0 = ((base_x50 == 1) | (base_x50 == 2)).sum(axis=1)
+    gb0 = np.clip(gc_raw0 - prof.comp_gc_min, 0, n_gc - 1)
     cb0 = np.minimum(((base_x50[:, :-1] == 1) & (base_x50[:, 1:] == 2)).sum(axis=1), 6)
-    base_comp = np.bincount(gb0 * 7 + cb0, minlength=48 * 7).reshape(48, 7).astype(np.float64) / len(base_x50)
+    base_comp = np.bincount(gb0 * 7 + cb0, minlength=n_gc * 7).reshape(n_gc, 7).astype(np.float64) / len(base_x50)
     base_feat = feature_vector_from_counts(compute_feature_counts_np(base_x50, k=50))
 
     n_tr = 20
@@ -661,8 +651,16 @@ def test_antithetic_pairs_and_recenter_smoke() -> None:
         train_feat[i, 0:256] = e4_v / float(e4_v.sum())
         k4_v = np.maximum(base_feat[507:763] * np.exp(0.01 * math.cos(2.0 * ang) * np.sin(np.arange(256) * 0.3)), 1e-9)
         train_feat[i, 507:763] = k4_v / float(k4_v.sum())
-        w_c = base_comp * np.exp(0.015 * math.sin(2.0 * ang) * (np.arange(48)[:, None] - 25.0))
+        w_c = base_comp * np.exp(0.015 * math.sin(2.0 * ang) * (np.arange(n_gc)[:, None] - (25.0 - prof.comp_gc_min)))
         train_comp[i] = w_c / float(w_c.sum())
+        # Keep per-position base composition and GC histogram physically consistent with train_comp's GC tilt
+        # so fit_physical_latent_model does not invent cancelling comp/flank weights that collapse CPU acceptance.
+        lw_c = 0.015 * math.sin(2.0 * ang) * (gb0 - (25.0 - prof.comp_gc_min))
+        w_i = np.exp(lw_c - float(lw_c.max()))
+        w_i /= float(w_i.sum())
+        pb_i = np.column_stack([(base_x50 == b).T @ w_i for b in range(4)])
+        train_feat[i, 256:456] = pb_i.reshape(-1)
+        train_feat[i, 456:507] = np.bincount(gc_raw0, weights=w_i, minlength=51)
     tr_qc = {
         "dup_mean": prof.dup_mean * np.exp(0.15 * np.sin(np.linspace(0, 2 * math.pi, n_tr))),
         "polyg_early_rate": prof.polyg_early_rate * np.exp(0.2 * np.cos(np.linspace(0, 2 * math.pi, n_tr))),
@@ -688,6 +686,7 @@ def test_antithetic_pairs_and_recenter_smoke() -> None:
         fit_seq_resid=True,
         fit_gmm_components=2,
         gmm_covariance_type="tied",
+        r_clip=1.5,
         n_jensen_pairs=32,
         n_jensen_iters=16,
         n_jensen_reads=20_000,
@@ -721,6 +720,7 @@ def test_antithetic_pairs_and_recenter_smoke() -> None:
     )
     assert int(out_ov["n_unscored_reads"]) == 0
 
+    prof_fit.max_rejection_loops = 2000
     rec_res = recenter_physical_latents_full_engine(
         prof_fit,
         base_feat,

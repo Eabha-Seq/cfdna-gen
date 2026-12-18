@@ -30,14 +30,14 @@ jobs:
       - name: Lint harness modules
         run: |
           ruff check \
-            cfdna_gen/_version.py \
-            cfdna_gen/fast_bins.py \
-            cfdna_gen/harness.py \
-            cfdna_gen/metrics.py \
-            cfdna_gen/null_fixture.py \
-            cfdna_gen/pairing.py \
-            cfdna_gen/sample_ids.py \
-            cfdna_gen/validate_fast_path.py \
+            src/cfdna_gen/_version.py \
+            src/cfdna_gen/fast_bins.py \
+            src/cfdna_gen/harness.py \
+            src/cfdna_gen/metrics.py \
+            src/cfdna_gen/null_fixture.py \
+            src/cfdna_gen/pairing.py \
+            src/cfdna_gen/sample_ids.py \
+            src/cfdna_gen/validate_fast_path.py \
             tests/test_harness_acceptance.py
 
       - name: Run tests
@@ -57,7 +57,7 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          mypy cfdna_gen/ --ignore-missing-imports
+          mypy src/cfdna_gen/ --ignore-missing-imports
 
       - name: Upload coverage
         uses: codecov/codecov-action@v4

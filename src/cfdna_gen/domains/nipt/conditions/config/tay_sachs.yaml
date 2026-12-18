@@ -1,0 +1,55 @@
+name: "Tay-Sachs Disease"
+category: "monogenic"
+gene: "HEXA"
+inheritance: "autosomal_recessive"
+
+common_variants:
+  - gene: "HEXA"
+    position: 72346580
+    ref: ""
+    alt: "TATC"
+    hgvs_c: "c.1278insTATC"
+    consequence: "frameshift_variant"
+    pathogenicity: "pathogenic"
+
+carrier_frequency:
+  EUR: 0.033  # Ashkenazi Jewish
+  AFR: 0.003
+  EAS: 0.003
+  SAS: 0.003
+  AMR: 0.004
+
+compound_heterozygote_frequency: 0.10
+
+alterations:
+  - type: "indel"
+    variant:
+      gene: "HEXA"
+      position: 72346580
+      ref: ""
+      alt: "TATC"
+      consequence: "frameshift_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.0011  # Higher in Ashkenazi Jewish
+  AFR: 0.000009
+  EAS: 0.000009
+  SAS: 0.000009
+  AMR: 0.000016
+
+omim_id: "272800"
+description: "Tay-Sachs disease - hexosaminidase A deficiency"
+clinical_features:
+  - "Progressive neurodegeneration"
+  - "Cherry-red spot on macula"
+  - "Seizures"
+  - "Loss of motor skills"
+  - "Macrocephaly"
+
+detection_rate: 0.98
+penetrance: 1.0

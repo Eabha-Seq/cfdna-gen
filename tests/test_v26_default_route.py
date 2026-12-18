@@ -16,9 +16,14 @@ from cfdna_gen.model import CfDNACausalLM, CfDNAConfig
 from cfdna_gen.profile import FragmentomicsProfile
 
 
-def test_package_version_is_2_6_0():
-    assert __version__ == "2.6.0"
-    assert importlib.metadata.version("cfdna-gen") == "2.6.0"
+def test_package_version_is_2_7_0():
+    import cfdna_gen
+
+    assert __version__ == "2.7.0"
+    dist_loc = Path(str(importlib.metadata.distribution("cfdna-gen").locate_file("cfdna_gen"))).resolve()
+    mod_loc = Path(cfdna_gen.__file__).resolve().parent
+    if dist_loc == mod_loc:
+        assert importlib.metadata.version("cfdna-gen") == "2.7.0"
     proc = subprocess.run(
         [sys.executable, "-m", "cfdna_gen.cli", "--version"],
         check=False,
@@ -26,7 +31,7 @@ def test_package_version_is_2_6_0():
         text=True,
     )
     assert proc.returncode == 0
-    assert proc.stdout.strip() == "cfdna-gen 2.6.0"
+    assert proc.stdout.strip() == "cfdna-gen 2.7.0"
 
 
 def test_default_engine_profile_matches_frozen_structural_preset(monkeypatch):

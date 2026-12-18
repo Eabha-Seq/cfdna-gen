@@ -488,7 +488,7 @@ class TestV24Features:
         pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
         text = pyproject.read_text(encoding="utf-8")
         assert 'version = "2.0.0"' not in text
-        assert 'path = "cfdna_gen/_version.py"' in text
+        assert 'path = "src/cfdna_gen/_version.py"' in text
         assert __version__ == file_version
         assert tuple(int(part) for part in __version__.split(".")) >= (2, 4, 2)
 
@@ -785,6 +785,7 @@ class TestV24Features:
 
         # Synthetic aligner-attrition bias: selective survival on GC & 5' base (self-consistent across all 861 dims)
         def mock_probe_fn(cur_prof: FragmentomicsProfile, iter_idx: int) -> np.ndarray:
+            cur_prof.max_rejection_loops = 2000
             cur_eng = FastCfDNAEngine(genome=synth_genome, profile=cur_prof, backend="cuda")
             cur_res = cur_eng.generate_fragments(80_000, seed=500 + iter_idx, enable_latents=False)
             x50 = cur_res["r1_codes"][:, :50]

@@ -1,0 +1,62 @@
+name: "Thanatophoric dysplasia type I"
+category: "monogenic"
+gene: "FGFR3"
+inheritance: "de_novo"
+
+common_variants:
+  - gene: "FGFR3"
+    position: 1801837
+    ref: "C"
+    alt: "T"
+    hgvs_p: "p.Arg248Cys"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+  - gene: "FGFR3"
+    position: 1801841
+    ref: "C"
+    alt: "G"
+    hgvs_p: "p.Ser249Cys"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "FGFR3"
+      position: 1801837
+      ref: "C"
+      alt: "T"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+  - type: "snv"
+    variant:
+      gene: "FGFR3"
+      position: 1801841
+      ref: "C"
+      alt: "G"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00004
+  AFR: 0.00003
+  EAS: 0.00002
+  SAS: 0.00003
+  AMR: 0.00004
+
+omim_id: "187600"
+description: "Thanatophoric dysplasia type I - FGFR3 de novo mutation"
+clinical_features:
+  - "Severe limb shortening"
+  - "Narrow thorax"
+  - "Curved femora"
+  - "Lethal skeletal dysplasia"
+
+detection_rate: 0.99
+penetrance: 1.0

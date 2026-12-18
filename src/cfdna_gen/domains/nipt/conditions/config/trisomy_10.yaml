@@ -1,0 +1,39 @@
+name: "Trisomy 10"
+category: "aneuploidy"
+karyotype: "47,XX,+10"
+default_fetal_sex: female
+affected_chromosome: "chr10"
+copy_number: 3
+sex_specific: false
+
+alterations:
+  - type: "chromosome_copy"
+    chromosome: "chr10"
+    copy_number: 3
+
+manifestations:
+  coverage_change: 0.5
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+  fragment_size_mean: 143
+  fragment_size_std: 12
+  gc_content_mean: 0.42
+  gc_content_std: 0.05
+  fetal_fraction_mean: 0.08
+  fetal_fraction_std: 0.03
+
+prevalence:
+  EUR: 0.00001  # 1 in 100000 ≈ 0.00001
+  AFR: 0.00001
+  EAS: 0.00001
+  SAS: 0.00001
+  AMR: 0.00001
+
+description: "Trisomy 10 - extremely rare trisomy"
+clinical_features:
+  - "Incompatible with life"
+  - "Multiple congenital anomalies"
+  - "Early pregnancy loss"
+
+detection_rate: 0.75
+validation_study: "unknown"

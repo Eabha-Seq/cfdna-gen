@@ -1,0 +1,46 @@
+name: "DYRK1A-related intellectual disability"
+category: "monogenic"
+gene: "DYRK1A"
+inheritance: "de_novo"
+
+common_variants:
+  - gene: "DYRK1A"
+    position: 37769563
+    ref: "G"
+    alt: "A"
+    hgvs_p: "p.Arg255Ter"
+    consequence: "stop_gained"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "DYRK1A"
+      position: 37769563
+      ref: "G"
+      alt: "A"
+      consequence: "stop_gained"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00004
+  AFR: 0.00003
+  EAS: 0.00002
+  SAS: 0.00003
+  AMR: 0.00004
+
+omim_id: "614104"
+description: "DYRK1A-related intellectual disability - de novo loss-of-function"
+clinical_features:
+  - "Intellectual disability"
+  - "Microcephaly"
+  - "Seizures"
+  - "Feeding difficulties"
+  - "Characteristic facial features"
+
+detection_rate: 0.95
+penetrance: 1.0

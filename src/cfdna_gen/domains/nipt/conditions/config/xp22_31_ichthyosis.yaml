@@ -1,0 +1,46 @@
+name: "X-linked ichthyosis (Xp22.31 deletion)"
+category: "microdeletion"
+default_fetal_sex: male
+signal_note: "Default fetus is male and hemizygous (factor 0). fetal_sex=female is a heterozygous carrier at factor 0.5. GRCh38 interval is ClinGen ISCA-37417 chrX:6,537,771-8,156,913. X-linked: the mother is modelled as a non-carrier 46,XX."
+deletion_region:
+  chromosome: "chrX"
+  start: 6537771
+  end: 8156913
+  genes: ["STS"]
+size_range: [1000000, 2000000]
+parent_of_origin: "either"
+
+alterations:
+  - type: "deletion"
+    region:
+      chromosome: "chrX"
+      start: 6537771
+      end: 8156913
+
+manifestations:
+  coverage_change: -1.0
+  min_detectable_ff: 0.08
+  z_score_threshold: 3.0
+  fragment_size_mean: 143
+  fragment_size_std: 12
+  gc_content_mean: 0.42
+  gc_content_std: 0.05
+  fetal_fraction_mean: 0.11
+  fetal_fraction_std: 0.03
+
+prevalence:
+  EUR: 0.00001
+  AFR: 0.00001
+  EAS: 0.00001
+  SAS: 0.00001
+  AMR: 0.00001
+
+description: "X-linked ichthyosis - Xp22.31 deletion syndrome (OMIM 308100)"
+clinical_features:
+  - "Ichthyosis (scaly skin)"
+  - "Corneal opacities"
+  - "Cryptorchidism"
+  - "Steroid sulfatase deficiency"
+
+detection_rate: 0.90
+validation_study: "unknown"

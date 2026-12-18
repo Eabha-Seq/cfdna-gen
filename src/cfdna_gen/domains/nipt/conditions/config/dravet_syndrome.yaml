@@ -1,0 +1,45 @@
+name: "Dravet syndrome"
+category: "monogenic"
+gene: "SCN1A"
+inheritance: "de_novo"
+
+common_variants:
+  - gene: "SCN1A"
+    position: 166012946
+    ref: "A"
+    alt: "G"
+    hgvs_p: "p.Phe1846Leu"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "SCN1A"
+      position: 166012946
+      ref: "A"
+      alt: "G"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00004
+  AFR: 0.00003
+  EAS: 0.00002
+  SAS: 0.00003
+  AMR: 0.00004
+
+omim_id: "607208"
+description: "Dravet syndrome - SCN1A de novo mutation causing severe epilepsy"
+clinical_features:
+  - "Severe epilepsy"
+  - "Developmental regression"
+  - "Ataxia"
+  - "Cognitive decline"
+
+detection_rate: 0.95
+penetrance: 1.0

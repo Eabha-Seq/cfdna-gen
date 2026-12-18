@@ -1,0 +1,44 @@
+name: "Koolen-de Vries syndrome (17q21.31 deletion)"
+category: "microdeletion"
+deletion_region:
+  chromosome: "chr17"
+  start: 45627800
+  end: 46087514
+  genes: ["KANSL1"]
+size_range: [400000, 700000]
+parent_of_origin: "either"
+
+alterations:
+  - type: "deletion"
+    region:
+      chromosome: "chr17"
+      start: 45627800
+      end: 46087514
+
+manifestations:
+  coverage_change: -0.5
+  min_detectable_ff: 0.08
+  z_score_threshold: 3.0
+  fragment_size_mean: 143
+  fragment_size_std: 12
+  gc_content_mean: 0.42
+  gc_content_std: 0.05
+  fetal_fraction_mean: 0.11
+  fetal_fraction_std: 0.03
+
+prevalence:
+  EUR: 0.00001
+  AFR: 0.00001
+  EAS: 0.00001
+  SAS: 0.00001
+  AMR: 0.00001
+
+description: "Koolen-de Vries syndrome - 17q21.31 deletion syndrome (OMIM 610443)"
+clinical_features:
+  - "Intellectual disability"
+  - "Hypotonia"
+  - "Characteristic facial features"
+  - "Friendly demeanor"
+
+detection_rate: 0.90
+validation_study: "unknown"

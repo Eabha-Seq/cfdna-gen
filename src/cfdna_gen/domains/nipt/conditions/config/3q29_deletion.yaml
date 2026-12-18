@@ -1,0 +1,48 @@
+name: "3q29 deletion syndrome"
+category: "microdeletion"
+
+deletion_region:
+  chromosome: "chr3"
+  start: 196029183
+  end: 197617791
+  genes: ["DLG1", "PAK2", "FBXO45", "TFRC"]
+
+critical_region:
+  chromosome: "chr3"
+  start: 196029183
+  end: 197617791
+  genes: ["DLG1", "PAK2"]
+
+size_range: [1500000, 1700000]
+parent_of_origin: "either"
+
+alterations:
+  - type: "deletion"
+    region:
+      chromosome: "chr3"
+      start: 196029183
+      end: 197617791
+
+manifestations:
+  coverage_change: -0.5
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+
+prevalence:
+  EUR: 0.00002
+  AFR: 0.00002
+  EAS: 0.00001
+  SAS: 0.00002
+  AMR: 0.00002
+
+omim_id: "609425"
+description: "3q29 microdeletion syndrome"
+clinical_features:
+  - "Intellectual disability"
+  - "Autism spectrum disorder"
+  - "Schizophrenia risk"
+  - "Gastrointestinal problems"
+  - "Dental abnormalities"
+
+detection_rate: 0.93
+mosaicism_frequency: 0.01

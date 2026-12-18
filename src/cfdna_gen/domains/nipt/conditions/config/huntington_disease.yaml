@@ -1,0 +1,47 @@
+name: "Huntington Disease"
+category: "repeat_expansion"
+depth_detectable: false
+signal_note: "The CAG repeat is injected. Read depth is unchanged."
+gene: "HTT"
+
+repeat_specification:
+  gene: "HTT"
+  repeat_unit: "CAG"
+  normal_range: [10, 26]
+  pathogenic_threshold: 36
+  position: 3074877
+
+anticipation: true
+maternal_expansion_bias: 1.1
+paternal_expansion_bias: 1.5
+
+alterations:
+  - type: "repeat"
+    repeat:
+      gene: "HTT"
+      repeat_unit: "CAG"
+      normal_range: [10, 26]
+      pathogenic_threshold: 36
+      position: 3074877
+
+manifestations:
+  min_detectable_ff: 0.04
+
+prevalence:
+  EUR: 0.00007
+  AFR: 0.00001
+  EAS: 0.000003
+  SAS: 0.00001
+  AMR: 0.00005
+
+omim_id: "143100"
+description: "Huntington disease - CAG repeat expansion in HTT exon 1"
+clinical_features:
+  - "Progressive motor dysfunction"
+  - "Cognitive decline"
+  - "Psychiatric symptoms"
+  - "Chorea"
+  - "Adult onset (typical)"
+
+detection_rate: 0.99
+penetrance: 0.95

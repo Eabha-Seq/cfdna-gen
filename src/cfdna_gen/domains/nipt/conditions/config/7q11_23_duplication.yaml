@@ -1,0 +1,44 @@
+name: "7q11.23 duplication syndrome"
+category: "microduplication"
+duplication_region:
+  chromosome: "chr7"
+  start: 73330452
+  end: 74728173
+  genes: ["ELN", "GTF2I"]
+size_range: [1000000, 1500000]
+
+alterations:
+  - type: "duplication"
+    region:
+      chromosome: "chr7"
+      start: 73330452
+      end: 74728173
+
+manifestations:
+  coverage_change: 0.5
+  min_detectable_ff: 0.08
+  z_score_threshold: 3.0
+  fragment_size_mean: 143
+  fragment_size_std: 12
+  gc_content_mean: 0.42
+  gc_content_std: 0.05
+  fetal_fraction_mean: 0.11
+  fetal_fraction_std: 0.03
+
+prevalence:
+  EUR: 0.00001
+  AFR: 0.00001
+  EAS: 0.00001
+  SAS: 0.00001
+  AMR: 0.00001
+
+omim_id: "609757"
+description: "7q11.23 duplication syndrome - reciprocal duplication of the Williams syndrome region"
+clinical_features:
+  - "Speech delay"
+  - "Autism spectrum features"
+  - "Anxiety"
+  - "Seizures"
+
+detection_rate: 0.85
+validation_study: "unknown"

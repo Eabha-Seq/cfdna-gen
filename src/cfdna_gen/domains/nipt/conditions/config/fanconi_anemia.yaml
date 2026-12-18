@@ -1,0 +1,62 @@
+name: "Fanconi Anemia"
+category: "monogenic"
+gene: "FANCA"
+inheritance: "autosomal_recessive"
+
+common_variants:
+  - gene: "FANCA"
+    position: 89858558
+    ref: "TTGA"
+    alt: ""
+    hgvs_c: "c.3788_3791del"
+    consequence: "frameshift_variant"
+    pathogenicity: "pathogenic"
+  
+  - gene: "FANCA"
+    position: 89831457
+    ref: "C"
+    alt: "T"
+    hgvs_c: "c.1115C>T"
+    hgvs_p: "p.Pro372Leu"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+carrier_frequency:
+  EUR: 0.003
+  AFR: 0.002
+  EAS: 0.001
+  SAS: 0.002
+  AMR: 0.003
+
+alterations:
+  - type: "indel"
+    variant:
+      gene: "FANCA"
+      position: 89858558
+      ref: "TTGA"
+      alt: ""
+      consequence: "frameshift_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.000009
+  AFR: 0.000004
+  EAS: 0.000001
+  SAS: 0.000004
+  AMR: 0.000009
+
+omim_id: "227650"
+description: "Fanconi anemia - DNA repair defect"
+clinical_features:
+  - "Bone marrow failure"
+  - "Congenital abnormalities"
+  - "Short stature"
+  - "Cafe-au-lait spots"
+  - "Cancer predisposition"
+
+detection_rate: 0.80
+penetrance: 1.0

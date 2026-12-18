@@ -1,0 +1,56 @@
+name: "Sickle Cell Anemia"
+category: "monogenic"
+gene: "HBB"
+inheritance: "autosomal_recessive"
+
+common_variants:
+  - gene: "HBB"
+    position: 5227002
+    ref: "T"
+    alt: "A"
+    hgvs_c: "c.20A>T"
+    hgvs_p: "p.Glu6Val"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+carrier_frequency:
+  EUR: 0.001
+  AFR: 0.08
+  EAS: 0.0001
+  SAS: 0.005
+  AMR: 0.01
+
+compound_heterozygote_frequency: 0.05
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "HBB"
+      position: 5227002
+      ref: "T"
+      alt: "A"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.000001
+  AFR: 0.0064
+  EAS: 0.00000001
+  SAS: 0.000025
+  AMR: 0.0001
+
+omim_id: "603903"
+description: "Sickle cell disease - HBB Glu6Val mutation"
+clinical_features:
+  - "Vaso-occlusive crises"
+  - "Chronic hemolytic anemia"
+  - "Acute chest syndrome"
+  - "Splenic sequestration"
+  - "Stroke risk"
+
+detection_rate: 1.0
+penetrance: 1.0

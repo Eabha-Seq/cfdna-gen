@@ -1,0 +1,64 @@
+name: "Beta-thalassemia"
+category: "monogenic"
+gene: "HBB"
+inheritance: "autosomal_recessive"
+
+common_variants:
+  - gene: "HBB"
+    position: 5226774
+    ref: "G"
+    alt: "A"
+    hgvs_c: "c.92+5G>A"
+    consequence: "splice_donor_variant"
+    pathogenicity: "pathogenic"
+  
+  - gene: "HBB"
+    position: 5247993
+    ref: "A"
+    alt: "G"
+    hgvs_c: "c.118C>T"
+    hgvs_p: "p.Gln40X"
+    consequence: "stop_gained"
+    pathogenicity: "pathogenic"
+
+carrier_frequency:
+  EUR: 0.02
+  AFR: 0.01
+  EAS: 0.03
+  SAS: 0.04
+  AMR: 0.015
+
+compound_heterozygote_frequency: 0.20
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "HBB"
+      position: 5226774
+      ref: "G"
+      alt: "A"
+      consequence: "splice_donor_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.0004
+  AFR: 0.0001
+  EAS: 0.0009
+  SAS: 0.0016
+  AMR: 0.000225
+
+omim_id: "613985"
+description: "Beta-thalassemia - mutations affecting beta-globin production"
+clinical_features:
+  - "Microcytic anemia"
+  - "Hepatosplenomegaly"
+  - "Bone deformities"
+  - "Growth retardation"
+  - "Iron overload"
+
+detection_rate: 0.95
+penetrance: 1.0

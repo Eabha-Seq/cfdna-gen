@@ -1,0 +1,48 @@
+name: "Wolf-Hirschhorn syndrome"
+category: "microdeletion"
+
+deletion_region:
+  chromosome: "chr4"
+  start: 337779
+  end: 2009235
+  genes: ["WHSC1", "WHSC2", "LETM1", "FGFR3"]
+
+critical_region:
+  chromosome: "chr4"
+  start: 1500000
+  end: 2009235
+  genes: ["WHSC1", "LETM1"]
+
+size_range: [1500000, 2000000]
+parent_of_origin: "either"
+
+alterations:
+  - type: "deletion"
+    region:
+      chromosome: "chr4"
+      start: 337779
+      end: 2009235
+
+manifestations:
+  coverage_change: -0.5
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+
+prevalence:
+  EUR: 0.00002
+  AFR: 0.00002
+  EAS: 0.00001
+  SAS: 0.00002
+  AMR: 0.00002
+
+omim_id: "194190"
+description: "4p- syndrome - deletion on chromosome 4p16.3"
+clinical_features:
+  - "Greek warrior helmet appearance"
+  - "Intellectual disability"
+  - "Growth delay"
+  - "Seizures"
+  - "Congenital heart defects"
+
+detection_rate: 0.95
+mosaicism_frequency: 0.01

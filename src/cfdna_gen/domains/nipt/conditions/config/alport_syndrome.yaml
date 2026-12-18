@@ -1,0 +1,62 @@
+name: "Alport syndrome"
+category: "monogenic"
+gene: "COL4A5"
+inheritance: "x_linked_dominant"
+
+common_variants:
+  - gene: "COL4A5"
+    position: 108575117
+    ref: "G"
+    alt: "A"
+    hgvs_c: "c.3508G>A"
+    hgvs_p: "p.Gly1170Ser"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+  
+  - gene: "COL4A5"
+    position: 108663121
+    ref: "ACTT"
+    alt: ""
+    hgvs_c: "c.4435_4438del"
+    consequence: "frameshift_variant"
+    pathogenicity: "pathogenic"
+
+carrier_frequency:
+  EUR: 0.0005
+  AFR: 0.0004
+  EAS: 0.0003
+  SAS: 0.0004
+  AMR: 0.0005
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "COL4A5"
+      position: 108575117
+      ref: "G"
+      alt: "A"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00025
+  AFR: 0.00016
+  EAS: 0.00009
+  SAS: 0.00016
+  AMR: 0.00025
+
+omim_id: "301050"
+description: "Alport syndrome - type IV collagen defect"
+clinical_features:
+  - "Progressive nephritis"
+  - "Sensorineural hearing loss"
+  - "Ocular abnormalities"
+  - "Hematuria"
+  - "End-stage renal disease"
+
+detection_rate: 0.95
+penetrance: 0.90

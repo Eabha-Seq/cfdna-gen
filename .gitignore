@@ -188,3 +188,7 @@ logs/
 # Local config
 .env.local
 config.local.yaml
+
+# NIPT Bench v1 local runtime outputs
+bench/nipt_v1/smoke_out/
+bench/nipt_v1/*_run/

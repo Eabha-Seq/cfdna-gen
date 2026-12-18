@@ -1,0 +1,63 @@
+name: "Cornelia de Lange syndrome"
+category: "monogenic"
+gene: "NIPBL"
+inheritance: "autosomal_dominant"
+
+common_variants:
+  - gene: "NIPBL"
+    position: 36964615
+    ref: "C"
+    alt: "T"
+    hgvs_c: "c.5329C>T"
+    hgvs_p: "p.Arg1777X"
+    consequence: "stop_gained"
+    pathogenicity: "pathogenic"
+  
+  - gene: "NIPBL"
+    position: 36876899
+    ref: "ACCT"
+    alt: ""
+    hgvs_c: "c.2479_2482del"
+    consequence: "frameshift_variant"
+    pathogenicity: "pathogenic"
+
+  - gene: "NIPBL"
+    position: 37020750
+    ref: "G"
+    alt: "A"
+    hgvs_p: "p.Arg1777Ter"
+    consequence: "stop_gained"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "NIPBL"
+      position: 36964615
+      ref: "C"
+      alt: "T"
+      consequence: "stop_gained"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00005
+  AFR: 0.00004
+  EAS: 0.00003
+  SAS: 0.00004
+  AMR: 0.00005
+
+omim_id: "122470"
+description: "CdLS - cohesin complex dysfunction"
+clinical_features:
+  - "Characteristic facial features"
+  - "Limb abnormalities"
+  - "Growth retardation"
+  - "Intellectual disability"
+  - "Hirsutism"
+
+detection_rate: 0.75
+penetrance: 1.0

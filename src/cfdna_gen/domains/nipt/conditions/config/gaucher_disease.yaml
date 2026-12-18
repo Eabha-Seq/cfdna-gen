@@ -1,0 +1,62 @@
+name: "Gaucher Disease"
+category: "monogenic"
+gene: "GBA"
+inheritance: "autosomal_recessive"
+
+common_variants:
+  - gene: "GBA"
+    position: 155237071
+    ref: "A"
+    alt: "G"
+    hgvs_c: "c.1226A>G"
+    hgvs_p: "p.Asn370Ser"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+  
+  - gene: "GBA"
+    position: 155235843
+    ref: "GGCCT"
+    alt: "G"
+    hgvs_c: "c.84dupG"
+    consequence: "frameshift_variant"
+    pathogenicity: "pathogenic"
+
+carrier_frequency:
+  EUR: 0.015  # Higher in Ashkenazi Jewish
+  AFR: 0.004
+  EAS: 0.002
+  SAS: 0.003
+  AMR: 0.005
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "GBA"
+      position: 155237071
+      ref: "A"
+      alt: "G"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.000225  # Higher in Ashkenazi Jewish
+  AFR: 0.000016
+  EAS: 0.000004
+  SAS: 0.000009
+  AMR: 0.000025
+
+omim_id: "230800"
+description: "Gaucher disease - glucocerebrosidase deficiency"
+clinical_features:
+  - "Hepatosplenomegaly"
+  - "Thrombocytopenia"
+  - "Bone pain/fractures"
+  - "Anemia"
+  - "Neurological symptoms (types 2/3)"
+
+detection_rate: 0.95
+penetrance: 0.90

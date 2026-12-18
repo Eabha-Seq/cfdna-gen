@@ -1,0 +1,48 @@
+name: "1p36 deletion syndrome"
+category: "microdeletion"
+
+deletion_region:
+  chromosome: "chr1"
+  start: 898703
+  end: 6229913
+  genes: ["TNFRSF4", "DVL1", "MTOR", "GABRD"]
+
+critical_region:
+  chromosome: "chr1"
+  start: 2000000
+  end: 3000000
+  genes: ["DVL1", "MTOR"]
+
+size_range: [1000000, 10000000]
+parent_of_origin: "either"
+
+alterations:
+  - type: "deletion"
+    region:
+      chromosome: "chr1"
+      start: 898703
+      end: 6229913
+
+manifestations:
+  coverage_change: -0.5
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+
+prevalence:
+  EUR: 0.00002
+  AFR: 0.00002
+  EAS: 0.00001
+  SAS: 0.00002
+  AMR: 0.00002
+
+omim_id: "607872"
+description: "Terminal deletion of chromosome 1p36"
+clinical_features:
+  - "Intellectual disability"
+  - "Seizures"
+  - "Hypotonia"
+  - "Congenital heart defects"
+  - "Hearing impairment"
+
+detection_rate: 0.93
+mosaicism_frequency: 0.03

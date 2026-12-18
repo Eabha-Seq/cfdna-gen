@@ -1,0 +1,48 @@
+name: "2q37 deletion syndrome"
+category: "microdeletion"
+
+deletion_region:
+  chromosome: "chr2"
+  start: 232000000
+  end: 242000000
+  genes: ["HDAC4", "TWIST2", "CAPN10", "GPR35"]
+
+critical_region:
+  chromosome: "chr2"
+  start: 237000000
+  end: 240000000
+  genes: ["HDAC4"]
+
+size_range: [3000000, 10000000]
+parent_of_origin: "either"
+
+alterations:
+  - type: "deletion"
+    region:
+      chromosome: "chr2"
+      start: 232000000
+      end: 242000000
+
+manifestations:
+  coverage_change: -0.5
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+
+prevalence:
+  EUR: 0.00001
+  AFR: 0.00001
+  EAS: 0.00001
+  SAS: 0.00001
+  AMR: 0.00001
+
+omim_id: "600430"
+description: "Terminal deletion of chromosome 2q37"
+clinical_features:
+  - "Brachydactyly type E"
+  - "Intellectual disability"
+  - "Autism spectrum disorder"
+  - "Short stature"
+  - "Obesity"
+
+detection_rate: 0.93
+mosaicism_frequency: 0.02

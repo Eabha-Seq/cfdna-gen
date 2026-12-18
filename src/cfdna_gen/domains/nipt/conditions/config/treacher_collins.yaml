@@ -1,0 +1,55 @@
+name: "Treacher Collins syndrome"
+category: "monogenic"
+gene: "TCOF1"
+inheritance: "autosomal_dominant"
+
+common_variants:
+  - gene: "TCOF1"
+    position: 149737197
+    ref: "C"
+    alt: "T"
+    hgvs_c: "c.3156C>T"
+    hgvs_p: "p.Arg1052X"
+    consequence: "stop_gained"
+    pathogenicity: "pathogenic"
+  
+  - gene: "TCOF1"
+    position: 149736547
+    ref: "AG"
+    alt: ""
+    hgvs_c: "c.2355_2356del"
+    consequence: "frameshift_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "TCOF1"
+      position: 149737197
+      ref: "C"
+      alt: "T"
+      consequence: "stop_gained"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00002
+  AFR: 0.00002
+  EAS: 0.00001
+  SAS: 0.00002
+  AMR: 0.00002
+
+omim_id: "154500"
+description: "TCS - treacle protein deficiency"
+clinical_features:
+  - "Malar hypoplasia"
+  - "Mandibular hypoplasia"
+  - "External ear abnormalities"
+  - "Conductive hearing loss"
+  - "Cleft palate"
+
+detection_rate: 0.90
+penetrance: 0.90

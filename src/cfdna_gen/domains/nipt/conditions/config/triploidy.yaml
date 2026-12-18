@@ -1,0 +1,113 @@
+name: "Triploidy (69,XXX/XXY)"
+category: "aneuploidy"
+karyotype: "69,XXX"
+default_fetal_sex: female
+depth_detectable: false
+generatable: true
+signal_note: "Read-depth NIPT cannot detect triploidy. 69,XXX is the default; fetal_sex=male is 69,XXY. Every autosome is scaled together, so the relative profile is flat."
+sex_specific: true
+
+alterations:
+  - type: "chromosome_copy"
+    chromosome: "chr1"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr2"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr3"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr4"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr5"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr6"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr7"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr8"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr9"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr10"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr11"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr12"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr13"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr14"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr15"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr16"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr17"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr18"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr19"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr20"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr21"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chr22"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chrX"
+    copy_number: 3
+  - type: "chromosome_copy"
+    chromosome: "chrY"
+    copy_number: 0
+
+
+
+manifestations:
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+  fragment_size_mean: 143
+  fragment_size_std: 12
+  gc_content_mean: 0.42
+  gc_content_std: 0.05
+  fetal_fraction_mean: 0.08
+  fetal_fraction_std: 0.03
+
+prevalence:
+  EUR: 0.00010
+  AFR: 0.00010
+  EAS: 0.00010
+  SAS: 0.00010
+  AMR: 0.00010
+
+omim_id: "651000"
+description: "Triploidy, an extra haploid set (69 chromosomes). Modelled as 69,XXX by default and 69,XXY when fetal_sex is male. Read-depth NIPT cannot detect it: every autosome is scaled together, so the relative profile is flat."
+clinical_features:
+  - "Partial hydatidiform mole (diandric)"
+  - "Severe growth restriction (digynic)"
+  - "Neural tube defects"
+  - "Multiple congenital anomalies"
+  - "Almost always lethal"
+
+detection_rate: 0.92
+mosaicism_frequency: 0.05

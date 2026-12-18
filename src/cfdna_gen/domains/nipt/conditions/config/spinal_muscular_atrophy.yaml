@@ -1,0 +1,55 @@
+name: "Spinal Muscular Atrophy"
+category: "monogenic"
+zygosity: homozygous
+default_fetal_sex: female
+depth_detectable: false
+signal_note: "The 200 bp window sits in the SMN1/SMN2 segmental duplication. SMN2 paralogue sequence and mappability absorb a depth change, so this deletion is not marked depth-detectable. An affected fetus's mother is almost always a carrier, and the mother is modelled as a non-carrier 46,XX. The fetus is homozygous (factor 0)."
+gene: "SMN1"
+inheritance: "autosomal_recessive"
+
+common_variants:
+  - gene: "SMN1"
+    position: 70951951
+    ref: ""
+    alt: ""
+    hgvs_c: "c.840del"
+    consequence: "exon_deletion"
+    pathogenicity: "pathogenic"
+
+carrier_frequency:
+  EUR: 0.02
+  AFR: 0.011
+  EAS: 0.014
+  SAS: 0.018
+  AMR: 0.017
+
+alterations:
+  - type: "deletion"
+    region:
+      chromosome: "chr5"
+      start: 70951900
+      end: 70952100
+      genes: ["SMN1"]
+
+manifestations:
+  coverage_change: -1.0
+  min_detectable_ff: 0.04
+
+prevalence:
+  EUR: 0.0001
+  AFR: 0.00003
+  EAS: 0.00005
+  SAS: 0.00008
+  AMR: 0.00007
+
+omim_id: "253300"
+description: "SMA - homozygous deletion of SMN1 exons 7/8"
+clinical_features:
+  - "Progressive muscle weakness"
+  - "Hypotonia"
+  - "Areflexia"
+  - "Tongue fasciculations"
+  - "Respiratory insufficiency"
+
+detection_rate: 0.95
+penetrance: 1.0

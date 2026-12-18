@@ -1,0 +1,63 @@
+name: "Canavan Disease"
+category: "monogenic"
+gene: "ASPA"
+inheritance: "autosomal_recessive"
+
+common_variants:
+  - gene: "ASPA"
+    position: 50825343
+    ref: "A"
+    alt: "C"
+    hgvs_c: "c.854A>C"
+    hgvs_p: "p.Glu285Ala"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+  
+  - gene: "ASPA"
+    position: 50825474
+    ref: "C"
+    alt: "T"
+    hgvs_c: "c.693C>T"
+    hgvs_p: "p.Tyr231X"
+    consequence: "stop_gained"
+    pathogenicity: "pathogenic"
+
+carrier_frequency:
+  EUR: 0.025  # Ashkenazi Jewish
+  AFR: 0.001
+  EAS: 0.001
+  SAS: 0.001
+  AMR: 0.002
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "ASPA"
+      position: 50825343
+      ref: "A"
+      alt: "C"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.000625  # Higher in Ashkenazi Jewish
+  AFR: 0.000001
+  EAS: 0.000001
+  SAS: 0.000001
+  AMR: 0.000004
+
+omim_id: "271900"
+description: "Canavan disease - aspartoacylase deficiency"
+clinical_features:
+  - "Megalencephaly"
+  - "Lack of head control"
+  - "Progressive deterioration"
+  - "Optic atrophy"
+  - "White matter degeneration"
+
+detection_rate: 0.98
+penetrance: 1.0

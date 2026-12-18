@@ -1,0 +1,65 @@
+name: "Noonan syndrome"
+category: "monogenic"
+gene: "PTPN11"
+inheritance: "autosomal_dominant"
+
+common_variants:
+  - gene: "PTPN11"
+    position: 60862506
+    ref: "A"
+    alt: "G"
+    hgvs_c: "c.922A>G"
+    hgvs_p: "p.Asn308Asp"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+  
+  - gene: "PTPN11"
+    position: 60862407
+    ref: "C"
+    alt: "G"
+    hgvs_c: "c.836C>G"
+    hgvs_p: "p.Thr279Arg"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+  - gene: "PTPN11"
+    position: 112488857
+    ref: "A"
+    alt: "G"
+    hgvs_c: "c.836A>G"
+    hgvs_p: "p.Tyr279Cys"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "PTPN11"
+      position: 60862506
+      ref: "A"
+      alt: "G"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.0005
+  AFR: 0.0004
+  EAS: 0.0003
+  SAS: 0.0004
+  AMR: 0.0005
+
+omim_id: "163950"
+description: "Noonan syndrome - RAS/MAPK pathway disorder"
+clinical_features:
+  - "Short stature"
+  - "Congenital heart defects"
+  - "Characteristic facial features"
+  - "Bleeding disorders"
+  - "Cryptorchidism"
+
+detection_rate: 0.70
+penetrance: 1.0

@@ -1,0 +1,53 @@
+name: "Adrenoleukodystrophy"
+category: "monogenic"
+gene: "ABCD1"
+inheritance: "x_linked_recessive"
+
+common_variants:
+  - gene: "ABCD1"
+    position: 153724635
+    ref: "CAG"
+    alt: "C"
+    consequence: "frameshift_variant"
+    pathogenicity: "pathogenic"
+
+carrier_frequency:
+  EUR: 0.01
+  AFR: 0.008
+  EAS: 0.005
+  SAS: 0.008
+  AMR: 0.01
+
+compound_heterozygote_frequency: 0.10
+penetrance: 1.0
+
+alterations:
+  - type: "indel"
+    variant:
+      gene: "ABCD1"
+      position: 153724635
+      ref: "CAG"
+      alt: "C"
+      consequence: "frameshift_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  variant_allele_frequency: 0.5
+  min_detectable_ff: 0.04
+
+prevalence:
+  EUR: 0.00005
+  AFR: 0.00003
+  EAS: 0.00002
+  SAS: 0.00003
+  AMR: 0.00005
+
+omim_id: "300100"
+description: "X-linked adrenoleukodystrophy - peroxisomal fatty acid beta-oxidation disorder"
+clinical_features:
+  - "Progressive neurological deterioration"
+  - "Adrenal insufficiency"
+  - "Demyelination"
+  - "Lorenzo's oil treatment"
+
+detection_rate: 0.95

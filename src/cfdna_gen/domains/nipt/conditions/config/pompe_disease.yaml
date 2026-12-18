@@ -1,0 +1,53 @@
+name: "Pompe Disease"
+category: "monogenic"
+gene: "GAA"
+inheritance: "autosomal_recessive"
+
+common_variants:
+  - gene: "GAA"
+    position: 80101535
+    ref: "AT"
+    alt: "A"
+    consequence: "frameshift_variant"
+    pathogenicity: "pathogenic"
+
+carrier_frequency:
+  EUR: 0.02
+  AFR: 0.01
+  EAS: 0.01
+  SAS: 0.01
+  AMR: 0.02
+
+compound_heterozygote_frequency: 0.10
+penetrance: 1.0
+
+alterations:
+  - type: "indel"
+    variant:
+      gene: "GAA"
+      position: 80101535
+      ref: "AT"
+      alt: "A"
+      consequence: "frameshift_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  variant_allele_frequency: 0.5
+  min_detectable_ff: 0.04
+
+prevalence:
+  EUR: 0.00005
+  AFR: 0.00003
+  EAS: 0.00002
+  SAS: 0.00003
+  AMR: 0.00005
+
+omim_id: "232300"
+description: "Pompe disease - acid alpha-glucosidase deficiency with enzyme replacement therapy available"
+clinical_features:
+  - "Cardiomyopathy"
+  - "Hypotonia"
+  - "Respiratory failure"
+  - "Enzyme replacement available"
+
+detection_rate: 0.95

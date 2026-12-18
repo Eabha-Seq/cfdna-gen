@@ -1,0 +1,53 @@
+name: "Alpha-thalassemia"
+category: "monogenic"
+zygosity: heterozygous
+signal_note: "One allele deleted, both HBA genes in cis (heterozygous). Homozygous Hb Bart hydrops is not the default."
+gene: "HBA1"
+inheritance: "autosomal_recessive"
+
+common_variants:
+  - gene: "HBA1"
+    position: 172876
+    ref: ""
+    alt: ""
+    hgvs_c: "c.1_?del"
+    consequence: "gene_deletion"
+    pathogenicity: "pathogenic"
+
+carrier_frequency:
+  EUR: 0.001
+  AFR: 0.30
+  EAS: 0.05
+  SAS: 0.10
+  AMR: 0.02
+
+alterations:
+  - type: "deletion"
+    region:
+      chromosome: "chr16"
+      start: 165400
+      end: 184700
+      genes: ["HBA1", "HBA2"]
+
+manifestations:
+  coverage_change: -0.5
+  min_detectable_ff: 0.04
+
+prevalence:
+  EUR: 0.000001
+  AFR: 0.09
+  EAS: 0.0025
+  SAS: 0.01
+  AMR: 0.0004
+
+omim_id: "604131"
+description: "Alpha-thalassemia - deletion of alpha-globin genes"
+clinical_features:
+  - "Microcytic hypochromic anemia"
+  - "Hepatosplenomegaly in severe cases"
+  - "Hemoglobin H disease"
+  - "Hydrops fetalis (4 gene deletion)"
+  - "Mild or asymptomatic in carriers"
+
+detection_rate: 0.95
+penetrance: 1.0

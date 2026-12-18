@@ -1,0 +1,63 @@
+name: "Duchenne Muscular Dystrophy"
+category: "monogenic"
+default_fetal_sex: male
+signal_note: "Default fetus is male and hemizygous: the deletion factor is 0. fetal_sex=female is a heterozygous carrier at factor 0.5. X-linked recessive: the mother is modelled as a non-carrier 46,XX."
+gene: "DMD"
+inheritance: "x_linked_recessive"
+
+common_variants:
+  - gene: "DMD"
+    position: 31200000
+    ref: ""
+    alt: ""
+    hgvs_c: "c.6292-?_7200+?del"
+    consequence: "exon_deletion"
+    pathogenicity: "pathogenic"
+  
+  - gene: "DMD"
+    position: 31500000
+    ref: "C"
+    alt: "T"
+    hgvs_c: "c.4375C>T"
+    hgvs_p: "p.Arg1459X"
+    consequence: "stop_gained"
+    pathogenicity: "pathogenic"
+
+carrier_frequency:
+  EUR: 0.0003
+  AFR: 0.0003
+  EAS: 0.0002
+  SAS: 0.0003
+  AMR: 0.0003
+
+alterations:
+  - type: "deletion"
+    region:
+      chromosome: "chrX"
+      start: 31200000
+      end: 31700000
+      genes: ["DMD"]
+
+manifestations:
+  coverage_change: -1.0
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 1.0
+
+prevalence:
+  EUR: 0.00015
+  AFR: 0.00015
+  EAS: 0.00010
+  SAS: 0.00015
+  AMR: 0.00015
+
+omim_id: "310200"
+description: "DMD - large deletions or mutations in dystrophin gene"
+clinical_features:
+  - "Progressive muscle weakness"
+  - "Gowers sign"
+  - "Calf pseudohypertrophy"
+  - "Cardiomyopathy"
+  - "Wheelchair dependence by age 12"
+
+detection_rate: 0.95
+penetrance: 1.0

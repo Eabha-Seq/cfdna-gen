@@ -1,0 +1,44 @@
+name: "NRAS Q61R"
+category: "monogenic"
+gene: "NRAS"
+inheritance: "de_novo"
+
+common_variants:
+  - gene: "NRAS"
+    position: 114713910
+    ref: "T"
+    alt: "C"
+    hgvs_p: "p.Gln61Arg"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "NRAS"
+      position: 114713910
+      ref: "T"
+      alt: "C"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.01
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00100
+  AFR: 0.00080
+  EAS: 0.00090
+  SAS: 0.00080
+  AMR: 0.00100
+
+omim_id: "164790"
+description: "NRAS Q61R - oncogenic driver mutation in melanoma and acute myeloid leukaemia. VAF represents tumour fraction rather than foetal fraction"
+clinical_features:
+  - "Melanoma"
+  - "Acute myeloid leukaemia"
+  - "Resistance to BRAF inhibitor monotherapy"
+
+detection_rate: 0.95
+penetrance: 1.0

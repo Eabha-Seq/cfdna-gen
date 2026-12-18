@@ -1,0 +1,46 @@
+name: "Myotonic Dystrophy Type 1"
+category: "repeat_expansion"
+depth_detectable: false
+signal_note: "The CTG repeat is injected. Read depth is unchanged."
+
+repeat_specification:
+  gene: "DMPK"
+  repeat_unit: "CTG"
+  normal_range: [5, 34]
+  pathogenic_threshold: 50
+  position: 45770205
+
+anticipation: true
+maternal_expansion_bias: 1.5
+paternal_expansion_bias: 1.0
+
+alterations:
+  - type: "repeat"
+    repeat:
+      gene: "DMPK"
+      repeat_unit: "CTG"
+      normal_range: [5, 34]
+      pathogenic_threshold: 50
+      position: 45770205
+
+manifestations:
+  min_detectable_ff: 0.04
+
+prevalence:
+  EUR: 0.00005
+  AFR: 0.00003
+  EAS: 0.00002
+  SAS: 0.00003
+  AMR: 0.00005
+
+omim_id: "160900"
+description: "Myotonic dystrophy type 1 - CTG repeat expansion in DMPK 3' UTR"
+clinical_features:
+  - "Myotonia"
+  - "Muscle weakness"
+  - "Cataracts"
+  - "Cardiac conduction defects"
+  - "Frontal balding"
+
+detection_rate: 0.90
+penetrance: 0.95

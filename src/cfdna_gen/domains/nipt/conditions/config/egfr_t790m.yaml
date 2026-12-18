@@ -1,0 +1,44 @@
+name: "EGFR T790M"
+category: "monogenic"
+gene: "EGFR"
+inheritance: "de_novo"
+
+common_variants:
+  - gene: "EGFR"
+    position: 55181378
+    ref: "C"
+    alt: "T"
+    hgvs_p: "p.Thr790Met"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "EGFR"
+      position: 55181378
+      ref: "C"
+      alt: "T"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.01
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00100
+  AFR: 0.00080
+  EAS: 0.00090
+  SAS: 0.00080
+  AMR: 0.00100
+
+omim_id: "131550"
+description: "EGFR T790M - resistance mutation in non-small cell lung cancer (NSCLC). VAF represents tumour fraction rather than foetal fraction"
+clinical_features:
+  - "Non-small cell lung cancer"
+  - "Resistance to first-generation EGFR TKIs"
+  - "Sensitivity to third-generation TKIs (osimertinib)"
+
+detection_rate: 0.95
+penetrance: 1.0

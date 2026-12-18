@@ -1,0 +1,46 @@
+name: "Trisomy 21"
+category: "aneuploidy"
+karyotype: "47,XX,+21"
+default_fetal_sex: female
+affected_chromosome: "chr21"
+copy_number: 3
+sex_specific: false
+
+alterations:
+  - type: "chromosome_copy"
+    chromosome: "chr21"
+    copy_number: 3
+
+manifestations:
+  coverage_change: 0.5  # 50% increase multiplied by FF
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+  fragment_size_shift: null
+  methylation_change: null
+  variant_allele_frequency: null
+  fragment_size_mean: 143
+  fragment_size_std: 12
+  gc_content_mean: 0.42
+  gc_content_std: 0.05
+  fetal_fraction_mean: 0.10
+  fetal_fraction_std: 0.03
+
+prevalence:
+  EUR: 0.0014  # 1 in 700 ≈ 0.001429
+  AFR: 0.0011
+  EAS: 0.0012
+  SAS: 0.0010
+  AMR: 0.0014
+
+omim_id: "190685"
+description: "Down syndrome - most common viable autosomal aneuploidy"
+clinical_features:
+  - "Intellectual disability"
+  - "Characteristic facial features"
+  - "Congenital heart defects"
+  - "Increased risk of leukemia"
+  - "Early-onset Alzheimer disease"
+
+detection_rate: 0.99
+mosaicism_frequency: 0.02
+validation_study: "Fan et al. (2008) DOI 10.1073/pnas.0808319105"

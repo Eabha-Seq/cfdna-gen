@@ -1,0 +1,56 @@
+name: "Achondroplasia"
+category: "monogenic"
+gene: "FGFR3"
+inheritance: "autosomal_dominant"
+
+common_variants:
+  - gene: "FGFR3"
+    position: 1803568
+    ref: "G"
+    alt: "A"
+    hgvs_c: "c.1138G>A"
+    hgvs_p: "p.Gly380Arg"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+  
+  - gene: "FGFR3"
+    position: 1803568
+    ref: "G"
+    alt: "C"
+    hgvs_c: "c.1138G>C"
+    hgvs_p: "p.Gly380Arg"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "FGFR3"
+      position: 1803568
+      ref: "G"
+      alt: "A"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00004
+  AFR: 0.00003
+  EAS: 0.00002
+  SAS: 0.00003
+  AMR: 0.00004
+
+omim_id: "100800"
+description: "Achondroplasia - FGFR3 gain-of-function mutation"
+clinical_features:
+  - "Short stature"
+  - "Rhizomelic shortening"
+  - "Frontal bossing"
+  - "Trident hand"
+  - "Normal intelligence"
+
+detection_rate: 0.99
+penetrance: 1.0

@@ -1,0 +1,56 @@
+name: "Prader-Willi syndrome"
+category: "microdeletion"
+signal_note: "The 15q deletion is injected. The methylation alteration is not modelled."
+
+deletion_region:
+  chromosome: "chr15"
+  start: 23465365
+  end: 28134728
+  genes: ["SNRPN", "UBE3A", "NDN", "MAGEL2"]
+
+critical_region:
+  chromosome: "chr15"
+  start: 25000000
+  end: 26000000
+  genes: ["SNRPN"]
+
+size_range: [4000000, 6000000]
+parent_of_origin: "paternal"
+
+alterations:
+  - type: "deletion"
+    region:
+      chromosome: "chr15"
+      start: 23465365
+      end: 28134728
+  - type: "methylation"
+    region:
+      chromosome: "chr15"
+      start: 25000000
+      end: 25200000
+    methylation_level: 0.0
+
+manifestations:
+  coverage_change: -0.5
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+  methylation_change: -0.5
+
+prevalence:
+  EUR: 0.00005
+  AFR: 0.00004
+  EAS: 0.00003
+  SAS: 0.00004
+  AMR: 0.00005
+
+omim_id: "176270"
+description: "15q11-13 deletion - paternal deletion with hypomethylation"
+clinical_features:
+  - "Hypotonia in infancy"
+  - "Hyperphagia and obesity"
+  - "Intellectual disability"
+  - "Hypogonadism"
+  - "Short stature"
+
+detection_rate: 0.95
+mosaicism_frequency: 0.01

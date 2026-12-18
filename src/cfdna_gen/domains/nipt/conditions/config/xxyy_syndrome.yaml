@@ -1,0 +1,46 @@
+name: "48,XXYY syndrome"
+category: "aneuploidy"
+karyotype: "48,XXYY"
+default_fetal_sex: male
+signal_note: "48,XXYY versus 46,XY is X 2.0 and Y 2.0. On the diploid scale both injected factors are 1.0 (two copies)."
+affected_chromosome: "chrX"
+copy_number: 2
+sex_specific: true
+
+alterations:
+  - type: "chromosome_copy"
+    chromosome: "chrX"
+    copy_number: 2
+  - type: "chromosome_copy"
+    chromosome: "chrY"
+    copy_number: 2
+
+
+
+manifestations:
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+  fragment_size_mean: 143
+  fragment_size_std: 12
+  gc_content_mean: 0.42
+  gc_content_std: 0.05
+  fetal_fraction_mean: 0.10
+  fetal_fraction_std: 0.03
+
+prevalence:
+  EUR: 0.00005
+  AFR: 0.00005
+  EAS: 0.00005
+  SAS: 0.00005
+  AMR: 0.00005
+
+omim_id: "415000"
+description: "48,XXYY syndrome - sex chromosome aneuploidy with two extra sex chromosomes"
+clinical_features:
+  - "Tall stature"
+  - "Learning disabilities"
+  - "Tremor"
+  - "Infertility"
+  - "Behavioral difficulties"
+
+detection_rate: 0.90

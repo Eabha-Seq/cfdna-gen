@@ -1,0 +1,62 @@
+name: "Smith-Lemli-Opitz syndrome"
+category: "monogenic"
+gene: "DHCR7"
+inheritance: "autosomal_recessive"
+
+common_variants:
+  - gene: "DHCR7"
+    position: 71145407
+    ref: "G"
+    alt: "C"
+    hgvs_c: "c.964-1G>C"
+    consequence: "splice_acceptor_variant"
+    pathogenicity: "pathogenic"
+  
+  - gene: "DHCR7"
+    position: 71146097
+    ref: "C"
+    alt: "T"
+    hgvs_c: "c.452C>T"
+    hgvs_p: "p.Thr151Met"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+carrier_frequency:
+  EUR: 0.015
+  AFR: 0.001
+  EAS: 0.001
+  SAS: 0.005
+  AMR: 0.010
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "DHCR7"
+      position: 71145407
+      ref: "G"
+      alt: "C"
+      consequence: "splice_acceptor_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.000225
+  AFR: 0.000001
+  EAS: 0.000001
+  SAS: 0.000025
+  AMR: 0.000100
+
+omim_id: "270400"
+description: "SLOS - 7-dehydrocholesterol reductase deficiency"
+clinical_features:
+  - "Microcephaly"
+  - "2-3 toe syndactyly"
+  - "Cleft palate"
+  - "Intellectual disability"
+  - "Behavioral problems"
+
+detection_rate: 0.90
+penetrance: 1.0

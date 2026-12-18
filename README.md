@@ -1,111 +1,70 @@
-# cfDNA-Gen
+# cfDNA-Gen (`v2.7.0`)
 
-Synthetic cell-free DNA (cfDNA) fragments for research.
+Deterministic cell-free DNA (cfDNA) fragmentomics generator, NIPT condition injection domain, and reproducible liquid-biopsy benchmark suite (`NIPT Bench v1`).
 
-The default path is the v2.6 engine, `FastCfDNAEngine`, with the shipped profile `FragmentomicsProfile.v26_default()`. Condition hooks carry 107 configured conditions.
+## Architecture (Wave 0 Monorepo)
 
-## What the default path does
-
-`FastCfDNAEngine` does not call the autoregressive transformer (`CfDNACausalLM`). It draws fragment start sites from a packed reference genome and keeps or rejects each proposal against the fragmentomics profile weights (end motif, composition, flank, and the other tables stored on the profile).
-
-By default the reference is GRCh38. The first run downloads the Ensembl release 116 primary assembly FASTA, checks its sha256, and packs chromosomes 1 to 22, X, and Y into `~/.cache/cfdna-gen/grch38/`. Later runs reuse that cache. Mitochondrial and unplaced sequences in the same FASTA are not packed. The download does not fall back to a synthetic genome. If it cannot be fetched or the checksum does not match, the command stops and prints the URL, the sha256, and how to point at a local file.
-
-Set `CFDNA_REFERENCE` to a local FASTA or packed `.npy`, or set `"reference"` in `~/.config/cfdna-gen/config.json` (`CFDNA_GEN_CONFIG` overrides that path). `CFDNA_REFERENCE_CACHE` overrides the cache directory. `--reference synthetic` is an explicit offline smoke genome. It is not human reference sequence and it is not the default.
-
-The shipped profile is the NextSeq 75 single-end biophysical parameter set plus the frozen v2.6 structural settings (composition window, poly-G mode, proposal block size). It does not include the cohort-fitted weight file from the internal research run. That fit used public SRA project PRJNA400134, which is research-only while its licence for commercial use is reviewed, and the weight file is not part of this package. Pass `--profile` to load your own `.npz` profile. Sampling still accepts or rejects proposals against the weights on the profile you pass.
-
-`generate_sequences(..., target_gc=...)` accepts `target_gc` so older call sites still run. That method does not apply it. Fetal fraction is the mixture weight on the condition hooks.
+```text
+cfdna-gen/
+├── LICENSE                     # BUSL-1.1 (v2.7.0+, converts to Apache-2.0 on 2030-12-18)
+├── COMMERCIAL_LICENSE.md       # Commercial licensing & 5-Lab Validation Trial info
+├── pyproject.toml              # Package metadata (v2.7.0)
+├── src/cfdna_gen/
+│   ├── core/                   # FastCfDNAEngine, ContributorSpec, streaming gzip, CUDA hygiene
+│   ├── domains/nipt/           # 107-condition NIPT catalogue (T21/T18/T13/euploid/CNV/monogenic) & dosage modifiers
+│   └── cli/                    # Unified CLI entrypoints (`cfdna-gen`)
+├── bench/
+│   ├── core/                   # Reusable vertical-agnostic benchmark harness (plan, audit, checksums, stats, report)
+│   └── nipt_v1/                # NIPT Bench v1 (100-sample N=60 GRCh38 truth set, callers, results, NIPT_BENCH_V1.md)
+├── config/                     # Sequencer presets (novaseq_pe150) & future panel config dirs
+└── tests/                      # Engine, NIPT domain, leak-audit, and benchmark tests
+```
 
 ## Install
-
-From a checkout:
 
 ```bash
 pip install -e ".[dev]"
 ```
 
-The `hub` extra is only for the deprecated transformer checkpoint download.
+## Quick Start
 
-## Quick start
-
+### Core Engine (`FastCfDNAEngine`)
 ```bash
-cfdna-gen generate -n 1000 -o ./quickstart_out --sample-id demo
-```
-
-The first command downloads GRCh38 if it is not cached. The printed JSON sets `engine` to `FastCfDNAEngine`, `profile_name` to `v26_default`, and `uses_transformer` to false. `genome_source` names the GRCh38 primary assembly.
-
-Offline smoke run, not human reference sequence:
-
-```bash
+cfdna-gen --version  # cfdna-gen 2.7.0
 cfdna-gen generate -n 1000 -o ./quickstart_out --sample-id demo --reference synthetic
 ```
 
-`cfdna-gen --version` prints `cfdna-gen 2.6.0`.
-
+### NIPT Domain Generator (`107` Configured Conditions)
 ```python
-from cfdna_gen import FastCfDNAEngine
+from cfdna_gen.domains.nipt import make_v26_generator
 
-engine = FastCfDNAEngine(backend="cpu")  # loads cached GRCh38 primary assembly
-sequences = engine.generate_sequences(
-    n_sequences=8,
-    fragment_lengths=120,
-    target_ff=0.10,
+gen = make_v26_generator(
+    reference="data/genomics_downloads/GRCh38/Homo_sapiens.GRCh38.dna.primary_assembly.fa",
+    backend="cuda",
 )
-print(engine.profile.name)
-for seq in sequences:
-    print(len(seq), seq[:40])
+stats = gen.generate_fastq(
+    "Trisomy 21",
+    output_dir="./out",
+    sample_id="NB1-0013",
+    fetal_fraction=0.08,
+    n_fragments=4_000_000,
+    seed=868561071,
+)
 ```
 
-See [examples/README.md](examples/README.md) for the same path in small scripts.
-
-## Research records
-
-Files under `docs/` from v2.3 onwards are internal research records, not product or clinical claims. See [docs/RESEARCH_RESULTS_NOTICE.md](docs/RESEARCH_RESULTS_NOTICE.md). The v2.6 baseline of record is [docs/v26/EVAL_V26_BASELINE.md](docs/v26/EVAL_V26_BASELINE.md). Its preregistered verdict is FAIL. Do not cite that file as a performance claim.
-
-PRJNA400134 has no clinical outcome labels, no measured fetal fraction, and no clinical fetal sex labels.
-
-The model card for this package is [MODEL_CARD.md](MODEL_CARD.md).
-
-## Legacy (deprecated)
-
-These routes still run. Each emits `DeprecationWarning` and names `FastCfDNAEngine` with `FragmentomicsProfile.v26_default()` as the replacement.
-
-- `CfDNAGenerator.from_pretrained(...)` and `CfDNACausalLM.from_pretrained(...)` load the old autoregressive transformer.
-- `CfDNAGenerator(model=...)` uses that transformer when you already hold a `CfDNACausalLM`.
-- `CfDNAGenerator.fast(platform=...)`, `FragmentomicsProfile.default_biophysical(...)`, and CLI `--platform` select the older uncalibrated platform preset. Omit `--platform` for the v2.6 profile.
-
-```python
-from cfdna_gen import CfDNAGenerator
-
-generator = CfDNAGenerator.from_pretrained("EabhaSeq/cfdna-gen")
+### Reproducing `NIPT Bench v1`
+```bash
+# Fast local smoke verification (determinism + zero label leaks + SHA-256 verification)
+python -m bench.nipt_v1.run_bench all --mode smoke --out-dir bench/nipt_v1/smoke_out --check-determinism
 ```
 
-## Requirements
+Published 100-sample GRCh38 (`N=60` euploid reference panel + `40` blinded test samples, 4M PE150 pairs each) benchmark report: [bench/nipt_v1/NIPT_BENCH_V1.md](bench/nipt_v1/NIPT_BENCH_V1.md).
 
-- Python 3.10 or later
-- PyTorch, NumPy, SciPy, and scikit-learn (installed with the package)
-- Optional: `huggingface-hub` and `safetensors`, for the deprecated transformer only
+## Research Use & Model Card
+- Synthetic cfDNA outputs are **Research Use Only — In-Silico Synthetic Data** and do not replace wet-lab controls, EQA, or clinical validation studies.
+- Historical v2.3–v2.6 internal research records remain in [docs/](docs/) (see [docs/RESEARCH_RESULTS_NOTICE.md](docs/RESEARCH_RESULTS_NOTICE.md) and [MODEL_CARD.md](MODEL_CARD.md)).
 
-## Citation
-
-```bibtex
-@software{cfdna_gen,
-  title={cfDNA-Gen: cell-free DNA fragmentomics generator},
-  author={Redelinghuys, Kyle},
-  year={2026},
-  url={https://github.com/Eabha-Seq/cfdna-gen}
-}
-```
-
-## Licence
-
-This software is dual-licensed:
-
-- Free for academic, research, educational, and personal non-commercial use under the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0).
-- Commercial use requires a separate paid licence. Contact [kyle@eabhaseq.com](mailto:kyle@eabhaseq.com).
-
-See [LICENSE](LICENSE) for the full terms.
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+## Licensing (`v2.7.0+` BUSL-1.1)
+- **Prior releases (`<= v2.6.0`):** Remain under the original license distributed with those releases.
+- **`v2.7.0+`:** Source-available under **BUSL-1.1** ([LICENSE](LICENSE)) for auditability, personal use, academic research, and non-commercial evaluation/benchmarking. Converts to **Apache-2.0** on **2030-12-18**.
+- **Commercial / Production Use:** Internal commercial R&D, clinical assay validation, diagnostic pipeline CI/CD, and hosted services require a paid commercial license from EabhaSeq. See [COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md) or contact `kyle@eabhaseq.com`.

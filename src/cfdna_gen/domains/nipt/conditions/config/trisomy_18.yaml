@@ -1,0 +1,43 @@
+name: "Trisomy 18"
+category: "aneuploidy"
+karyotype: "47,XX,+18"
+default_fetal_sex: female
+affected_chromosome: "chr18"
+copy_number: 3
+sex_specific: false
+
+alterations:
+  - type: "chromosome_copy"
+    chromosome: "chr18"
+    copy_number: 3
+
+manifestations:
+  coverage_change: 0.5
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+  fragment_size_mean: 143
+  fragment_size_std: 12
+  gc_content_mean: 0.42
+  gc_content_std: 0.05
+  fetal_fraction_mean: 0.09
+  fetal_fraction_std: 0.03
+
+prevalence:
+  EUR: 0.0002  # 1 in 5000
+  AFR: 0.0002
+  EAS: 0.0001
+  SAS: 0.0002
+  AMR: 0.0002
+
+omim_id: "601161"
+description: "Edwards syndrome - severe developmental abnormalities"
+clinical_features:
+  - "Growth deficiency"
+  - "Multiple organ defects"
+  - "Intellectual disability"
+  - "Clenched hands with overlapping fingers"
+  - "Rocker-bottom feet"
+
+detection_rate: 0.97
+mosaicism_frequency: 0.05
+validation_study: "Chiu et al. (2008) DOI 10.1073/pnas.0810641105"

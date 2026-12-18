@@ -1,0 +1,56 @@
+name: "Beckwith-Wiedemann syndrome"
+category: "imprinting"
+generatable: false
+depth_detectable: false
+signal_note: "Methylation and uniparental disomy are not modelled. This condition cannot be generated."
+
+imprinted_region:
+  chromosome: "chr11"
+  start: 2000000
+  end: 2800000
+  genes: ["H19", "IGF2", "CDKN1C", "KCNQ1OT1"]
+
+parent_of_origin: "paternal"
+
+methylation_pattern:
+  IC1: 1.0  # Hypermethylation
+  IC2: 0.0  # Hypomethylation
+
+upd_frequency: 0.20
+
+alterations:
+  - type: "methylation"
+    region:
+      chromosome: "chr11"
+      start: 2000000
+      end: 2200000
+    methylation_level: 1.0
+  - type: "methylation"
+    region:
+      chromosome: "chr11"
+      start: 2600000
+      end: 2800000
+    methylation_level: 0.0
+
+manifestations:
+  min_detectable_ff: 0.04
+  methylation_change: 0.5
+
+prevalence:
+  EUR: 0.00007
+  AFR: 0.00007
+  EAS: 0.00005
+  SAS: 0.00006
+  AMR: 0.00007
+
+omim_id: "130650"
+description: "Beckwith-Wiedemann syndrome - imprinting defect at 11p15.5"
+clinical_features:
+  - "Macrosomia"
+  - "Macroglossia"
+  - "Omphalocele"
+  - "Hemihyperplasia"
+  - "Embryonal tumor risk"
+
+detection_rate: 0.80
+mosaicism_frequency: 0.20

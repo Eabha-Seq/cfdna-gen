@@ -1,0 +1,54 @@
+name: "Hemophilia A"
+category: "monogenic"
+default_fetal_sex: male
+signal_note: "Default fetus is male and hemizygous: the F8 deletion factor is 0. fetal_sex=female is a heterozygous carrier at factor 0.5. The commonest cause of haemophilia A is an intron 22 inversion, which gives no depth change. This config injects a whole-gene F8 deletion. The mother is modelled as a non-carrier 46,XX."
+gene: "F8"
+inheritance: "x_linked_recessive"
+
+common_variants:
+  - gene: "F8"
+    position: 154835788
+    ref: "A"
+    alt: ""
+    hgvs_c: "c.4379delA"
+    consequence: "frameshift_variant"
+    pathogenicity: "pathogenic"
+  
+carrier_frequency:
+  EUR: 0.00005
+  AFR: 0.00003
+  EAS: 0.00003
+  SAS: 0.00004
+  AMR: 0.00004
+
+alterations:
+  - type: "deletion"
+    region:
+      chromosome: "chrX"
+      start: 154835788
+      end: 155026531
+      genes: ["F8"]
+
+manifestations:
+  coverage_change: -1.0
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 1.0
+
+prevalence:
+  EUR: 0.00005
+  AFR: 0.00003
+  EAS: 0.00003
+  SAS: 0.00004
+  AMR: 0.00004
+
+omim_id: "306700"
+description: "Hemophilia A - Factor VIII deficiency"
+clinical_features:
+  - "Prolonged bleeding"
+  - "Hemarthrosis"
+  - "Intramuscular hematomas"
+  - "Intracranial hemorrhage"
+  - "Easy bruising"
+
+detection_rate: 0.98
+penetrance: 1.0

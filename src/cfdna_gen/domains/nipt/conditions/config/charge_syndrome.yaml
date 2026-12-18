@@ -1,0 +1,63 @@
+name: "CHARGE syndrome"
+category: "monogenic"
+gene: "CHD7"
+inheritance: "autosomal_dominant"
+
+common_variants:
+  - gene: "CHD7"
+    position: 61754723
+    ref: "C"
+    alt: "T"
+    hgvs_c: "c.5405C>T"
+    hgvs_p: "p.Arg1802X"
+    consequence: "stop_gained"
+    pathogenicity: "pathogenic"
+  
+  - gene: "CHD7"
+    position: 61736478
+    ref: "AGTT"
+    alt: ""
+    hgvs_c: "c.2238_2241del"
+    consequence: "frameshift_variant"
+    pathogenicity: "pathogenic"
+
+  - gene: "CHD7"
+    position: 60793012
+    ref: "C"
+    alt: "T"
+    consequence: "splice_donor_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "CHD7"
+      position: 61754723
+      ref: "C"
+      alt: "T"
+      consequence: "stop_gained"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00010
+  AFR: 0.00008
+  EAS: 0.00006
+  SAS: 0.00008
+  AMR: 0.00010
+
+omim_id: "214800"
+description: "CHARGE syndrome - CHD7 chromodomain helicase deficiency"
+clinical_features:
+  - "Coloboma"
+  - "Heart defects"
+  - "Choanal atresia"
+  - "Growth retardation"
+  - "Genital hypoplasia"
+  - "Ear abnormalities"
+
+detection_rate: 0.90
+penetrance: 1.0

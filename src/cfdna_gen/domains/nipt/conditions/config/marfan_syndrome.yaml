@@ -1,0 +1,65 @@
+name: "Marfan syndrome"
+category: "monogenic"
+gene: "FBN1"
+inheritance: "autosomal_dominant"
+
+common_variants:
+  - gene: "FBN1"
+    position: 48740485
+    ref: "T"
+    alt: "G"
+    hgvs_c: "c.3037T>G"
+    hgvs_p: "p.Cys1013Gly"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+  
+  - gene: "FBN1"
+    position: 48775890
+    ref: "G"
+    alt: "A"
+    hgvs_c: "c.5788G>A"
+    hgvs_p: "p.Arg1930X"
+    consequence: "stop_gained"
+    pathogenicity: "pathogenic"
+
+  - gene: "FBN1"
+    position: 48465541
+    ref: "C"
+    alt: "T"
+    hgvs_c: "c.5310G>A"
+    hgvs_p: "p.Cys1770Tyr"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "FBN1"
+      position: 48740485
+      ref: "T"
+      alt: "G"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00020
+  AFR: 0.00015
+  EAS: 0.00010
+  SAS: 0.00015
+  AMR: 0.00020
+
+omim_id: "154700"
+description: "Marfan syndrome - fibrillin-1 defect"
+clinical_features:
+  - "Aortic aneurysm/dissection"
+  - "Ectopia lentis"
+  - "Tall stature"
+  - "Arachnodactyly"
+  - "Pectus deformity"
+
+detection_rate: 0.90
+penetrance: 1.0

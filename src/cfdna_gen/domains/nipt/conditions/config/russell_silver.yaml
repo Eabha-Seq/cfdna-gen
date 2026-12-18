@@ -1,0 +1,51 @@
+name: "Russell-Silver syndrome"
+category: "imprinting"
+generatable: false
+depth_detectable: false
+signal_note: "Methylation and uniparental disomy are not modelled. This condition cannot be generated."
+
+imprinted_region:
+  chromosome: "chr11"
+  start: 2000000
+  end: 2800000
+  genes: ["H19", "IGF2"]
+
+parent_of_origin: "maternal"
+
+methylation_pattern:
+  IC1: 0.0  # Hypomethylation
+
+upd_frequency: 0.10
+
+alterations:
+  - type: "methylation"
+    region:
+      chromosome: "chr11"
+      start: 2000000
+      end: 2200000
+    methylation_level: 0.0
+  - type: "upd"
+    chromosome: "chr7"
+
+manifestations:
+  min_detectable_ff: 0.04
+  methylation_change: -0.5
+
+prevalence:
+  EUR: 0.00003
+  AFR: 0.00003
+  EAS: 0.00002
+  SAS: 0.00003
+  AMR: 0.00003
+
+omim_id: "180860"
+description: "Russell-Silver syndrome - hypomethylation at 11p15 or maternal UPD7"
+clinical_features:
+  - "Intrauterine growth restriction"
+  - "Postnatal growth failure"
+  - "Relative macrocephaly"
+  - "Body asymmetry"
+  - "Feeding difficulties"
+
+detection_rate: 0.60
+mosaicism_frequency: 0.10

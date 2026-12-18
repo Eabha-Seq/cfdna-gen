@@ -1,0 +1,55 @@
+name: "Neurofibromatosis type 1"
+category: "monogenic"
+gene: "NF1"
+inheritance: "autosomal_dominant"
+
+common_variants:
+  - gene: "NF1"
+    position: 29652774
+    ref: "C"
+    alt: "T"
+    hgvs_c: "c.2033C>T"
+    hgvs_p: "p.Arg678X"
+    consequence: "stop_gained"
+    pathogenicity: "pathogenic"
+  
+  - gene: "NF1"
+    position: 29654849
+    ref: "ATTG"
+    alt: ""
+    hgvs_c: "c.3721_3724del"
+    consequence: "frameshift_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "NF1"
+      position: 29652774
+      ref: "C"
+      alt: "T"
+      consequence: "stop_gained"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00033
+  AFR: 0.00030
+  EAS: 0.00025
+  SAS: 0.00030
+  AMR: 0.00033
+
+omim_id: "162200"
+description: "NF1 - neurofibromin loss of function"
+clinical_features:
+  - "Cafe-au-lait macules"
+  - "Neurofibromas"
+  - "Freckling"
+  - "Lisch nodules"
+  - "Optic glioma"
+
+detection_rate: 0.95
+penetrance: 1.0

@@ -1,0 +1,53 @@
+name: "Bloom syndrome"
+category: "monogenic"
+gene: "BLM"
+inheritance: "autosomal_recessive"
+
+common_variants:
+  - gene: "BLM"
+    position: 90770359
+    ref: "TACATTC"
+    alt: "T"
+    hgvs_c: "c.2281del6ins7"
+    consequence: "frameshift_variant"
+    pathogenicity: "pathogenic"
+
+carrier_frequency:
+  EUR: 0.01  # Higher in Ashkenazi Jewish
+  AFR: 0.001
+  EAS: 0.001
+  SAS: 0.001
+  AMR: 0.002
+
+alterations:
+  - type: "indel"
+    variant:
+      gene: "BLM"
+      position: 90770359
+      ref: "TACATTC"
+      alt: "T"
+      consequence: "frameshift_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.0001  # Higher in Ashkenazi Jewish
+  AFR: 0.000001
+  EAS: 0.000001
+  SAS: 0.000001
+  AMR: 0.000004
+
+omim_id: "210900"
+description: "Bloom syndrome - RecQ helicase deficiency"
+clinical_features:
+  - "Growth deficiency"
+  - "Sun-sensitive rash"
+  - "Immunodeficiency"
+  - "Cancer predisposition"
+  - "Diabetes"
+
+detection_rate: 0.95
+penetrance: 1.0

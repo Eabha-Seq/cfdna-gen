@@ -1,0 +1,48 @@
+name: "16p11.2 deletion syndrome"
+category: "microdeletion"
+
+deletion_region:
+  chromosome: "chr16"
+  start: 29638676
+  end: 30188531
+  genes: ["TBX6", "MAPK3", "DOC2A", "KCTD13"]
+
+critical_region:
+  chromosome: "chr16"
+  start: 29638676
+  end: 30188531
+  genes: ["TBX6"]
+
+size_range: [500000, 650000]
+parent_of_origin: "either"
+
+alterations:
+  - type: "deletion"
+    region:
+      chromosome: "chr16"
+      start: 29638676
+      end: 30188531
+
+manifestations:
+  coverage_change: -0.5
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+
+prevalence:
+  EUR: 0.00005
+  AFR: 0.00004
+  EAS: 0.00003
+  SAS: 0.00004
+  AMR: 0.00005
+
+omim_id: "611913"
+description: "16p11.2 microdeletion associated with autism spectrum disorder"
+clinical_features:
+  - "Autism spectrum disorder"
+  - "Intellectual disability"
+  - "Obesity"
+  - "Seizures"
+  - "Language delays"
+
+detection_rate: 0.94
+mosaicism_frequency: 0.02

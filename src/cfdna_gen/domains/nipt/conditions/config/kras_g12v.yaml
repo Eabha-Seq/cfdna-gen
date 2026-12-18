@@ -1,0 +1,44 @@
+name: "KRAS G12V"
+category: "monogenic"
+gene: "KRAS"
+inheritance: "de_novo"
+
+common_variants:
+  - gene: "KRAS"
+    position: 25245350
+    ref: "C"
+    alt: "A"
+    hgvs_p: "p.Gly12Val"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "KRAS"
+      position: 25245350
+      ref: "C"
+      alt: "A"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.01
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00100
+  AFR: 0.00080
+  EAS: 0.00090
+  SAS: 0.00080
+  AMR: 0.00100
+
+omim_id: "190070"
+description: "KRAS G12V - oncogenic driver mutation in colorectal and pancreatic cancer. VAF represents tumour fraction rather than foetal fraction"
+clinical_features:
+  - "Colorectal cancer"
+  - "Pancreatic cancer"
+  - "Resistance to anti-EGFR therapy"
+
+detection_rate: 0.95
+penetrance: 1.0

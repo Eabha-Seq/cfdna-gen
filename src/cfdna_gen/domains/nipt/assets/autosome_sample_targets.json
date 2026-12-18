@@ -1,0 +1,37 @@
+{
+  "description": "Autosome remaining-bin shares after assembly-gap drop, fit so bwa mem all-mapped fractions match Lun PRJNA215135 20 euploids. Formula: planned_tag * lun_eu / mapped_eu from 100k no-PCA seed=42 (2026-09-09). Sibling g3_100k_mapq30.json is the previous G3 pre-MAPQ file.",
+  "space": "autosome-normalized",
+  "fit": {
+    "aligner": "bwa mem",
+    "reference": "Ensembl GRCh38 primary, no chr prefix",
+    "n_fragments": 100000,
+    "use_coverage_pca": false,
+    "seed": 42,
+    "lun_euploid_n": 20,
+    "lun_chr21_mean": 0.016033853165055543
+  },
+  "autosomes": {
+    "1": 0.08789,
+    "2": 0.08581,
+    "3": 0.07085,
+    "4": 0.06799,
+    "5": 0.06564,
+    "6": 0.06034,
+    "7": 0.0561,
+    "8": 0.05166,
+    "9": 0.04481,
+    "10": 0.05013,
+    "11": 0.04803,
+    "12": 0.04715,
+    "13": 0.03387,
+    "14": 0.03213,
+    "15": 0.03067,
+    "16": 0.0327,
+    "17": 0.02949,
+    "18": 0.02892,
+    "19": 0.02007,
+    "20": 0.02471,
+    "21": 0.01629,
+    "22": 0.01475
+  }
+}

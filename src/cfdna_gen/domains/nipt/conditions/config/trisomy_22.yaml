@@ -1,0 +1,39 @@
+name: "Trisomy 22"
+category: "aneuploidy"
+karyotype: "47,XX,+22"
+default_fetal_sex: female
+affected_chromosome: "chr22"
+copy_number: 3
+sex_specific: false
+
+alterations:
+  - type: "chromosome_copy"
+    chromosome: "chr22"
+    copy_number: 3
+
+manifestations:
+  coverage_change: 0.5
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+  fragment_size_mean: 143
+  fragment_size_std: 12
+  gc_content_mean: 0.42
+  gc_content_std: 0.05
+  fetal_fraction_mean: 0.08
+  fetal_fraction_std: 0.03
+
+prevalence:
+  EUR: 0.000004  # 1 in 30000 ≈ 0.000033
+  AFR: 0.000004
+  EAS: 0.000004
+  SAS: 0.000004
+  AMR: 0.000004
+
+description: "Trisomy 22 - rare trisomy, poor prognosis"
+clinical_features:
+  - "Severe developmental abnormalities"
+  - "Multiple congenital anomalies"
+  - "Incompatible with prolonged survival"
+
+detection_rate: 0.85
+validation_study: "unknown"

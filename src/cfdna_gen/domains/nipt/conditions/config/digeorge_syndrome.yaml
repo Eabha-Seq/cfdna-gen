@@ -1,0 +1,60 @@
+name: "Deletion 22q11.2 (DiGeorge syndrome)"
+category: "microdeletion"
+deletion_region:
+  chromosome: "chr22"
+  start: 18924718
+  end: 21111383
+  genes: ["TBX1", "COMT", "DGCR2", "HIRA", "UFD1L", "CDC45", "CLDN5"]
+critical_region:
+  chromosome: "chr22"
+  start: 18924718
+  end: 21111383
+size_range: [1000000, 3500000]
+parent_of_origin: "either"
+
+# Variant: 3.0 Mb (LCR22A-D) — most common (~85-90% of cases)
+# GRCh38 unique sequence LCR22-A to LCR22-D. ClinGen ISCA-37446 chr22:18,924,718-21,111,383.
+variant_type: "A-D"
+variant_frequency: 0.87
+
+alterations:
+  - type: "deletion"
+    region:
+      chromosome: "chr22"
+      start: 18924718
+      end: 21111383
+
+manifestations:
+  coverage_change: -0.5
+  min_detectable_ff: 0.08
+  z_score_threshold: 3.0
+  fragment_size_mean: 143
+  fragment_size_std: 12
+  gc_content_mean: 0.42
+  gc_content_std: 0.05
+  fetal_fraction_mean: 0.11
+  fetal_fraction_std: 0.03
+
+prevalence:
+  EUR: 0.00025  # 1 in 4000
+  AFR: 0.00025
+  EAS: 0.00025
+  SAS: 0.00025
+  AMR: 0.00025
+
+description: "DiGeorge syndrome - 22q11.2 deletion syndrome (3.0 Mb A-D variant, most common)"
+clinical_features:
+  - "Heart defects (conotruncal anomalies)"
+  - "Hypocalcemia (hypoparathyroidism)"
+  - "Immune deficiency (thymic hypoplasia)"
+  - "Characteristic facial features"
+  - "Learning disabilities"
+  - "Velopharyngeal insufficiency"
+
+lcr_breakpoints:
+  proximal: "LCR22A (chr22:18,640,000-19,030,000)"
+  distal: "LCR22D (chr22:21,460,000-21,900,000)"
+  mechanism: "NAHR (non-allelic homologous recombination)"
+
+detection_rate: 0.90
+validation_study: "Gross et al. 2022, Genet Med"

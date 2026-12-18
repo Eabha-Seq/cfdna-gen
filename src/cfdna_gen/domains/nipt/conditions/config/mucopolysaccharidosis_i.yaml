@@ -1,0 +1,63 @@
+name: "Mucopolysaccharidosis I"
+category: "monogenic"
+gene: "IDUA"
+inheritance: "autosomal_recessive"
+
+common_variants:
+  - gene: "IDUA"
+    position: 991726
+    ref: "G"
+    alt: "A"
+    hgvs_c: "c.1205G>A"
+    hgvs_p: "p.Trp402X"
+    consequence: "stop_gained"
+    pathogenicity: "pathogenic"
+  
+  - gene: "IDUA"
+    position: 981630
+    ref: "C"
+    alt: "T"
+    hgvs_c: "c.208C>T"
+    hgvs_p: "p.Gln70X"
+    consequence: "stop_gained"
+    pathogenicity: "pathogenic"
+
+carrier_frequency:
+  EUR: 0.007
+  AFR: 0.003
+  EAS: 0.002
+  SAS: 0.004
+  AMR: 0.005
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "IDUA"
+      position: 991726
+      ref: "G"
+      alt: "A"
+      consequence: "stop_gained"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00005
+  AFR: 0.000009
+  EAS: 0.000004
+  SAS: 0.000016
+  AMR: 0.000025
+
+omim_id: "607014"
+description: "Hurler syndrome - alpha-L-iduronidase deficiency"
+clinical_features:
+  - "Coarse facial features"
+  - "Hepatosplenomegaly"
+  - "Corneal clouding"
+  - "Skeletal dysplasia"
+  - "Intellectual disability"
+
+detection_rate: 0.90
+penetrance: 1.0

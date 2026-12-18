@@ -1,0 +1,48 @@
+name: "Langer-Giedion syndrome"
+category: "microdeletion"
+
+deletion_region:
+  chromosome: "chr8"
+  start: 115400000
+  end: 120000000
+  genes: ["TRPS1", "EXT1"]
+
+critical_region:
+  chromosome: "chr8"
+  start: 115400000
+  end: 118200000
+  genes: ["TRPS1", "EXT1"]
+
+size_range: [2000000, 10000000]
+parent_of_origin: "either"
+
+alterations:
+  - type: "deletion"
+    region:
+      chromosome: "chr8"
+      start: 115400000
+      end: 120000000
+
+manifestations:
+  coverage_change: -0.5
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+
+prevalence:
+  EUR: 0.000001
+  AFR: 0.000001
+  EAS: 0.000001
+  SAS: 0.000001
+  AMR: 0.000001
+
+omim_id: "150230"
+description: "8q24 deletion including TRPS1 and EXT1 genes"
+clinical_features:
+  - "Multiple exostoses"
+  - "Intellectual disability"
+  - "Sparse scalp hair"
+  - "Bulbous nose"
+  - "Cone-shaped epiphyses"
+
+detection_rate: 0.93
+mosaicism_frequency: 0.01

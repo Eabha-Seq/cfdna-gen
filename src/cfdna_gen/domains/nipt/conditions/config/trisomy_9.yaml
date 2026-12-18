@@ -1,0 +1,39 @@
+name: "Trisomy 9"
+category: "aneuploidy"
+karyotype: "47,XX,+9"
+default_fetal_sex: female
+affected_chromosome: "chr9"
+copy_number: 3
+sex_specific: false
+
+alterations:
+  - type: "chromosome_copy"
+    chromosome: "chr9"
+    copy_number: 3
+
+manifestations:
+  coverage_change: 0.5
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+  fragment_size_mean: 143
+  fragment_size_std: 12
+  gc_content_mean: 0.42
+  gc_content_std: 0.05
+  fetal_fraction_mean: 0.08
+  fetal_fraction_std: 0.03
+
+prevalence:
+  EUR: 0.00001  # 1 in 50000 ≈ 0.00002
+  AFR: 0.00001
+  EAS: 0.00001
+  SAS: 0.00001
+  AMR: 0.00001
+
+description: "Trisomy 9 - rare trisomy"
+clinical_features:
+  - "Severe developmental abnormalities"
+  - "Multiple congenital anomalies"
+  - "Poor prognosis"
+
+detection_rate: 0.80
+validation_study: "unknown"

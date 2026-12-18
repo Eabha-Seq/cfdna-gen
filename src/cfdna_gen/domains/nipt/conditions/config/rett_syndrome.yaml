@@ -1,0 +1,56 @@
+name: "Rett syndrome"
+category: "monogenic"
+gene: "MECP2"
+inheritance: "x_linked_dominant"
+
+common_variants:
+  - gene: "MECP2"
+    position: 154030717
+    ref: "C"
+    alt: "T"
+    hgvs_c: "c.763C>T"
+    hgvs_p: "p.Arg255X"
+    consequence: "stop_gained"
+    pathogenicity: "pathogenic"
+  
+  - gene: "MECP2"
+    position: 154030684
+    ref: "C"
+    alt: "T"
+    hgvs_c: "c.730C>T"
+    hgvs_p: "p.Arg244X"
+    consequence: "stop_gained"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "MECP2"
+      position: 154030717
+      ref: "C"
+      alt: "T"
+      consequence: "stop_gained"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00010
+  AFR: 0.00008
+  EAS: 0.00006
+  SAS: 0.00008
+  AMR: 0.00010
+
+omim_id: "312750"
+description: "Rett syndrome - MECP2 mutations, primarily affects females"
+clinical_features:
+  - "Regression of skills"
+  - "Loss of speech"
+  - "Hand stereotypies"
+  - "Gait abnormalities"
+  - "Seizures"
+
+detection_rate: 0.95
+penetrance: 1.0

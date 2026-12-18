@@ -1,0 +1,48 @@
+name: "47,XYY"
+category: "aneuploidy"
+karyotype: "47,XYY"
+default_fetal_sex: male
+signal_note: "47,XYY versus 46,XY doubles Y and leaves X unchanged. On the diploid scale two Y copies are factor 1.0, not 2.0."
+affected_chromosome: "chrY"
+copy_number: 2
+sex_specific: true
+
+alterations:
+  - type: "chromosome_copy"
+    chromosome: "chrX"
+    copy_number: 1
+  - type: "chromosome_copy"
+    chromosome: "chrY"
+    copy_number: 2
+
+
+
+manifestations:
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+  fragment_size_mean: 143
+  fragment_size_std: 12
+  gc_content_mean: 0.42
+  gc_content_std: 0.05
+  fetal_fraction_mean: 0.11
+  fetal_fraction_std: 0.03
+
+prevalence:
+  EUR: 0.0010  # 1 in 1000
+  AFR: 0.0010
+  EAS: 0.0010
+  SAS: 0.0010
+  AMR: 0.0010
+
+omim_id: "400045"
+description: "XYY syndrome - extra Y chromosome in males"
+clinical_features:
+  - "Tall stature"
+  - "Learning disabilities"
+  - "Behavioral issues"
+  - "Fertile"
+  - "Normal male genitalia"
+
+detection_rate: 0.95
+mosaicism_frequency: 0.05
+validation_study: "Hudecova et al. (2014) DOI 10.1371/journal.pone.0088484"

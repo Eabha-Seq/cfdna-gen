@@ -1,0 +1,45 @@
+name: "BRAF V600E"
+category: "monogenic"
+gene: "BRAF"
+inheritance: "de_novo"
+
+common_variants:
+  - gene: "BRAF"
+    position: 140753336
+    ref: "A"
+    alt: "T"
+    hgvs_p: "p.Val600Glu"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "BRAF"
+      position: 140753336
+      ref: "A"
+      alt: "T"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.01
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00100
+  AFR: 0.00080
+  EAS: 0.00090
+  SAS: 0.00080
+  AMR: 0.00100
+
+omim_id: "164757"
+description: "BRAF V600E - activating mutation in melanoma and other cancers. VAF represents tumour fraction rather than foetal fraction"
+clinical_features:
+  - "Melanoma"
+  - "Sensitivity to BRAF inhibitors (vemurafenib, dabrafenib)"
+  - "Colorectal cancer"
+  - "Thyroid cancer"
+
+detection_rate: 0.95
+penetrance: 1.0

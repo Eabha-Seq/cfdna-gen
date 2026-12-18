@@ -1,0 +1,65 @@
+name: "Autosomal Recessive Polycystic Kidney Disease"
+category: "monogenic"
+gene: "PKHD1"
+inheritance: "autosomal_recessive"
+
+common_variants:
+  - gene: "PKHD1"
+    position: 50894466
+    ref: "C"
+    alt: "T"
+    hgvs_c: "c.10036C>T"
+    hgvs_p: "p.Arg3346Cys"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+  
+  - gene: "PKHD1"
+    position: 50877237
+    ref: "T"
+    alt: "C"
+    hgvs_c: "c.107C>T"
+    hgvs_p: "p.Thr36Met"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+carrier_frequency:
+  EUR: 0.015
+  AFR: 0.010
+  EAS: 0.008
+  SAS: 0.012
+  AMR: 0.014
+
+compound_heterozygote_frequency: 0.30
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "PKHD1"
+      position: 50894466
+      ref: "C"
+      alt: "T"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.000225
+  AFR: 0.000100
+  EAS: 0.000064
+  SAS: 0.000144
+  AMR: 0.000196
+
+omim_id: "263200"
+description: "ARPKD - fibrocystin/polyductin deficiency"
+clinical_features:
+  - "Bilateral renal cysts"
+  - "Congenital hepatic fibrosis"
+  - "Portal hypertension"
+  - "Pulmonary hypoplasia"
+  - "Potter sequence"
+
+detection_rate: 0.85
+penetrance: 1.0

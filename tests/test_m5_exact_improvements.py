@@ -626,11 +626,12 @@ def test_antithetic_pairs_and_recenter_smoke() -> None:
     prof = FragmentomicsProfile.default_biophysical("nextseq_se75", read_length=75, paired=False)
     prof.theta = np.zeros_like(prof.theta)
     prof.e2_cap = 0.0
-    prof.comp_gc_min = 0
-    prof.comp_gc_max = 47
+    prof.comp_gc_min = 12
+    prof.comp_gc_max = 38
     prof.comp_cpg_max = 6
+    n_gc = prof.comp_gc_max - prof.comp_gc_min + 1
     prof.end7_weights = np.ones(N_END7, dtype=np.float64)
-    prof.comp_gc_cpg_weights = np.ones((48, 7), dtype=np.float64)
+    prof.comp_gc_cpg_weights = np.ones((n_gc, 7), dtype=np.float64)
     prof.flank_log_weights = np.zeros((75, 4), dtype=np.float64)
     prof.interior_kmer4_log_weights = np.zeros(256, dtype=np.float64)
     prof.hp_log_weights = np.zeros(2, dtype=np.float64)
@@ -647,9 +648,9 @@ def test_antithetic_pairs_and_recenter_smoke() -> None:
 
     base_x50 = rng.integers(0, 4, size=(20_000, 50), dtype=np.uint8)
     base_w = np.full(len(base_x50), 1.0 / len(base_x50), dtype=np.float64)
-    gb0 = np.clip(((base_x50 == 1) | (base_x50 == 2)).sum(axis=1), 0, 47)
+    gb0 = np.clip(((base_x50 == 1) | (base_x50 == 2)).sum(axis=1) - prof.comp_gc_min, 0, n_gc - 1)
     cb0 = np.minimum(((base_x50[:, :-1] == 1) & (base_x50[:, 1:] == 2)).sum(axis=1), 6)
-    base_comp = np.bincount(gb0 * 7 + cb0, minlength=48 * 7).reshape(48, 7).astype(np.float64) / len(base_x50)
+    base_comp = np.bincount(gb0 * 7 + cb0, minlength=n_gc * 7).reshape(n_gc, 7).astype(np.float64) / len(base_x50)
     base_feat = feature_vector_from_counts(compute_feature_counts_np(base_x50, k=50))
 
     n_tr = 20
@@ -661,7 +662,7 @@ def test_antithetic_pairs_and_recenter_smoke() -> None:
         train_feat[i, 0:256] = e4_v / float(e4_v.sum())
         k4_v = np.maximum(base_feat[507:763] * np.exp(0.01 * math.cos(2.0 * ang) * np.sin(np.arange(256) * 0.3)), 1e-9)
         train_feat[i, 507:763] = k4_v / float(k4_v.sum())
-        w_c = base_comp * np.exp(0.015 * math.sin(2.0 * ang) * (np.arange(48)[:, None] - 25.0))
+        w_c = base_comp * np.exp(0.015 * math.sin(2.0 * ang) * (np.arange(n_gc)[:, None] - (25.0 - prof.comp_gc_min)))
         train_comp[i] = w_c / float(w_c.sum())
     tr_qc = {
         "dup_mean": prof.dup_mean * np.exp(0.15 * np.sin(np.linspace(0, 2 * math.pi, n_tr))),
@@ -688,6 +689,7 @@ def test_antithetic_pairs_and_recenter_smoke() -> None:
         fit_seq_resid=True,
         fit_gmm_components=2,
         gmm_covariance_type="tied",
+        r_clip=1.5,
         n_jensen_pairs=32,
         n_jensen_iters=16,
         n_jensen_reads=20_000,
@@ -721,6 +723,7 @@ def test_antithetic_pairs_and_recenter_smoke() -> None:
     )
     assert int(out_ov["n_unscored_reads"]) == 0
 
+    prof_fit.max_rejection_loops = 2000
     rec_res = recenter_physical_latents_full_engine(
         prof_fit,
         base_feat,

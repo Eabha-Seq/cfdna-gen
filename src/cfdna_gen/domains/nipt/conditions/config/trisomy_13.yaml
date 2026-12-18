@@ -1,0 +1,43 @@
+name: "Trisomy 13"
+category: "aneuploidy"
+karyotype: "47,XX,+13"
+default_fetal_sex: female
+affected_chromosome: "chr13"
+copy_number: 3
+sex_specific: false
+
+alterations:
+  - type: "chromosome_copy"
+    chromosome: "chr13"
+    copy_number: 3
+
+manifestations:
+  coverage_change: 0.5
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+  fragment_size_mean: 143
+  fragment_size_std: 12
+  gc_content_mean: 0.42
+  gc_content_std: 0.05
+  fetal_fraction_mean: 0.09
+  fetal_fraction_std: 0.03
+
+prevalence:
+  EUR: 0.000025  # 1 in 16000 ≈ 0.0000625, but using conservative estimate
+  AFR: 0.000025
+  EAS: 0.000025
+  SAS: 0.000025
+  AMR: 0.000025
+
+omim_id: "601162"
+description: "Patau syndrome - severe congenital abnormalities"
+clinical_features:
+  - "Holoprosencephaly"
+  - "Polydactyly"
+  - "Cleft lip/palate"
+  - "Microcephaly"
+  - "Severe intellectual disability"
+
+detection_rate: 0.96
+mosaicism_frequency: 0.20
+validation_study: "Ma et al. (2021) DOI 10.1186/s13059-021-02296-1"

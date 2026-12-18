@@ -1,0 +1,44 @@
+name: "16p12.2 deletion syndrome"
+category: "microdeletion"
+deletion_region:
+  chromosome: "chr16"
+  start: 21937124
+  end: 22419483
+  genes: ["CDR2", "EEF2K"]
+size_range: [400000, 600000]
+parent_of_origin: "either"
+
+alterations:
+  - type: "deletion"
+    region:
+      chromosome: "chr16"
+      start: 21937124
+      end: 22419483
+
+manifestations:
+  coverage_change: -0.5
+  min_detectable_ff: 0.08
+  z_score_threshold: 3.0
+  fragment_size_mean: 143
+  fragment_size_std: 12
+  gc_content_mean: 0.42
+  gc_content_std: 0.05
+  fetal_fraction_mean: 0.11
+  fetal_fraction_std: 0.03
+
+prevalence:
+  EUR: 0.00001
+  AFR: 0.00001
+  EAS: 0.00001
+  SAS: 0.00001
+  AMR: 0.00001
+
+description: "16p12.2 deletion syndrome (OMIM 136570)"
+clinical_features:
+  - "Intellectual disability"
+  - "Developmental delay"
+  - "Feeding difficulties"
+  - "Seizures"
+
+detection_rate: 0.90
+validation_study: "unknown"

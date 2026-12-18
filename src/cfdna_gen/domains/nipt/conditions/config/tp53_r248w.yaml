@@ -1,0 +1,45 @@
+name: "TP53 R248W"
+category: "monogenic"
+gene: "TP53"
+inheritance: "de_novo"
+
+common_variants:
+  - gene: "TP53"
+    position: 7673803
+    ref: "G"
+    alt: "A"
+    hgvs_p: "p.Arg248Trp"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "TP53"
+      position: 7673803
+      ref: "G"
+      alt: "A"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.01
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00100
+  AFR: 0.00080
+  EAS: 0.00090
+  SAS: 0.00080
+  AMR: 0.00100
+
+omim_id: "191170"
+description: "TP53 R248W - contact mutation in DNA-binding domain, pan-cancer hotspot. VAF represents tumour fraction rather than foetal fraction"
+clinical_features:
+  - "Pan-cancer hotspot mutation"
+  - "Loss of tumour suppressor function"
+  - "Gain-of-function oncogenic properties"
+  - "Associated with Li-Fraumeni syndrome (germline)"
+
+detection_rate: 0.95
+penetrance: 1.0

@@ -1,0 +1,45 @@
+name: "Noonan syndrome (RAF1)"
+category: "monogenic"
+gene: "RAF1"
+inheritance: "autosomal_dominant"
+
+common_variants:
+  - gene: "RAF1"
+    position: 12625100
+    ref: "C"
+    alt: "T"
+    hgvs_p: "p.Ser257Leu"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "RAF1"
+      position: 12625100
+      ref: "C"
+      alt: "T"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00004
+  AFR: 0.00003
+  EAS: 0.00002
+  SAS: 0.00003
+  AMR: 0.00004
+
+omim_id: "611553"
+description: "Noonan syndrome (RAF1) - RASopathy with hypertrophic cardiomyopathy"
+clinical_features:
+  - "Hypertrophic cardiomyopathy"
+  - "Short stature"
+  - "Characteristic facial features"
+  - "Lentigines"
+
+detection_rate: 0.80
+penetrance: 1.0

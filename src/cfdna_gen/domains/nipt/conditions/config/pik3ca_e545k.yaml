@@ -1,0 +1,44 @@
+name: "PIK3CA E545K"
+category: "monogenic"
+gene: "PIK3CA"
+inheritance: "de_novo"
+
+common_variants:
+  - gene: "PIK3CA"
+    position: 179218294
+    ref: "G"
+    alt: "A"
+    hgvs_p: "p.Glu545Lys"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "PIK3CA"
+      position: 179218294
+      ref: "G"
+      alt: "A"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.01
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00100
+  AFR: 0.00080
+  EAS: 0.00090
+  SAS: 0.00080
+  AMR: 0.00100
+
+omim_id: "171834"
+description: "PIK3CA E545K - activating helical domain mutation in breast cancer. VAF represents tumour fraction rather than foetal fraction"
+clinical_features:
+  - "Breast cancer"
+  - "Sensitivity to PI3K inhibitors (alpelisib)"
+  - "Endometrial cancer"
+
+detection_rate: 0.95
+penetrance: 1.0

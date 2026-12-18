@@ -1,0 +1,44 @@
+name: "Osteogenesis imperfecta (COL1A2)"
+category: "monogenic"
+gene: "COL1A2"
+inheritance: "autosomal_dominant"
+
+common_variants:
+  - gene: "COL1A2"
+    position: 94413081
+    ref: "T"
+    alt: "C"
+    consequence: "splice_donor_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "COL1A2"
+      position: 94413081
+      ref: "T"
+      alt: "C"
+      consequence: "splice_donor_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00004
+  AFR: 0.00003
+  EAS: 0.00002
+  SAS: 0.00003
+  AMR: 0.00004
+
+omim_id: "166210"
+description: "Osteogenesis imperfecta (COL1A2) - collagen type I deficiency"
+clinical_features:
+  - "Bone fragility"
+  - "Variable severity"
+  - "Blue sclerae"
+  - "Short stature"
+
+detection_rate: 0.95
+penetrance: 1.0

@@ -1,0 +1,55 @@
+name: "Tuberous sclerosis"
+category: "monogenic"
+gene: "TSC2"
+inheritance: "autosomal_dominant"
+
+common_variants:
+  - gene: "TSC2"
+    position: 2098067
+    ref: "C"
+    alt: "T"
+    hgvs_c: "c.1832C>T"
+    hgvs_p: "p.Arg611Trp"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+  
+  - gene: "TSC2"
+    position: 2105277
+    ref: "ACAG"
+    alt: ""
+    hgvs_c: "c.2074_2077del"
+    consequence: "frameshift_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "TSC2"
+      position: 2098067
+      ref: "C"
+      alt: "T"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00010
+  AFR: 0.00008
+  EAS: 0.00006
+  SAS: 0.00008
+  AMR: 0.00010
+
+omim_id: "191100"
+description: "Tuberous sclerosis - TSC1 or TSC2 mutations"
+clinical_features:
+  - "Cortical tubers"
+  - "Subependymal nodules"
+  - "Facial angiofibromas"
+  - "Cardiac rhabdomyomas"
+  - "Renal angiomyolipomas"
+
+detection_rate: 0.85
+penetrance: 0.95

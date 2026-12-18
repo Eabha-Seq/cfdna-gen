@@ -1,0 +1,44 @@
+name: "22q11.2 duplication syndrome"
+category: "microduplication"
+duplication_region:
+  chromosome: "chr22"
+  start: 18924718
+  end: 21111383
+  genes: ["TBX1", "COMT"]
+size_range: [1500000, 3000000]
+
+alterations:
+  - type: "duplication"
+    region:
+      chromosome: "chr22"
+      start: 18924718
+      end: 21111383
+
+manifestations:
+  coverage_change: 0.5
+  min_detectable_ff: 0.08
+  z_score_threshold: 3.0
+  fragment_size_mean: 143
+  fragment_size_std: 12
+  gc_content_mean: 0.42
+  gc_content_std: 0.05
+  fetal_fraction_mean: 0.11
+  fetal_fraction_std: 0.03
+
+prevalence:
+  EUR: 0.00001
+  AFR: 0.00001
+  EAS: 0.00001
+  SAS: 0.00001
+  AMR: 0.00001
+
+omim_id: "608363"
+description: "22q11.2 duplication syndrome - reciprocal duplication of the DiGeorge/VCFS region"
+clinical_features:
+  - "Variable expressivity"
+  - "Learning difficulties"
+  - "Heart defects (less severe than deletion)"
+  - "Growth delay"
+
+detection_rate: 0.85
+validation_study: "unknown"

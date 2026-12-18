@@ -1,0 +1,54 @@
+name: "Fragile X syndrome"
+category: "repeat_expansion"
+depth_detectable: false
+signal_note: "The CGG repeat is injected. FMR1 methylation is not modelled, and read depth is unchanged."
+gene: "FMR1"
+
+repeat_specification:
+  gene: "FMR1"
+  repeat_unit: "CGG"
+  normal_range: [5, 44]
+  pathogenic_threshold: 200
+  position: 147912050
+
+anticipation: true
+maternal_expansion_bias: 1.8
+paternal_expansion_bias: 1.0
+
+alterations:
+  - type: "repeat"
+    repeat:
+      gene: "FMR1"
+      repeat_unit: "CGG"
+      normal_range: [5, 44]
+      pathogenic_threshold: 200
+      position: 147912050
+  - type: "methylation"
+    region:
+      chromosome: "chrX"
+      start: 147911900
+      end: 147912100
+    methylation_level: 1.0
+
+manifestations:
+  min_detectable_ff: 0.04
+  methylation_change: 0.8
+
+prevalence:
+  EUR: 0.00025
+  AFR: 0.00020
+  EAS: 0.00015
+  SAS: 0.00020
+  AMR: 0.00025
+
+omim_id: "300624"
+description: "Fragile X syndrome - CGG repeat expansion in FMR1 promoter"
+clinical_features:
+  - "Intellectual disability"
+  - "Autism spectrum behaviors"
+  - "Macroorchidism"
+  - "Long face with prominent ears"
+  - "Joint hyperlaxity"
+
+detection_rate: 0.95
+mosaicism_frequency: 0.15

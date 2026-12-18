@@ -1,0 +1,48 @@
+name: "Jacobsen syndrome"
+category: "microdeletion"
+
+deletion_region:
+  chromosome: "chr11"
+  start: 114000000
+  end: 135000000
+  genes: ["FLI1", "ETS1", "JAM3", "CBL"]
+
+critical_region:
+  chromosome: "chr11"
+  start: 130000000
+  end: 135000000
+  genes: ["FLI1", "ETS1"]
+
+size_range: [5000000, 22000000]
+parent_of_origin: "either"
+
+alterations:
+  - type: "deletion"
+    region:
+      chromosome: "chr11"
+      start: 114000000
+      end: 135000000
+
+manifestations:
+  coverage_change: -0.5
+  min_detectable_ff: 0.04
+  z_score_threshold: 3.0
+
+prevalence:
+  EUR: 0.00001
+  AFR: 0.00001
+  EAS: 0.00001
+  SAS: 0.00001
+  AMR: 0.00001
+
+omim_id: "147791"
+description: "11q- syndrome - terminal deletion of chromosome 11q"
+clinical_features:
+  - "Paris-Trousseau syndrome"
+  - "Intellectual disability"
+  - "Congenital heart defects"
+  - "Distinctive facial features"
+  - "Thrombocytopenia"
+
+detection_rate: 0.94
+mosaicism_frequency: 0.02

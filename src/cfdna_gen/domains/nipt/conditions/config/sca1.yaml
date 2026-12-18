@@ -1,0 +1,45 @@
+name: "Spinocerebellar Ataxia Type 1"
+category: "repeat_expansion"
+depth_detectable: false
+signal_note: "The CAG repeat is injected. Read depth is unchanged."
+
+repeat_specification:
+  gene: "ATXN1"
+  repeat_unit: "CAG"
+  normal_range: [6, 44]
+  pathogenic_threshold: 39
+  position: 16327633
+
+anticipation: true
+maternal_expansion_bias: 1.0
+paternal_expansion_bias: 1.3
+
+alterations:
+  - type: "repeat"
+    repeat:
+      gene: "ATXN1"
+      repeat_unit: "CAG"
+      normal_range: [6, 44]
+      pathogenic_threshold: 39
+      position: 16327633
+
+manifestations:
+  min_detectable_ff: 0.04
+
+prevalence:
+  EUR: 0.00005
+  AFR: 0.00003
+  EAS: 0.00002
+  SAS: 0.00003
+  AMR: 0.00005
+
+omim_id: "164400"
+description: "Spinocerebellar ataxia type 1 - CAG repeat expansion in ATXN1"
+clinical_features:
+  - "Progressive ataxia"
+  - "Dysarthria"
+  - "Dysphagia"
+  - "Cognitive decline"
+
+detection_rate: 0.90
+penetrance: 0.95

@@ -1,0 +1,45 @@
+name: "Cardiofaciocutaneous syndrome"
+category: "monogenic"
+gene: "BRAF"
+inheritance: "de_novo"
+
+common_variants:
+  - gene: "BRAF"
+    position: 140801412
+    ref: "T"
+    alt: "C"
+    hgvs_p: "p.Gln257Arg"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "BRAF"
+      position: 140801412
+      ref: "T"
+      alt: "C"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00004
+  AFR: 0.00003
+  EAS: 0.00002
+  SAS: 0.00003
+  AMR: 0.00004
+
+omim_id: "115150"
+description: "Cardiofaciocutaneous syndrome - BRAF de novo mutation"
+clinical_features:
+  - "Cardiac defects"
+  - "Characteristic facial features"
+  - "Ectodermal abnormalities"
+  - "Intellectual disability"
+
+detection_rate: 0.95
+penetrance: 1.0

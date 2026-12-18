@@ -1,0 +1,45 @@
+name: "15q11.2 BP1-BP2 deletion (Burnside-Butler syndrome)"
+category: "microdeletion"
+deletion_region:
+  chromosome: "chr15"
+  start: 22782170
+  end: 23040134
+  genes: ["NIPA1", "NIPA2", "CYFIP1"]
+size_range: [200000, 500000]
+parent_of_origin: "either"
+
+alterations:
+  - type: "deletion"
+    region:
+      chromosome: "chr15"
+      start: 22782170
+      end: 23040134
+
+manifestations:
+  coverage_change: -0.5
+  min_detectable_ff: 0.08
+  z_score_threshold: 3.0
+  fragment_size_mean: 143
+  fragment_size_std: 12
+  gc_content_mean: 0.42
+  gc_content_std: 0.05
+  fetal_fraction_mean: 0.11
+  fetal_fraction_std: 0.03
+
+prevalence:
+  EUR: 0.00001
+  AFR: 0.00001
+  EAS: 0.00001
+  SAS: 0.00001
+  AMR: 0.00001
+
+omim_id: "615656"
+description: "15q11.2 BP1-BP2 microdeletion (Burnside-Butler syndrome) - small deletion between breakpoints 1 and 2 on chromosome 15"
+clinical_features:
+  - "Developmental delay"
+  - "Speech delay"
+  - "Behavioral abnormalities"
+  - "Variable penetrance"
+
+detection_rate: 0.85
+validation_study: "unknown"

@@ -1,0 +1,45 @@
+name: "Noonan syndrome (KRAS)"
+category: "monogenic"
+gene: "KRAS"
+inheritance: "de_novo"
+
+common_variants:
+  - gene: "KRAS"
+    position: 25245350
+    ref: "C"
+    alt: "A"
+    hgvs_p: "p.Gly12Cys"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "KRAS"
+      position: 25245350
+      ref: "C"
+      alt: "A"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  min_detectable_ff: 0.04
+  variant_allele_frequency: 0.5
+
+prevalence:
+  EUR: 0.00004
+  AFR: 0.00003
+  EAS: 0.00002
+  SAS: 0.00003
+  AMR: 0.00004
+
+omim_id: "609942"
+description: "Noonan syndrome (KRAS) - RASopathy with de novo KRAS mutation"
+clinical_features:
+  - "Short stature"
+  - "Congenital heart defects"
+  - "Characteristic facial features"
+  - "Bleeding diathesis"
+
+detection_rate: 0.80
+penetrance: 1.0

@@ -1,0 +1,46 @@
+name: "Alagille Syndrome"
+category: "monogenic"
+gene: "JAG1"
+inheritance: "autosomal_dominant"
+
+common_variants:
+  - gene: "JAG1"
+    position: 10637684
+    ref: "C"
+    alt: "T"
+    hgvs_p: "p.Cys1085Tyr"
+    consequence: "missense_variant"
+    pathogenicity: "pathogenic"
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "JAG1"
+      position: 10637684
+      ref: "C"
+      alt: "T"
+      consequence: "missense_variant"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  variant_allele_frequency: 0.5
+  min_detectable_ff: 0.04
+
+prevalence:
+  EUR: 0.00005
+  AFR: 0.00003
+  EAS: 0.00002
+  SAS: 0.00003
+  AMR: 0.00005
+
+omim_id: "118450"
+description: "Alagille syndrome - JAG1 mutation affecting Notch signaling pathway"
+clinical_features:
+  - "Bile duct paucity"
+  - "Cardiac defects"
+  - "Butterfly vertebrae"
+  - "Characteristic facial features"
+  - "Posterior embryotoxon"
+
+detection_rate: 0.90
+penetrance: 1.0

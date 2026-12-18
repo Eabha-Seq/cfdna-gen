@@ -1,0 +1,74 @@
+name: "Cystic Fibrosis"
+category: "monogenic"
+gene: "CFTR"
+inheritance: "autosomal_recessive"
+
+common_variants:
+  - gene: "CFTR"
+    position: 117559592
+    ref: "CTT"
+    alt: ""
+    hgvs_c: "c.1521_1523del"
+    hgvs_p: "p.Phe508del"
+    consequence: "inframe_deletion"
+    pathogenicity: "pathogenic"
+  
+  - gene: "CFTR"
+    position: 117548795
+    ref: "G"
+    alt: "A"
+    hgvs_c: "c.1624G>T"
+    hgvs_p: "p.Gly542X"
+    consequence: "stop_gained"
+    pathogenicity: "pathogenic"
+  
+  - gene: "CFTR"
+    position: 117559590
+    ref: "G"
+    alt: "T"
+    hgvs_c: "c.3846G>A"
+    hgvs_p: "p.Trp1282X"
+    consequence: "stop_gained"
+    pathogenicity: "pathogenic"
+
+carrier_frequency:
+  EUR: 0.025  # 1 in 40
+  AFR: 0.014  # 1 in 70
+  EAS: 0.005  # 1 in 200
+  SAS: 0.020  # 1 in 50
+  AMR: 0.022  # 1 in 45
+
+compound_heterozygote_frequency: 0.15
+penetrance: 1.0
+
+alterations:
+  - type: "snv"
+    variant:
+      gene: "CFTR"
+      position: 117559592
+      ref: "CTT"
+      alt: ""
+      consequence: "inframe_deletion"
+      pathogenicity: "pathogenic"
+
+manifestations:
+  variant_allele_frequency: 0.5  # For heterozygous carrier
+  min_detectable_ff: 0.04
+
+prevalence:
+  EUR: 0.000625  # 1 in 1600
+  AFR: 0.000050  # 1 in 20000
+  EAS: 0.000006  # 1 in 160000
+  SAS: 0.000400  # 1 in 2500
+  AMR: 0.000484  # 1 in 2066
+
+omim_id: "219700"
+description: "Cystic fibrosis - most common lethal autosomal recessive disorder in Europeans"
+clinical_features:
+  - "Progressive lung disease"
+  - "Pancreatic insufficiency"
+  - "Male infertility"
+  - "Elevated sweat chloride"
+  - "Meconium ileus in newborns"
+
+detection_rate: 0.95

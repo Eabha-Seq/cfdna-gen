@@ -1,0 +1,880 @@
+{
+  "schema_version": "cfdna.bench.mrd.results.v1",
+  "benchmark_version": "1.0.0",
+  "run_mode": "smoke",
+  "evaluated_at_utc": "2026-12-18T12:53:02Z",
+  "plan_rng_seed": 20261218,
+  "counts": {
+    "total_samples": 12,
+    "test_total": 12,
+    "mrd_negative_total": 4,
+    "mrd_positive_total": 8,
+    "arm_neg_clean": 2,
+    "arm_neg_chip_confounder": 2,
+    "arm_mrd_vaf_100": 2,
+    "arm_mrd_vaf_010": 2,
+    "arm_mrd_vaf_005": 2,
+    "arm_mrd_vaf_001": 2
+  },
+  "leak_check_summary": {
+    "samples_checked": 12,
+    "samples_passed": 12,
+    "blinded_dir_passed": true,
+    "blinded_dir_errors": [],
+    "sample_failures": [],
+    "all_passed": true
+  },
+  "checksum_verification": {
+    "ok": true,
+    "checked_digests": 60,
+    "matched_digests": 60,
+    "skipped_planned_samples": 0,
+    "mismatches": []
+  },
+  "determinism_check": {
+    "sample_id": "MB1-0001",
+    "seed": 547867403,
+    "n_fragments": 2000,
+    "byte_identical": true,
+    "run1": {
+      "r1_sha256": "122296a10cca45b31e38b401ce01031a4da8d356c6c9bfd717422b88214a04c1",
+      "r2_sha256": "5f3e149629a7bad1ea9fe2c328d69f04ce9695950fa6ae618629c5c6dec929d9",
+      "r1_content_sha256": "ad59e63b9f7f0b3ebdfec5bf9ec673f714ef6910b895027314977caa37115c6b",
+      "r2_content_sha256": "a782924e24b7edb095c2bcadda2839de481b06ae88c454b0bd42122ce984d274"
+    },
+    "run2": {
+      "r1_sha256": "122296a10cca45b31e38b401ce01031a4da8d356c6c9bfd717422b88214a04c1",
+      "r2_sha256": "5f3e149629a7bad1ea9fe2c328d69f04ce9695950fa6ae618629c5c6dec929d9",
+      "r1_content_sha256": "ad59e63b9f7f0b3ebdfec5bf9ec673f714ef6910b895027314977caa37115c6b",
+      "r2_content_sha256": "a782924e24b7edb095c2bcadda2839de481b06ae88c454b0bd42122ce984d274"
+    },
+    "backend": "cpu"
+  },
+  "dataset_qc": {
+    "n_samples": 12,
+    "fragment_length_separation": {
+      "normal_hematopoietic_mean_bp": {
+        "mean": 171.1567,
+        "sd": 0.1723,
+        "median": 171.115,
+        "min": 170.96,
+        "max": 171.48
+      },
+      "tumor_ctdna_mean_bp": {
+        "mean": 146.4775,
+        "sd": 7.8534,
+        "median": 147.785,
+        "min": 132.5,
+        "max": 160.23
+      },
+      "chip_hematopoietic_mean_bp": {
+        "mean": 170.3,
+        "sd": 0.7778,
+        "median": 170.3,
+        "min": 169.75,
+        "max": 170.85
+      },
+      "normal_frac_lt_150bp": {
+        "mean": 0.1546,
+        "sd": 0.0026,
+        "median": 0.1545,
+        "min": 0.1494,
+        "max": 0.1587
+      },
+      "tumor_frac_lt_150bp": {
+        "mean": 0.6248,
+        "sd": 0.1181,
+        "median": 0.5911,
+        "min": 0.4545,
+        "max": 0.7727
+      },
+      "chip_frac_lt_150bp": {
+        "mean": 0.1741,
+        "sd": 0.0105,
+        "median": 0.1741,
+        "min": 0.1667,
+        "max": 0.1815
+      },
+      "tumor_vs_normal_shortening_bp": 24.68,
+      "chip_vs_normal_delta_bp": -0.86,
+      "tumor_vs_chip_shortening_bp": 23.82
+    },
+    "duplex_umi": {
+      "duplex_recovery_rate": {
+        "mean": 0.5619,
+        "sd": 0.0039,
+        "median": 0.5615,
+        "min": 0.5536,
+        "max": 0.5682
+      },
+      "mean_family_size": {
+        "mean": 5.2412,
+        "sd": 0.0257,
+        "median": 5.2477,
+        "min": 5.2034,
+        "max": 5.2779
+      }
+    },
+    "pre_pcr_damage": {
+      "deam_end_enrichment": {
+        "mean": 8.343,
+        "sd": 1.0487,
+        "median": 8.5054,
+        "min": 6.2012,
+        "max": 10.2407
+      }
+    }
+  },
+  "callers": {
+    "duplex_consensus_baseline": {
+      "caller": "duplex_consensus_baseline",
+      "caller_version": "1.0.0",
+      "status": "completed",
+      "call_rule": "mrd_bench_v1_duplex_chip_aware",
+      "input_source": "blinded_fastq_duplex_umi",
+      "parameters": {
+        "umi_length": 4,
+        "spacer_length": 2,
+        "min_strand_reads": 1,
+        "min_dcs_alt": 1,
+        "min_dcs_depth": 10,
+        "n_candidate_loci": 14,
+        "canonical_chip_genes": [
+          "ASXL1",
+          "DNMT3A",
+          "JAK2",
+          "PPM1D",
+          "TET2"
+        ],
+        "shared_tumor_chip_genes": [
+          "TP53"
+        ]
+      },
+      "generated_at_utc": "2026-12-18T12:53:02Z",
+      "notes": [
+        "Strictly label-blind duplex consensus caller: consumes ONLY blinded R1/R2 FASTQs and panel reference.",
+        "Groups paired inline UMIs (fgbio --strategy=Paired semantics) into SSCS (AB/BA) and DCS families.",
+        "Rejects CHIP confounders using canonical CHIP gene classification + duplex fragment-length discrimination."
+      ],
+      "n_samples": 12,
+      "sample_level": {
+        "overall_specificity": 1.0,
+        "overall_specificity_ci95": [
+          0.3976353643835253,
+          1.0
+        ],
+        "neg_clean_specificity": 1.0,
+        "neg_clean_specificity_ci95": [
+          0.15811388300841897,
+          1.0
+        ],
+        "overall_sensitivity": 1.0,
+        "overall_sensitivity_ci95": [
+          0.6305833524471807,
+          1.0
+        ],
+        "n_neg_total": 4,
+        "n_neg_correct": 4,
+        "n_pos_total": 8,
+        "n_pos_correct": 8
+      },
+      "variant_level": {
+        "total_target_variants": 64,
+        "total_present_variants": 33,
+        "total_tp_all": 28,
+        "total_tp_present": 28,
+        "sensitivity_all": 0.4375,
+        "sensitivity_all_ci95": [
+          0.31373475354849606,
+          0.5672410999335402
+        ],
+        "sensitivity_present": 0.8484848484848485,
+        "sensitivity_present_ci95": [
+          0.6810101802895636,
+          0.9489113006439188
+        ]
+      },
+      "chip_confounder_metrics": {
+        "n_chip_samples": 2,
+        "sample_false_positives": 0,
+        "sample_fp_rate": 0.0,
+        "sample_fp_rate_ci95": [
+          0.0,
+          0.841886116991581
+        ],
+        "n_chip_variants_present": 12,
+        "variant_false_positives": 0,
+        "variant_fp_rate": 0.0,
+        "variant_fp_rate_ci95": [
+          0.0,
+          0.2646484693970512
+        ],
+        "rejected_by_chip_gene_filter": 10,
+        "rejected_by_chip_length_filter": 2
+      },
+      "background_error": {
+        "all_samples": {
+          "raw_mismatches": 27420,
+          "raw_bases": 20217084,
+          "raw_error_rate": 0.0013562786799520643,
+          "sscs_mismatches": 18021,
+          "sscs_bases": 56502307,
+          "sscs_error_rate": 0.0003189427291880312,
+          "dcs_mismatches": 83,
+          "dcs_bases": 20302067,
+          "dcs_error_rate": 4.088253673874685e-06,
+          "raw_to_dcs_suppression_x": 331.75,
+          "sscs_to_dcs_suppression_x": 78.01,
+          "sscs_oxog_rate": 0.0003656821799818932,
+          "dcs_oxog_rate": 1.6227714711211589e-06,
+          "sscs_deam_end_rate": 0.0015291527340811632,
+          "sscs_deam_interior_rate": 0.0002608331243892261,
+          "sscs_deam_end_enrichment_x": 5.86,
+          "dcs_deam_end_rate": 5.743627445349385e-06
+        },
+        "neg_clean_only": {
+          "raw_mismatches": 4385,
+          "raw_bases": 3371182,
+          "raw_error_rate": 0.0013007307229333806,
+          "sscs_mismatches": 3061,
+          "sscs_bases": 9452889,
+          "sscs_error_rate": 0.0003238163486316194,
+          "dcs_mismatches": 9,
+          "dcs_bases": 3413322,
+          "dcs_error_rate": 2.636727504759293e-06,
+          "raw_to_dcs_suppression_x": 493.31,
+          "sscs_to_dcs_suppression_x": 122.81,
+          "sscs_oxog_rate": 0.00037638586919993606,
+          "dcs_oxog_rate": 2.066975518741956e-06,
+          "sscs_deam_end_rate": 0.001522967329894375,
+          "sscs_deam_interior_rate": 0.0002594401810362994,
+          "sscs_deam_end_enrichment_x": 5.87,
+          "dcs_deam_end_rate": 0.0
+        }
+      },
+      "caller_fragment_length_separation": {
+        "somatic_alt_mean_bp": 148.7971,
+        "somatic_ref_mean_bp": 173.1482,
+        "somatic_shortening_bp": 24.35,
+        "chip_alt_mean_bp": 175.6433,
+        "chip_ref_mean_bp": 172.5683,
+        "chip_shortening_bp": -3.08
+      },
+      "confusion_matrix": {
+        "MRD_NEGATIVE": {
+          "MRD_NEGATIVE": 4,
+          "MRD_POSITIVE": 0,
+          "NO_CALL": 0
+        },
+        "MRD_POSITIVE": {
+          "MRD_NEGATIVE": 0,
+          "MRD_POSITIVE": 8,
+          "NO_CALL": 0
+        }
+      },
+      "by_arm": [
+        {
+          "arm_id": "neg_clean",
+          "label": "Clean Negative Control (0.0% ctDNA, no CHIP)",
+          "expected": "MRD_NEGATIVE",
+          "tumor_vaf": 0.0,
+          "has_chip": false,
+          "n_samples": 2,
+          "n_correct": 2,
+          "n_called_positive": 0,
+          "sample_rate": 1.0,
+          "sample_rate_ci95": [
+            0.15811388300841897,
+            1.0
+          ],
+          "variant_target_total": 0,
+          "variant_present_total": 0,
+          "variant_tp_total": 0,
+          "variant_sensitivity_all": null,
+          "variant_sensitivity_all_ci95": null,
+          "variant_sensitivity_present": null,
+          "variant_sensitivity_present_ci95": null,
+          "variant_false_positives": 0,
+          "chip_variants_present": 0,
+          "chip_variant_false_positives": 0,
+          "chip_variant_fp_rate": null,
+          "background_error": {
+            "raw_mismatches": 4385,
+            "raw_bases": 3371182,
+            "raw_error_rate": 0.0013007307229333806,
+            "sscs_mismatches": 3061,
+            "sscs_bases": 9452889,
+            "sscs_error_rate": 0.0003238163486316194,
+            "dcs_mismatches": 9,
+            "dcs_bases": 3413322,
+            "dcs_error_rate": 2.636727504759293e-06,
+            "raw_to_dcs_suppression_x": 493.31,
+            "sscs_to_dcs_suppression_x": 122.81,
+            "sscs_oxog_rate": 0.00037638586919993606,
+            "dcs_oxog_rate": 2.066975518741956e-06,
+            "sscs_deam_end_rate": 0.001522967329894375,
+            "sscs_deam_interior_rate": 0.0002594401810362994,
+            "sscs_deam_end_enrichment_x": 5.87,
+            "dcs_deam_end_rate": 0.0
+          }
+        },
+        {
+          "arm_id": "neg_chip_confounder",
+          "label": "CHIP Confounder Negative Control (0.0% ctDNA + 0.5-2.0% CHIP)",
+          "expected": "MRD_NEGATIVE",
+          "tumor_vaf": 0.0,
+          "has_chip": true,
+          "n_samples": 2,
+          "n_correct": 2,
+          "n_called_positive": 0,
+          "sample_rate": 1.0,
+          "sample_rate_ci95": [
+            0.15811388300841897,
+            1.0
+          ],
+          "variant_target_total": 0,
+          "variant_present_total": 0,
+          "variant_tp_total": 0,
+          "variant_sensitivity_all": null,
+          "variant_sensitivity_all_ci95": null,
+          "variant_sensitivity_present": null,
+          "variant_sensitivity_present_ci95": null,
+          "variant_false_positives": 0,
+          "chip_variants_present": 12,
+          "chip_variant_false_positives": 0,
+          "chip_variant_fp_rate": 0.0,
+          "background_error": {
+            "raw_mismatches": 4553,
+            "raw_bases": 3369930,
+            "raw_error_rate": 0.0013510666393663964,
+            "sscs_mismatches": 3084,
+            "sscs_bases": 9411167,
+            "sscs_error_rate": 0.0003276958107320803,
+            "dcs_mismatches": 16,
+            "dcs_bases": 3379885,
+            "dcs_error_rate": 4.7338888749173415e-06,
+            "raw_to_dcs_suppression_x": 285.4,
+            "sscs_to_dcs_suppression_x": 69.22,
+            "sscs_oxog_rate": 0.00035912901972262655,
+            "dcs_oxog_rate": 2.087235303776226e-06,
+            "sscs_deam_end_rate": 0.001697680934878278,
+            "sscs_deam_interior_rate": 0.00028626614237749887,
+            "sscs_deam_end_enrichment_x": 5.93,
+            "dcs_deam_end_rate": 1.1497556769186548e-05
+          }
+        },
+        {
+          "arm_id": "mrd_vaf_100",
+          "label": "MRD Positive (1.0% VAF ctDNA)",
+          "expected": "MRD_POSITIVE",
+          "tumor_vaf": 0.01,
+          "has_chip": false,
+          "n_samples": 2,
+          "n_correct": 2,
+          "n_called_positive": 2,
+          "sample_rate": 1.0,
+          "sample_rate_ci95": [
+            0.15811388300841897,
+            1.0
+          ],
+          "variant_target_total": 16,
+          "variant_present_total": 16,
+          "variant_tp_total": 16,
+          "variant_sensitivity_all": 1.0,
+          "variant_sensitivity_all_ci95": [
+            0.7940927857921772,
+            1.0
+          ],
+          "variant_sensitivity_present": 1.0,
+          "variant_sensitivity_present_ci95": [
+            0.7940927857921772,
+            1.0
+          ],
+          "variant_false_positives": 0,
+          "chip_variants_present": 0,
+          "chip_variant_false_positives": 0,
+          "chip_variant_fp_rate": null,
+          "background_error": {
+            "raw_mismatches": 5298,
+            "raw_bases": 3367202,
+            "raw_error_rate": 0.0015734131780629733,
+            "sscs_mismatches": 2969,
+            "sscs_bases": 9369421,
+            "sscs_error_rate": 0.00031688190764402627,
+            "dcs_mismatches": 11,
+            "dcs_bases": 3350393,
+            "dcs_error_rate": 3.2831969264501208e-06,
+            "raw_to_dcs_suppression_x": 479.23,
+            "sscs_to_dcs_suppression_x": 96.52,
+            "sscs_oxog_rate": 0.000356650196884954,
+            "dcs_oxog_rate": 7.024696726280585e-07,
+            "sscs_deam_end_rate": 0.0014361767983162065,
+            "sscs_deam_interior_rate": 0.00024997436160393807,
+            "sscs_deam_end_enrichment_x": 5.75,
+            "dcs_deam_end_rate": 1.1586679952726347e-05
+          }
+        },
+        {
+          "arm_id": "mrd_vaf_010",
+          "label": "MRD Positive (0.1% VAF ctDNA)",
+          "expected": "MRD_POSITIVE",
+          "tumor_vaf": 0.001,
+          "has_chip": false,
+          "n_samples": 2,
+          "n_correct": 2,
+          "n_called_positive": 2,
+          "sample_rate": 1.0,
+          "sample_rate_ci95": [
+            0.15811388300841897,
+            1.0
+          ],
+          "variant_target_total": 16,
+          "variant_present_total": 10,
+          "variant_tp_total": 6,
+          "variant_sensitivity_all": 0.375,
+          "variant_sensitivity_all_ci95": [
+            0.15198367508112207,
+            0.6456539056979218
+          ],
+          "variant_sensitivity_present": 0.6,
+          "variant_sensitivity_present_ci95": [
+            0.26237807660694507,
+            0.8784477418801728
+          ],
+          "variant_false_positives": 0,
+          "chip_variants_present": 0,
+          "chip_variant_false_positives": 0,
+          "chip_variant_fp_rate": null,
+          "background_error": {
+            "raw_mismatches": 4386,
+            "raw_bases": 3370482,
+            "raw_error_rate": 0.0013012975592215001,
+            "sscs_mismatches": 2967,
+            "sscs_bases": 9422989,
+            "sscs_error_rate": 0.00031486824403594233,
+            "dcs_mismatches": 20,
+            "dcs_bases": 3384983,
+            "dcs_error_rate": 5.9084491709411835e-06,
+            "raw_to_dcs_suppression_x": 220.24,
+            "sscs_to_dcs_suppression_x": 53.29,
+            "sscs_oxog_rate": 0.0003429606577267591,
+            "dcs_oxog_rate": 2.77860364052649e-06,
+            "sscs_deam_end_rate": 0.0015575168730994585,
+            "sscs_deam_interior_rate": 0.0002756847632377821,
+            "sscs_deam_end_enrichment_x": 5.65,
+            "dcs_deam_end_rate": 1.1481979033906284e-05
+          }
+        },
+        {
+          "arm_id": "mrd_vaf_005",
+          "label": "MRD Clinical Boundary (0.05% VAF ctDNA)",
+          "expected": "MRD_POSITIVE",
+          "tumor_vaf": 0.0005,
+          "has_chip": false,
+          "n_samples": 2,
+          "n_correct": 2,
+          "n_called_positive": 2,
+          "sample_rate": 1.0,
+          "sample_rate_ci95": [
+            0.15811388300841897,
+            1.0
+          ],
+          "variant_target_total": 16,
+          "variant_present_total": 5,
+          "variant_tp_total": 4,
+          "variant_sensitivity_all": 0.25,
+          "variant_sensitivity_all_ci95": [
+            0.07266203825288216,
+            0.5237708198961273
+          ],
+          "variant_sensitivity_present": 0.8,
+          "variant_sensitivity_present_ci95": [
+            0.2835820638819105,
+            0.9949492366205319
+          ],
+          "variant_false_positives": 0,
+          "chip_variants_present": 0,
+          "chip_variant_false_positives": 0,
+          "chip_variant_fp_rate": null,
+          "background_error": {
+            "raw_mismatches": 4422,
+            "raw_bases": 3367920,
+            "raw_error_rate": 0.0013129765552625952,
+            "sscs_mismatches": 2942,
+            "sscs_bases": 9412034,
+            "sscs_error_rate": 0.00031257855634605656,
+            "dcs_mismatches": 18,
+            "dcs_bases": 3375187,
+            "dcs_error_rate": 5.333037843532817e-06,
+            "raw_to_dcs_suppression_x": 246.2,
+            "sscs_to_dcs_suppression_x": 58.61,
+            "sscs_oxog_rate": 0.0003811598965766139,
+            "dcs_oxog_rate": 6.97774378841248e-07,
+            "sscs_deam_end_rate": 0.0015316331656222465,
+            "sscs_deam_interior_rate": 0.00024146649944845646,
+            "sscs_deam_end_enrichment_x": 6.34,
+            "dcs_deam_end_rate": 0.0
+          }
+        },
+        {
+          "arm_id": "mrd_vaf_001",
+          "label": "MRD Ultra-Low Duplex LoD (0.01% VAF ctDNA)",
+          "expected": "MRD_POSITIVE",
+          "tumor_vaf": 0.0001,
+          "has_chip": false,
+          "n_samples": 2,
+          "n_correct": 2,
+          "n_called_positive": 2,
+          "sample_rate": 1.0,
+          "sample_rate_ci95": [
+            0.15811388300841897,
+            1.0
+          ],
+          "variant_target_total": 16,
+          "variant_present_total": 2,
+          "variant_tp_total": 2,
+          "variant_sensitivity_all": 0.125,
+          "variant_sensitivity_all_ci95": [
+            0.015513603815413885,
+            0.38347623684926346
+          ],
+          "variant_sensitivity_present": 1.0,
+          "variant_sensitivity_present_ci95": [
+            0.15811388300841897,
+            1.0
+          ],
+          "variant_false_positives": 0,
+          "chip_variants_present": 0,
+          "chip_variant_false_positives": 0,
+          "chip_variant_fp_rate": null,
+          "background_error": {
+            "raw_mismatches": 4376,
+            "raw_bases": 3370368,
+            "raw_error_rate": 0.0012983745395161598,
+            "sscs_mismatches": 2998,
+            "sscs_bases": 9433807,
+            "sscs_error_rate": 0.0003177932302409833,
+            "dcs_mismatches": 9,
+            "dcs_bases": 3398297,
+            "dcs_error_rate": 2.6483853530165257e-06,
+            "raw_to_dcs_suppression_x": 490.25,
+            "sscs_to_dcs_suppression_x": 120.0,
+            "sscs_oxog_rate": 0.00037779182921613433,
+            "dcs_oxog_rate": 1.3867096361759262e-06,
+            "sscs_deam_end_rate": 0.0014286304141376605,
+            "sscs_deam_interior_rate": 0.00025213612378131996,
+            "sscs_deam_end_enrichment_x": 5.67,
+            "dcs_deam_end_rate": 0.0
+          }
+        }
+      ],
+      "samples": [
+        {
+          "sample_id": "MB1-0001",
+          "arm_id": "neg_clean",
+          "expected": "MRD_NEGATIVE",
+          "called": "MRD_NEGATIVE",
+          "correct": true,
+          "tumor_vaf": 0.0,
+          "has_chip": false,
+          "n_somatic_calls": 0,
+          "n_chip_filtered": 0,
+          "n_som_target": 0,
+          "n_som_present": 0,
+          "n_som_tp_all": 0,
+          "n_som_tp_present": 0,
+          "n_non_truth_fp": 0,
+          "n_chip_present": 0,
+          "n_chip_fp": 0,
+          "n_chip_gene_rejected": 0,
+          "n_chip_length_rejected": 0,
+          "max_somatic_vaf": 0.0,
+          "duplex_recovery_rate": 0.563969,
+          "dcs_error_rate": 1.767983932562021e-06
+        },
+        {
+          "sample_id": "MB1-0002",
+          "arm_id": "mrd_vaf_001",
+          "expected": "MRD_POSITIVE",
+          "called": "MRD_POSITIVE",
+          "correct": true,
+          "tumor_vaf": 0.0001,
+          "has_chip": false,
+          "n_somatic_calls": 1,
+          "n_chip_filtered": 0,
+          "n_som_target": 8,
+          "n_som_present": 1,
+          "n_som_tp_all": 1,
+          "n_som_tp_present": 1,
+          "n_non_truth_fp": 0,
+          "n_chip_present": 0,
+          "n_chip_fp": 0,
+          "n_chip_gene_rejected": 0,
+          "n_chip_length_rejected": 0,
+          "max_somatic_vaf": 0.00231481,
+          "duplex_recovery_rate": 0.560833,
+          "dcs_error_rate": 1.185577918848377e-06
+        },
+        {
+          "sample_id": "MB1-0003",
+          "arm_id": "mrd_vaf_100",
+          "expected": "MRD_POSITIVE",
+          "called": "MRD_POSITIVE",
+          "correct": true,
+          "tumor_vaf": 0.01,
+          "has_chip": false,
+          "n_somatic_calls": 8,
+          "n_chip_filtered": 0,
+          "n_som_target": 8,
+          "n_som_present": 8,
+          "n_som_tp_all": 8,
+          "n_som_tp_present": 8,
+          "n_non_truth_fp": 0,
+          "n_chip_present": 0,
+          "n_chip_fp": 0,
+          "n_chip_gene_rejected": 0,
+          "n_chip_length_rejected": 0,
+          "max_somatic_vaf": 0.01678657,
+          "duplex_recovery_rate": 0.553611,
+          "dcs_error_rate": 1.2029243089951672e-06
+        },
+        {
+          "sample_id": "MB1-0004",
+          "arm_id": "mrd_vaf_010",
+          "expected": "MRD_POSITIVE",
+          "called": "MRD_POSITIVE",
+          "correct": true,
+          "tumor_vaf": 0.001,
+          "has_chip": false,
+          "n_somatic_calls": 3,
+          "n_chip_filtered": 0,
+          "n_som_target": 8,
+          "n_som_present": 5,
+          "n_som_tp_all": 3,
+          "n_som_tp_present": 3,
+          "n_non_truth_fp": 0,
+          "n_chip_present": 0,
+          "n_chip_fp": 0,
+          "n_chip_gene_rejected": 0,
+          "n_chip_length_rejected": 0,
+          "max_somatic_vaf": 0.00431965,
+          "duplex_recovery_rate": 0.565,
+          "dcs_error_rate": 5.871438972263322e-06
+        },
+        {
+          "sample_id": "MB1-0005",
+          "arm_id": "neg_chip_confounder",
+          "expected": "MRD_NEGATIVE",
+          "called": "MRD_NEGATIVE",
+          "correct": true,
+          "tumor_vaf": 0.0,
+          "has_chip": true,
+          "n_somatic_calls": 0,
+          "n_chip_filtered": 6,
+          "n_som_target": 0,
+          "n_som_present": 0,
+          "n_som_tp_all": 0,
+          "n_som_tp_present": 0,
+          "n_non_truth_fp": 0,
+          "n_chip_present": 6,
+          "n_chip_fp": 0,
+          "n_chip_gene_rejected": 5,
+          "n_chip_length_rejected": 1,
+          "max_somatic_vaf": 0.0,
+          "duplex_recovery_rate": 0.561944,
+          "dcs_error_rate": 4.142462848026057e-06
+        },
+        {
+          "sample_id": "MB1-0006",
+          "arm_id": "neg_chip_confounder",
+          "expected": "MRD_NEGATIVE",
+          "called": "MRD_NEGATIVE",
+          "correct": true,
+          "tumor_vaf": 0.0,
+          "has_chip": true,
+          "n_somatic_calls": 0,
+          "n_chip_filtered": 6,
+          "n_som_target": 0,
+          "n_som_present": 0,
+          "n_som_tp_all": 0,
+          "n_som_tp_present": 0,
+          "n_non_truth_fp": 0,
+          "n_chip_present": 6,
+          "n_chip_fp": 0,
+          "n_chip_gene_rejected": 5,
+          "n_chip_length_rejected": 1,
+          "max_somatic_vaf": 0.0,
+          "duplex_recovery_rate": 0.560969,
+          "dcs_error_rate": 5.325226366497463e-06
+        },
+        {
+          "sample_id": "MB1-0007",
+          "arm_id": "mrd_vaf_001",
+          "expected": "MRD_POSITIVE",
+          "called": "MRD_POSITIVE",
+          "correct": true,
+          "tumor_vaf": 0.0001,
+          "has_chip": false,
+          "n_somatic_calls": 1,
+          "n_chip_filtered": 0,
+          "n_som_target": 8,
+          "n_som_present": 1,
+          "n_som_tp_all": 1,
+          "n_som_tp_present": 1,
+          "n_non_truth_fp": 0,
+          "n_chip_present": 0,
+          "n_chip_fp": 0,
+          "n_chip_gene_rejected": 0,
+          "n_chip_length_rejected": 0,
+          "max_somatic_vaf": 0.002331,
+          "duplex_recovery_rate": 0.567365,
+          "dcs_error_rate": 4.090323696530704e-06
+        },
+        {
+          "sample_id": "MB1-0008",
+          "arm_id": "mrd_vaf_005",
+          "expected": "MRD_POSITIVE",
+          "called": "MRD_POSITIVE",
+          "correct": true,
+          "tumor_vaf": 0.0005,
+          "has_chip": false,
+          "n_somatic_calls": 1,
+          "n_chip_filtered": 0,
+          "n_som_target": 8,
+          "n_som_present": 2,
+          "n_som_tp_all": 1,
+          "n_som_tp_present": 1,
+          "n_non_truth_fp": 0,
+          "n_chip_present": 0,
+          "n_chip_fp": 0,
+          "n_chip_gene_rejected": 0,
+          "n_chip_length_rejected": 0,
+          "max_somatic_vaf": 0.00251256,
+          "duplex_recovery_rate": 0.559722,
+          "dcs_error_rate": 5.347024885647932e-06
+        },
+        {
+          "sample_id": "MB1-0009",
+          "arm_id": "mrd_vaf_100",
+          "expected": "MRD_POSITIVE",
+          "called": "MRD_POSITIVE",
+          "correct": true,
+          "tumor_vaf": 0.01,
+          "has_chip": false,
+          "n_somatic_calls": 8,
+          "n_chip_filtered": 0,
+          "n_som_target": 8,
+          "n_som_present": 8,
+          "n_som_tp_all": 8,
+          "n_som_tp_present": 8,
+          "n_non_truth_fp": 0,
+          "n_chip_present": 0,
+          "n_chip_fp": 0,
+          "n_chip_gene_rejected": 0,
+          "n_chip_length_rejected": 0,
+          "max_somatic_vaf": 0.01228501,
+          "duplex_recovery_rate": 0.561944,
+          "dcs_error_rate": 5.3324548607696035e-06
+        },
+        {
+          "sample_id": "MB1-0010",
+          "arm_id": "mrd_vaf_005",
+          "expected": "MRD_POSITIVE",
+          "called": "MRD_POSITIVE",
+          "correct": true,
+          "tumor_vaf": 0.0005,
+          "has_chip": false,
+          "n_somatic_calls": 3,
+          "n_chip_filtered": 0,
+          "n_som_target": 8,
+          "n_som_present": 3,
+          "n_som_tp_all": 3,
+          "n_som_tp_present": 3,
+          "n_non_truth_fp": 0,
+          "n_chip_present": 0,
+          "n_chip_fp": 0,
+          "n_chip_gene_rejected": 0,
+          "n_chip_length_rejected": 0,
+          "max_somatic_vaf": 0.00227273,
+          "duplex_recovery_rate": 0.561056,
+          "dcs_error_rate": 5.319123786648763e-06
+        },
+        {
+          "sample_id": "MB1-0011",
+          "arm_id": "neg_clean",
+          "expected": "MRD_NEGATIVE",
+          "called": "MRD_NEGATIVE",
+          "correct": true,
+          "tumor_vaf": 0.0,
+          "has_chip": false,
+          "n_somatic_calls": 0,
+          "n_chip_filtered": 0,
+          "n_som_target": 0,
+          "n_som_present": 0,
+          "n_som_tp_all": 0,
+          "n_som_tp_present": 0,
+          "n_non_truth_fp": 0,
+          "n_chip_present": 0,
+          "n_chip_fp": 0,
+          "n_chip_gene_rejected": 0,
+          "n_chip_length_rejected": 0,
+          "max_somatic_vaf": 0.0,
+          "duplex_recovery_rate": 0.568167,
+          "dcs_error_rate": 3.495537945812171e-06
+        },
+        {
+          "sample_id": "MB1-0012",
+          "arm_id": "mrd_vaf_010",
+          "expected": "MRD_POSITIVE",
+          "called": "MRD_POSITIVE",
+          "correct": true,
+          "tumor_vaf": 0.001,
+          "has_chip": false,
+          "n_somatic_calls": 3,
+          "n_chip_filtered": 0,
+          "n_som_target": 8,
+          "n_som_present": 5,
+          "n_som_tp_all": 3,
+          "n_som_tp_present": 3,
+          "n_non_truth_fp": 0,
+          "n_chip_present": 0,
+          "n_chip_fp": 0,
+          "n_chip_gene_rejected": 0,
+          "n_chip_length_rejected": 0,
+          "max_somatic_vaf": 0.0025,
+          "duplex_recovery_rate": 0.558389,
+          "dcs_error_rate": 5.945928911663118e-06
+        }
+      ]
+    },
+    "fgbio_mutect2": {
+      "caller": "fgbio_mutect2",
+      "caller_version": "fgbio+mutect2",
+      "status": "unavailable",
+      "call_rule": "fgbio_paired_duplex_mutect2",
+      "input_source": "none",
+      "parameters": {
+        "required_binaries": [
+          "bwa",
+          "samtools",
+          "fgbio",
+          "gatk"
+        ]
+      },
+      "generated_at_utc": "2026-12-18T12:53:02Z",
+      "notes": [
+        "Missing container binaries: bwa, samtools, fgbio, gatk.",
+        "No reference FASTA path provided for bwa/fgbio/Mutect2."
+      ],
+      "n_samples": 0,
+      "sample_level": {},
+      "variant_level": {},
+      "chip_confounder_metrics": {},
+      "background_error": {},
+      "caller_fragment_length_separation": {},
+      "confusion_matrix": {},
+      "by_arm": [],
+      "samples": []
+    }
+  }
+}

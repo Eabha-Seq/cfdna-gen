@@ -1,0 +1,148 @@
+# GRCh38 Clonal Hematopoiesis of Indeterminate Potential (CHIP) Confounder Panel
+# Provenance: NCBI ClinVar (public domain), SEQC2 Oncopanel (FDA/NIST public domain),
+#             and published clonal hematopoiesis literature (Jaiswal et al. NEJM 2014;
+#             Razavi et al. Nature Medicine 2019).
+# Commercial License: 100% commercially clean — ZERO COSMIC data.
+
+schema_version: "cfdna.oncology.chip.v1"
+assembly: "GRCh38"
+provenance: "ClinVar / SEQC2 / published hematopoiesis literature (zero COSMIC)"
+fragment_length_profile:
+  origin: "hematopoietic"
+  mode_bp: 167.0
+  sigma_bp: 16.5
+  shortened_like_ctdna: false
+default_vaf_range:
+  min: 0.002
+  max: 0.050
+
+canonical_chip_genes:
+  - DNMT3A
+  - TET2
+  - ASXL1
+  - PPM1D
+  - JAK2
+
+shared_tumor_chip_genes:
+  - TP53
+
+variants:
+  - id: "CHIP_DNMT3A_R882H"
+    gene: "DNMT3A"
+    chrom: "2"
+    pos1: 25234373
+    pos0: 25234372
+    ref: "C"
+    alt: "T"
+    hgvs_p: "p.Arg882His"
+    variant_type: "SNV"
+    typical_vaf: 0.015
+    vaf_range: [0.002, 0.050]
+    source: "ClinVar"
+    source_id: "VCV000375881"
+    shared_with_solid_tumor: false
+
+  - id: "CHIP_DNMT3A_R882C"
+    gene: "DNMT3A"
+    chrom: "2"
+    pos1: 25234374
+    pos0: 25234373
+    ref: "G"
+    alt: "A"
+    hgvs_p: "p.Arg882Cys"
+    variant_type: "SNV"
+    typical_vaf: 0.010
+    vaf_range: [0.002, 0.040]
+    source: "ClinVar"
+    source_id: "VCV000375882"
+    shared_with_solid_tumor: false
+
+  - id: "CHIP_TET2_Q1548X"
+    gene: "TET2"
+    chrom: "4"
+    pos1: 105276101
+    pos0: 105276100
+    ref: "C"
+    alt: "T"
+    hgvs_p: "p.Gln1548Ter"
+    variant_type: "SNV"
+    typical_vaf: 0.012
+    vaf_range: [0.002, 0.050]
+    source: "ClinVar"
+    source_id: "VCV000426190"
+    shared_with_solid_tumor: false
+
+  - id: "CHIP_TET2_FS_DEL2"
+    gene: "TET2"
+    chrom: "4"
+    pos1: 105237050
+    pos0: 105237049
+    ref: "CAG"
+    alt: "C"
+    hgvs_p: "p.Ser790fs"
+    variant_type: "DEL"
+    typical_vaf: 0.008
+    vaf_range: [0.002, 0.035]
+    source: "SEQC2"
+    source_id: "SEQC2_CHIP_TET2_DEL2"
+    shared_with_solid_tumor: false
+
+  - id: "CHIP_ASXL1_G646WFS"
+    gene: "ASXL1"
+    chrom: "20"
+    pos1: 32434638
+    pos0: 32434637
+    ref: "G"
+    alt: "GG"
+    hgvs_p: "p.Gly646TrpfsTer12"
+    variant_type: "INS"
+    typical_vaf: 0.010
+    vaf_range: [0.002, 0.045]
+    source: "ClinVar"
+    source_id: "VCV000426918"
+    shared_with_solid_tumor: false
+
+  - id: "CHIP_PPM1D_R458X"
+    gene: "PPM1D"
+    chrom: "17"
+    pos1: 60663201
+    pos0: 60663200
+    ref: "C"
+    alt: "T"
+    hgvs_p: "p.Arg458Ter"
+    variant_type: "SNV"
+    typical_vaf: 0.009
+    vaf_range: [0.002, 0.040]
+    source: "ClinVar"
+    source_id: "VCV000208745"
+    shared_with_solid_tumor: false
+
+  - id: "CHIP_TP53_R248W"
+    gene: "TP53"
+    chrom: "17"
+    pos1: 7674221
+    pos0: 7674220
+    ref: "G"
+    alt: "A"
+    hgvs_p: "p.Arg248Trp"
+    variant_type: "SNV"
+    typical_vaf: 0.012
+    vaf_range: [0.002, 0.030]
+    source: "ClinVar"
+    source_id: "VCV000012347"
+    shared_with_solid_tumor: true
+
+  - id: "CHIP_JAK2_V617F"
+    gene: "JAK2"
+    chrom: "9"
+    pos1: 5073770
+    pos0: 5073769
+    ref: "G"
+    alt: "T"
+    hgvs_p: "p.Val617Phe"
+    variant_type: "SNV"
+    typical_vaf: 0.018
+    vaf_range: [0.002, 0.050]
+    source: "ClinVar"
+    source_id: "VCV000014662"
+    shared_with_solid_tumor: false

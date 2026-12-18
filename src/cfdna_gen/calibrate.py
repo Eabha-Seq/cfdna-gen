@@ -1,4 +1,4 @@
-﻿"""Backward-compatible module alias for `cfdna_gen.core.calibrate`."""
+"""Backward-compatible module alias for `cfdna_gen.core.calibrate`."""
 
 import importlib as _importlib
 import sys as _sys

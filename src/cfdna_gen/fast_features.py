@@ -1,4 +1,4 @@
-﻿"""Backward-compatible module alias for `cfdna_gen.core.fast_features`."""
+"""Backward-compatible module alias for `cfdna_gen.core.fast_features`."""
 
 import importlib as _importlib
 import sys as _sys

@@ -1,4 +1,4 @@
-﻿"""Backward-compatible module alias for `cfdna_gen.core.hooks`."""
+"""Backward-compatible module alias for `cfdna_gen.core.hooks`."""
 
 import importlib as _importlib
 import sys as _sys

@@ -1,4 +1,4 @@
-﻿"""Backward-compatible module alias for `cfdna_gen.core.haplotypes`."""
+"""Backward-compatible module alias for `cfdna_gen.core.haplotypes`."""
 
 import importlib as _importlib
 import sys as _sys

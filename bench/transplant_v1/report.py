@@ -345,11 +345,23 @@ def _render_callers_section(results: Mapping[str, Any]) -> list[str]:
 
 
 def _render_checksum_section(manifest: Manifest) -> list[str]:
+    if manifest.run_mode == "full":
+        repro_cmd = (
+            "python -m bench.transplant_v1.run_bench all --mode full "
+            "--out-dir bench/transplant_v1/full_run --publish-dir bench/transplant_v1 "
+            "--backend cuda --reference data/genomics_downloads/GRCh38/Homo_sapiens.GRCh38.dna.primary_assembly.fa "
+            "--check-determinism"
+        )
+    else:
+        repro_cmd = (
+            "python -m bench.transplant_v1.run_bench all --mode smoke "
+            "--out-dir bench/transplant_v1/smoke_out --check-determinism"
+        )
     lines: list[str] = [
         "## 4. Reproducibility & Dual SHA-256 Manifest",
         "",
         "```bash",
-        "python -m bench.transplant_v1.run_bench all --mode smoke --out-dir bench/transplant_v1/smoke_out --check-determinism",
+        repro_cmd,
         "```",
         "",
         "<details>",

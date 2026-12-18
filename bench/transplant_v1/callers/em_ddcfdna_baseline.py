@@ -88,7 +88,7 @@ for _ch, _code in (("A", 0), ("a", 0), ("C", 1), ("c", 1), ("G", 2), ("g", 2), (
 _KMER_SIZE = 21
 _KMER_STEP = 5
 _FLANK_LEFT = 165
-_FLANK_RIGHT = 145
+_FLANK_RIGHT = 165
 _SEED_ANCHORS: tuple[int, ...] = (5, 30, 55, 80, 105, 124)
 
 
@@ -554,6 +554,8 @@ class _TargetSNPKmerIndex:
     alt_codes: np.ndarray   # [M] uint8 ALT base code
     flank_left: np.ndarray  # [M, 3] uint8 reference bases at [snp-3, snp-2, snp-1]
     flank_right: np.ndarray # [M, 3] uint8 reference bases at [snp+1, snp+2, snp+3]
+    ref_win: np.ndarray     # [M, win_left + win_right + 1] uint8 reference window around SNP
+    win_left: int = _FLANK_LEFT
     kmer_size: int = _KMER_SIZE
     step: int = _KMER_STEP
 
@@ -574,9 +576,12 @@ def _build_snp_kmer_index(
 
     flank_l = np.full((m, 3), 4, dtype=np.uint8)
     flank_r = np.full((m, 3), 4, dtype=np.uint8)
+    win_l = _FLANK_LEFT
+    win_r = _FLANK_RIGHT
+    ref_win = np.full((m, win_l + win_r + 1), 4, dtype=np.uint8)
 
     left_offs = np.arange(-_FLANK_LEFT, -kmer_size, step, dtype=np.int64)
-    right_offs = np.arange(1, _FLANK_RIGHT - kmer_size + 1, step, dtype=np.int64)
+    right_offs = np.arange(1, 145 - kmer_size + 1, step, dtype=np.int64)
     rel_template = np.concatenate([left_offs, right_offs])
 
     for i in range(m):
@@ -589,6 +594,11 @@ def _build_snp_kmer_index(
             flank_l[i] = codes[g - 3 : g]
         if g + 4 <= c_end:
             flank_r[i] = codes[g + 1 : g + 4]
+
+        w_lo = max(c_off, g - win_l)
+        w_hi = min(c_end, g + win_r + 1)
+        if w_hi > w_lo:
+            ref_win[i, (w_lo - (g - win_l)) : (w_hi - (g - win_l))] = codes[w_lo:w_hi]
 
         starts = g + rel_template
         in_c = (starts >= c_off) & ((starts + kmer_size) <= c_end)
@@ -618,6 +628,8 @@ def _build_snp_kmer_index(
             alt_codes=panel.alt_codes.copy(),
             flank_left=flank_l,
             flank_right=flank_r,
+            ref_win=ref_win,
+            win_left=win_l,
             kmer_size=kmer_size,
             step=step,
         )
@@ -650,6 +662,8 @@ def _build_snp_kmer_index(
         alt_codes=panel.alt_codes.copy(),
         flank_left=flank_l,
         flank_right=flank_r,
+        ref_win=ref_win,
+        win_left=win_l,
         kmer_size=kmer_size,
         step=step,
     )
@@ -716,43 +730,81 @@ def _map_reads_to_snp_calls(
     rc_mat = COMPLEMENT_LUT[seq_mat[:, ::-1]]
     rc_qual = qual_mat[:, ::-1]
 
-    def _verify_flanks(
+    pos_grid = np.arange(rl, dtype=np.int64)
+    ref_win = index.ref_win
+    win_l = int(index.win_left)
+    win_w = int(ref_win.shape[1])
+    min_genomic_bp = min(65, max(20, rl - 10))
+    max_genomic_mm = 2
+
+    def _verify_read_alignment(
         oriented_seq: np.ndarray,
         rows: np.ndarray,
         locs: np.ndarray,
         js: np.ndarray,
+        *,
+        is_rc: bool,
     ) -> np.ndarray:
-        """Verify >=5/6 flanking bases match reference to eliminate spurious k-mer hits."""
-        ok = np.ones(len(rows), dtype=bool)
-        matches = np.zeros(len(rows), dtype=np.int32)
-        checked = np.zeros(len(rows), dtype=np.int32)
-        for d_idx, delta in enumerate((-3, -2, -1)):
-            pos_j = js + delta
-            in_r = (pos_j >= 0) & (pos_j < rl)
-            if in_r.any():
-                exp_b = index.flank_left[locs[in_r], d_idx]
-                obs_b = oriented_seq[rows[in_r], pos_j[in_r]]
-                valid_e = exp_b < 4
-                checked[in_r] += valid_e.astype(np.int32)
-                matches[in_r] += (valid_e & (obs_b == exp_b)).astype(np.int32)
-        for d_idx, delta in enumerate((1, 2, 3)):
-            pos_j = js + delta
-            in_r = (pos_j >= 0) & (pos_j < rl)
-            if in_r.any():
-                exp_b = index.flank_right[locs[in_r], d_idx]
-                obs_b = oriented_seq[rows[in_r], pos_j[in_r]]
-                valid_e = exp_b < 4
-                checked[in_r] += valid_e.astype(np.int32)
-                matches[in_r] += (valid_e & (obs_b == exp_b)).astype(np.int32)
-        # Allow at most 1 sequencing mismatch in immediate +/-3 bp flank
-        ok &= (checked == 0) | ((checked - matches) <= 1)
-        return ok
+        """Verify full-read identity (excluding SNP base) with 3'-adapter awareness.
+
+        Rejects off-target repetitive-element reads (e.g. Alu/LINE-1 paralogs on
+        GRCh38) that share a single 21-mer seed without penalizing short donor
+        fragments whose 3' read tail enters Illumina adapter sequence.
+        """
+        wcols = win_l + pos_grid[None, :] - js[:, None]
+        in_w = (wcols >= 0) & (wcols < win_w)
+        wcols_s = np.clip(wcols, 0, win_w - 1)
+        exp = ref_win[locs[:, None], wcols_s]
+        obs = oriented_seq[rows]
+        is_snp = pos_grid[None, :] == js[:, None]
+        cmp_m = in_w & (~is_snp) & (exp < 4) & (obs < 4)
+        is_mm = cmp_m & (obs != exp)
+
+        # Orient 5' -> 3' in original read coordinates so 3' adapter is always on the right
+        if is_rc:
+            cmp_53 = cmp_m[:, ::-1]
+            mm_53 = is_mm[:, ::-1]
+            snp_pos_53 = (rl - 1) - js
+        else:
+            cmp_53 = cmp_m
+            mm_53 = is_mm
+            snp_pos_53 = js
+
+        csum = np.cumsum(mm_53.astype(np.int32), axis=1)
+        cmp_csum = np.cumsum(cmp_53.astype(np.int32), axis=1)
+
+        if rl > 8:
+            win8 = csum[:, 8:] - csum[:, :-8]
+            has_adapt = np.any(win8 >= 4, axis=1)
+            first_bad = np.where(has_adapt, np.argmax(win8 >= 4, axis=1) + 1, rl)
+        else:
+            has_adapt = np.zeros(rows.size, dtype=bool)
+            first_bad = np.full(rows.size, rl, dtype=np.int64)
+
+        end_col = np.clip(first_bad - 1, 0, rl - 1)
+        row_idx = np.arange(rows.size, dtype=np.int64)
+        mm_before = csum[row_idx, end_col]
+        chk_before = cmp_csum[row_idx, end_col]
+
+        tail_len = rl - first_bad
+        tail_mm = csum[:, -1] - mm_before
+        # True 3' adapter read-through diverges >=45% in the tail and starts >= min_genomic_bp;
+        # off-target repeat paralogs diverge ~15-25% across the read and fail this check.
+        adapt_ok = (~has_adapt) | (
+            (first_bad >= min_genomic_bp) & (tail_mm >= 0.45 * np.maximum(tail_len, 1))
+        )
+        return (
+            adapt_ok
+            & (snp_pos_53 < first_bad)
+            & (chk_before >= min_genomic_bp)
+            & (mm_before <= max_genomic_mm)
+        )
 
     rem = np.arange(n, dtype=np.int64)
     for o in offsets:
         if rem.size == 0:
             break
-        for oriented_seq, oriented_q in ((seq_mat, qual_mat), (rc_mat, rc_qual)):
+        for is_rc, (oriented_seq, oriented_q) in enumerate(((seq_mat, qual_mat), (rc_mat, rc_qual))):
             if rem.size == 0:
                 break
             sub = oriented_seq[rem, o : o + ksize]
@@ -784,7 +836,9 @@ def _map_reads_to_snp_calls(
             locs = locs[covers]
             js = js[covers]
 
-            flank_ok = _verify_flanks(oriented_seq, h_rows, locs, js)
+            flank_ok = _verify_read_alignment(
+                oriented_seq, h_rows, locs, js, is_rc=bool(is_rc)
+            )
             if not np.any(flank_ok):
                 continue
             h_rows = h_rows[flank_ok]
